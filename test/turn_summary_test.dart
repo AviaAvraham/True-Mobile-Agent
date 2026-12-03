@@ -28,6 +28,7 @@ ChatMessage assistant({
   String reasoning = '',
   bool streaming = false,
   List<ToolCall> toolCalls = const [],
+  Usage? usage,
 }) =>
     ChatMessage(
       id: id,
@@ -36,6 +37,7 @@ ChatMessage assistant({
       reasoning: reasoning,
       streaming: streaming,
       toolCalls: toolCalls,
+      usage: usage,
     );
 
 ChatMessage toolRow(
@@ -99,6 +101,38 @@ void main() {
     expect(turnHeaderLine(commands: 1, failed: 1, running: true),
         'Running · 1 command · 1 failed');
     expect(turnHeaderLine(tools: 0, commands: 0, thoughts: 0), '');
+  });
+
+  test('header line: token totals append after the counts', () {
+    expect(
+      turnHeaderLine(tools: 1, tokensIn: 4200, tokensOut: 900),
+      'Used 1 tool · 4.2k in / 900 out',
+    );
+    expect(
+      turnHeaderLine(
+          tools: 12, commands: 8, thoughts: 2, tokensIn: 4200, tokensOut: 900),
+      'Used 12 tools, 8 commands, 2 thoughts · 4.2k in / 900 out',
+    );
+    // One side missing: the whole segment is omitted.
+    expect(turnHeaderLine(tools: 1, tokensIn: 4200), 'Used 1 tool');
+    expect(turnHeaderLine(tools: 1, tokensOut: 900), 'Used 1 tool');
+    // The segment survives the live prefix and the failed suffix.
+    expect(
+      turnHeaderLine(
+          commands: 1, failed: 1, running: true, tokensIn: 4000, tokensOut: 250),
+      'Running · 1 command · 1 failed · 4k in / 250 out',
+    );
+  });
+
+  test('formatTokens: compact up the magnitudes', () {
+    expect(formatTokens(0), '0');
+    expect(formatTokens(999), '999');
+    expect(formatTokens(1000), '1k');
+    expect(formatTokens(4200), '4.2k');
+    expect(formatTokens(12500), '12.5k');
+    expect(formatTokens(1300000), '1.3M');
+    expect(formatTokens(4000000), '4M');
+    expect(formatTokens(12345678), '12.3M');
   });
 
   test('splitTranscript: user bubbles and one group per turn', () {
@@ -372,6 +406,38 @@ void main() {
     expect(find.byType(ToolOutputBlock), findsOneWidget);
     expect(find.textContaining('more reasoning depth'), findsOneWidget);
     expect(find.textContaining('args'), findsNothing);
+  });
+
+  testWidgets('the header sums token usage over the turn', (tester) async {
+    final group = TurnGroup(id: 'g-tokens', messages: [
+      assistant(
+          id: 'a1',
+          reasoning: 'step one',
+          usage: const Usage(prompt: 3000, completion: 200)),
+      toolRow('t1', text: 'ok'),
+      assistant(
+          id: 'a2',
+          text: 'Done.',
+          usage: const Usage(prompt: 1200, completion: 700)),
+    ]);
+    await tester.pumpWidget(harness(TurnSummary(group: group)));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.text('Used 1 tool, 1 thought · 4.2k in / 900 out'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('a turn without usage keeps the old header, no token segment',
+      (tester) async {
+    final group = TurnGroup(id: 'g-notokens', messages: [
+      assistant(id: 'a1', text: 'Done.'),
+      toolRow('t1', text: 'ok'),
+    ]);
+    await tester.pumpWidget(harness(TurnSummary(group: group)));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Used 1 tool'), findsOneWidget);
+    expect(find.textContaining(' in / '), findsNothing);
   });
 
   testWidgets('a failed call keeps its row: danger label, failed suffix',

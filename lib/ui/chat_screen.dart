@@ -14,6 +14,7 @@ import 'browser_screen.dart';
 import 'model_sheet.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'usage_screen.dart';
 import 'widgets.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -483,6 +484,13 @@ class _ChatScreenState extends State<ChatScreen> {
                   MaterialPageRoute<void>(builder: (_) => SettingsScreen()),
                 );
                 break;
+              case 'usage':
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => UsageScreen(settings: app.settings),
+                  ),
+                );
+                break;
               case 'browser':
                 _openBrowser(app);
                 break;
@@ -504,6 +512,7 @@ class _ChatScreenState extends State<ChatScreen> {
                   'Permissions: ${app.settings.permissionMode.label}'),
             ),
             PopupMenuItem(value: 'settings', child: _menuLabel('Settings')),
+            PopupMenuItem(value: 'usage', child: _menuLabel('Usage')),
           ],
         ),
         SizedBox(width: 4),

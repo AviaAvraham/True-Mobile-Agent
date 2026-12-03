@@ -234,22 +234,46 @@ List<String> _countParts(int tools, int commands, int thoughts) => <String>[
 String _count(int n, String one, String many) =>
     n == 1 ? '1 $one' : '$n $many';
 
+/// Compact token count: `999`, `4.2k`, `1.3M`.
+String formatTokens(int count) {
+  if (count < 1000) return count < 0 ? '0' : '$count';
+  if (count < 1000000) return '${_compactNumber(count / 1000)}k';
+  return '${_compactNumber(count / 1000000)}M';
+}
+
+/// One decimal at most, and never a trailing `.0`: `4.2`, `12`, `1.3`.
+String _compactNumber(double value) {
+  final rounded = (value * 10).round() / 10;
+  return rounded == rounded.roundToDouble()
+      ? rounded.round().toString()
+      : rounded.toStringAsFixed(1);
+}
+
 /// The summary header for a turn: `Used 12 tools, 8 commands, 2 thoughts`.
 /// Zero categories are dropped, singulars are correct, and a failed call
 /// appends `· 1 failed` so collapsing never hides a failure. While the
-/// turn is live the prefix reads `Running · …` instead.
+/// turn is live the prefix reads `Running · …` instead. When the turn
+/// carried token usage, `· 4.2k in / 900 out` appends after the counts; a
+/// null on either side omits the segment entirely.
 String turnHeaderLine({
   int tools = 0,
   int commands = 0,
   int thoughts = 0,
   int failed = 0,
   bool running = false,
+  int? tokensIn,
+  int? tokensOut,
 }) {
   final parts = _countParts(tools, commands, thoughts);
   if (parts.isEmpty) return '';
   final counts = parts.join(', ');
   final failedPart = failed > 0 ? ' · $failed failed' : '';
-  return running ? 'Running · $counts$failedPart' : 'Used $counts$failedPart';
+  final tokenPart = tokensIn == null || tokensOut == null
+      ? ''
+      : ' · ${formatTokens(tokensIn)} in / ${formatTokens(tokensOut)} out';
+  return running
+      ? 'Running · $counts$failedPart$tokenPart'
+      : 'Used $counts$failedPart$tokenPart';
 }
 
 /// The expanded output of one tool call: the single renderer every detail
@@ -381,13 +405,26 @@ class _TurnSummaryState extends State<TurnSummary> {
       bodies.add(_AssistantBody(message: message, showUsage: widget.showUsage));
     }
 
+    // Token totals for the header: summed over the turn's assistant
+    // messages, and only shown when at least one of them carried usage.
+    var tokensIn = 0, tokensOut = 0, sawUsage = false;
+    for (final message in widget.group.messages) {
+      if (message.role != Role.assistant) continue;
+      final usage = message.usage;
+      if (usage == null) continue;
+      sawUsage = true;
+      tokensIn += usage.prompt;
+      tokensOut += usage.completion;
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 14, right: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (activities.isNotEmpty)
-            _header(tools, commands, thoughts, failed),
+            _header(tools, commands, thoughts, failed,
+                sawUsage ? tokensIn : null, sawUsage ? tokensOut : null),
           if (activities.isNotEmpty && _expanded) ...[
             _panel(activities),
             if (bodies.isNotEmpty) const SizedBox(height: 10),
@@ -409,6 +446,8 @@ class _TurnSummaryState extends State<TurnSummary> {
     int commands,
     int thoughts,
     int failed,
+    int? tokensIn,
+    int? tokensOut,
   ) {
     final expanded = _expanded;
     final line = turnHeaderLine(
@@ -417,6 +456,8 @@ class _TurnSummaryState extends State<TurnSummary> {
       thoughts: thoughts,
       failed: failed,
       running: _live,
+      tokensIn: tokensIn,
+      tokensOut: tokensOut,
     );
     final parts = _countParts(tools, commands, thoughts);
     final spans = <TextSpan>[
@@ -434,6 +475,15 @@ class _TurnSummaryState extends State<TurnSummary> {
         const TextSpan(text: ' · '),
         TextSpan(text: '$failed', style: const TextStyle(color: kText)),
         const TextSpan(text: ' failed'),
+      ],
+      if (tokensIn != null && tokensOut != null) ...[
+        const TextSpan(text: ' · '),
+        TextSpan(
+            text: formatTokens(tokensIn), style: const TextStyle(color: kText)),
+        const TextSpan(text: ' in / '),
+        TextSpan(
+            text: formatTokens(tokensOut), style: const TextStyle(color: kText)),
+        const TextSpan(text: ' out'),
       ],
     ];
     return Semantics(

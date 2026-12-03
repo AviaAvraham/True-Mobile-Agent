@@ -9,6 +9,7 @@ import '../core/models.dart';
 import '../core/settings.dart';
 import '../state/app_state.dart';
 import 'theme.dart';
+import 'usage_screen.dart';
 import 'widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -244,21 +245,40 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           SectionCard(
             title: 'Provider',
-            trailing: TextButton(
-              onPressed: _testing ? null : _test,
-              style: TextButton.styleFrom(
-                foregroundColor: kAccent,
-                padding: EdgeInsets.zero,
-                minimumSize: Size(0, 28),
-              ),
-              child: _testing
-                  ? SizedBox(
-                      width: 14,
-                      height: 14,
-                      child: CircularProgressIndicator(
-                          strokeWidth: 1.4, color: kAccent),
-                    )
-                  : Text('Test', style: TextStyle(fontSize: 12.5)),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => UsageScreen(settings: _collect()),
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    foregroundColor: kAccent,
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size(0, 28),
+                  ),
+                  child: Text('Usage', style: TextStyle(fontSize: 12.5)),
+                ),
+                const SizedBox(width: 14),
+                TextButton(
+                  onPressed: _testing ? null : _test,
+                  style: TextButton.styleFrom(
+                    foregroundColor: kAccent,
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size(0, 28),
+                  ),
+                  child: _testing
+                      ? SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 1.4, color: kAccent),
+                        )
+                      : Text('Test', style: TextStyle(fontSize: 12.5)),
+                ),
+              ],
             ),
             children: [
               Wrap(

@@ -4,7 +4,6 @@ Source: the app's chat thread plus `Documents/mobile-agent-handoff-2026-12-02.md
 corrections at 09:15 and 10:20). Corrections override the numbered item they name.
 Status: `[x]` verified on device, `[~]` built and unit-tested but not yet verified on the phone,
 `[ ]` not started.
-
 ## Open
 
 1. [x] **Free models**: the picker now lists chat-capable models only. `/models` also returns 3
@@ -463,3 +462,53 @@ Verified live on the Poco (`192.168.7.16:38869`, forced portrait for the capture
 - The permission-gate dialog (`Run in Termux?`) still interrupted `run_command` twice in Manual
   mode and was allowed manually both times; no overlay or scroll regressions appeared during the
   runs.
+
+## Usage screen + turn-header token totals (2026-12-03)
+
+- **Quota model and fetch** (`lib/core/usage.dart`): `GoUsage` (rolling / weekly / monthly
+  percent, reset instant, status) parsed from `GET https://opencode.ai/inference/go/v1/usage`.
+  The endpoint is derived from the chat base (`…/openai/v1` -> `…/v1/usage`) and reuses
+  `Settings.effectiveApiKey` — nothing is hardcoded. The fetch fails soft: 10 s timeout, non-200,
+  bad JSON and socket errors all return a one-line reason, never an exception. A 60 s process
+  cache (keyed on base + key) means reopening the screen does not re-hit the endpoint;
+  pull-to-refresh passes `force`.
+- **Usage screen** (`lib/ui/usage_screen.dart`): reachable from the chat overflow menu
+  (`Usage`) and from Settings next to the provider row (`Usage` beside `Test`). Three rows —
+  `Rolling`, `Weekly`, `Monthly` — each with a right-aligned percent, a 6 px rounded track
+  (`kPanelHi` track, accent fill) and a `kDim` mono 11 subtitle: `resets in 27m` under an hour,
+  `resets in 6h` under a day, `resets Mon 07 Dec` beyond. Fill (and the percent text) flips to
+  `kDanger` at 75% and above. Pull-to-refresh plus an `Updated HH:mm` line; a failed refresh
+  keeps the last data and adds the reason. Non-opencode providers get one explanation line and
+  no bars — zeros are never invented.
+- **Turn-header tokens** (`lib/ui/widgets.dart`): `TurnSummary`'s header appends
+  `· 4.2k in / 900 out` — the sum of the turn's assistant messages — whenever any response
+  carried usage; `formatTokens` compacts (`999`, `4.2k`, `1.3M`). The segment is omitted
+  entirely without usage data. The per-message usage line under answers (Settings → show usage)
+  is untouched: it shows per-response detail, the header the turn total — no duplicated
+  totals.
+- No cost/currency figures anywhere: the provider's `/models` payload has no reliable pricing.
+
+Tests: **222 host tests, all passing (`flutter analyze` clean; was 205).** New
+`test/usage_test.dart` (+12, endpoint served by a local HTTP server): URL derivation from the
+chat base, percent parsing + clamping, bearer-key header, non-200 / bad JSON / timeout -> failed
+result, reset-label hours vs weekday, threshold colour at 74/75/90, the 60 s cache (repeats
+without a hit, expires, force bypasses), and screen coverage through a fetch seam (three windows
+with subtitles and the Updated line, 75% recolour, `Usage unavailable` + reason, non-opencode
+one-liner with no bars, pull-to-refresh forcing a second fetch). `test/turn_summary_test.dart`
+(+5): header token segment placement and omission, `formatTokens` magnitudes, turn-summed
+widget case.
+
+Build/install (measured): `flutter build apk --debug --target-platform android-arm64` (56.6 s),
+copied to `dist\mobile-agent-debug.apk`, 77,467,051 bytes, SHA-256
+`9DF322E734456CEF873B2F8D134E74AB999ECC67528F30B652E3636ADB25CCE9`. Installed on both phones
+(`192.168.7.4:5555`, `192.168.7.16:38869`, the mdns-advertised Poco port) with
+`tools/grant-permissions.ps1 -Serial <device>` re-run on each; the installed `base.apk` SHA-256
+equals dist on both. `build\` deleted after copying (1.75 GB free).
+
+Verified live on the Poco (`192.168.7.16:38869`, `am start` + overflow tap-through): the Usage
+screen renders the three windows from the real endpoint — `Rolling 46% resets in 27m`,
+`Weekly 77% resets Mon 07 Dec`, `Monthly 41% resets Tue 22 Dec` — with `Updated 21:08` under
+them and the weekly bar in the danger colour at 77%. The same device's stored chat shows the
+turn-header token segment already working on real turns: `Used 1 thought · 16.9k in / 95 out,
+collapsed` and `Used 1 command · 33.9k in / 72 out, collapsed`. Capture:
+`%TEMP%\opencode\usage_screen_final.png`.
