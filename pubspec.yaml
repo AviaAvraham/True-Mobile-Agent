@@ -1,0 +1,25 @@
+name: mobile_agent
+description: On-device AI agent that can read files, images and the screen of your phone.
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  shared_preferences: ^2.3.3
+  path_provider: ^2.1.5
+  image_picker: ^1.1.2
+  flutter_markdown: ^0.7.4+3
+  webview_flutter: ^4.13.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
+flutter:
+  uses-material-design: true

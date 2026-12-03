@@ -1,0 +1,3 @@
+-keep class io.flutter.** { *; }
+-keep class com.mobileagent.** { *; }
+-dontwarn io.flutter.embedding.**

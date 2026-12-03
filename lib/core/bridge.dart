@@ -1,0 +1,305 @@
+// Dart - lib/core/bridge.dart - typed access to the Kotlin device bridge
+import 'package:flutter/services.dart';
+
+class DeviceException implements Exception {
+  DeviceException(this.message);
+  final String message;
+  @override
+  String toString() => message;
+}
+
+class Device {
+  static const MethodChannel _channel = MethodChannel('mobileagent/device');
+
+  static Future<dynamic> _call(String method,
+      [Map<String, dynamic>? args]) async {
+    try {
+      return await _channel.invokeMethod(method, args ?? const {});
+    } on PlatformException catch (e) {
+      throw DeviceException(e.message ?? 'Device call failed: $method');
+    } on MissingPluginException {
+      throw DeviceException(
+          'Native bridge missing. This build only supports Android.');
+    }
+  }
+
+  /// What the current platform bridge supports. Dart code must branch on this,
+  /// never on Platform.isAndroid directly.
+  static Future<Map<String, bool>> capabilities() async {
+    final raw = await _call('capabilities') as Map?;
+    return {
+      for (final entry in (raw ?? const {}).entries)
+        entry.key.toString(): entry.value == true,
+    };
+  }
+
+  static Future<bool> allFiles() async => (await _call('allFiles')) == true;
+
+  static Future<void> requestAllFiles() => _call('requestAllFiles');
+
+  static Future<bool> accessibilityEnabled() async =>
+      (await _call('accessibilityEnabled')) == true;
+
+  /// Enabled in Settings vs actually connected to this process (stale after reinstall).
+  static Future<Map<String, bool>> accessibilityStatus() async {
+    final raw = await _call('accessibilityStatus') as Map?;
+    return {
+      'enabled': raw?['enabled'] == true,
+      'connected': raw?['connected'] == true,
+    };
+  }
+
+  /// Toggles the service to force a rebind. Needs WRITE_SECURE_SETTINGS.
+  static Future<bool> fixAccessibility() async =>
+      (await _call('fixAccessibility')) == true;
+
+  static Future<void> openAccessibilitySettings() =>
+      _call('openAccessibilitySettings');
+
+  static Future<void> requestNotifications() => _call('requestNotifications');
+
+  static Future<void> requestMedia() => _call('requestMedia');
+
+  static Future<bool> calendarAccess() async =>
+      (await _call('calendarAccess')) == true;
+
+  static Future<void> requestCalendar() => _call('requestCalendar');
+
+  /// The device's current position from LocationManager. Asks for the runtime
+  /// permission itself and waits briefly for a fix, so the first tap works.
+  /// Throws [DeviceException] when permission is refused or no fix arrives.
+  static Future<Map<String, dynamic>> currentLocation() async =>
+      Map<String, dynamic>.from(await _call('currentLocation') as Map);
+
+  /// One utterance through the system SpeechRecognizer. Asks for RECORD_AUDIO
+  /// itself and returns the transcript (possibly empty). Throws
+  /// [DeviceException] when permission is refused or no recogniser exists.
+  static Future<String> listen({int timeoutMs = 15000}) async {
+    final raw = await _call('speech', {'timeoutMs': timeoutMs}) as Map?;
+    return (raw?['text'] as String? ?? '').trim();
+  }
+
+  /// Read-only calendar instances in [days] from [fromMillis] (default now).
+  static Future<List<Map<String, dynamic>>> calendar({
+    String query = '',
+    int days = 7,
+    int max = 20,
+    int? fromMillis,
+  }) async {
+    final raw = await _call('calendar', {
+      'query': query,
+      'days': days,
+      'max': max,
+      if (fromMillis != null) 'fromMillis': fromMillis,
+    }) as List?;
+    return [
+      for (final item in raw ?? const [])
+        Map<String, dynamic>.from(item as Map),
+    ];
+  }
+
+  static Future<Map<String, dynamic>> deviceInfo() async =>
+      Map<String, dynamic>.from(await _call('deviceInfo') as Map);
+
+  static Future<Map<String, dynamic>> screenshot(
+          {int maxPx = 1400, int quality = 82}) async =>
+      Map<String, dynamic>.from(
+        await _call('screenshot', {'maxPx': maxPx, 'quality': quality}) as Map,
+      );
+
+  static Future<Map<String, dynamic>> encodeImage(String path,
+          {int maxPx = 1400, int quality = 82}) async =>
+      Map<String, dynamic>.from(
+        await _call('encodeImage',
+            {'path': path, 'maxPx': maxPx, 'quality': quality}) as Map,
+      );
+
+  /// System document picker. Null when the user backs out. The native side
+  /// copies the file into the app cache, so `path` is always readable.
+  static Future<Map<String, dynamic>?> pickFile() async {
+    final raw = await _call('pickFile') as Map?;
+    return raw == null ? null : Map<String, dynamic>.from(raw);
+  }
+
+  static Future<String> ui({int maxNodes = 260}) async =>
+      (await _call('ui', {'maxNodes': maxNodes}) as String?) ?? '';
+
+  /// Matches for a label, with bounds. Cheaper than dumping the whole tree.
+  static Future<String> findUi(String query, {int max = 10}) async =>
+      (await _call('uiFind', {'query': query, 'max': max}) as String?) ?? '[]';
+
+  /// Scrolls the current list until the label appears. Runs entirely on-device.
+  static Future<String> scrollTo(
+    String text, {
+    int maxSwipes = 6,
+    bool forward = true,
+  }) async =>
+      (await _call('uiScrollTo', {
+        'text': text,
+        'maxSwipes': maxSwipes,
+        'forward': forward,
+      }) as String?) ??
+      '{"found":false}';
+
+  /// Polls the tree for a label; no screenshots, no model turns.
+  static Future<String> waitFor(String text, {int timeoutMs = 4000}) async =>
+      (await _call('uiWaitFor', {'text': text, 'timeoutMs': timeoutMs})
+          as String?) ??
+      '{"found":false}';
+
+  /// Cheap revision of the visible tree, for "did anything change".
+  static Future<String> screenHash() async =>
+      (await _call('uiHash') as String?) ?? 'none';
+
+  /// Executes a whole step list natively. [steps] is a JSON array.
+  static Future<String> runSteps(String steps) async =>
+      (await _call('uiSteps', {'steps': steps}) as String?) ??
+      '{"ok":false,"error":"no bridge"}';
+
+  static Future<bool> tap(double x, double y) async =>
+      ((await _call('tap', {'x': x, 'y': y}) as Map)['ok']) == true;
+
+  static Future<bool> longPress(double x, double y) async =>
+      ((await _call('longPress', {'x': x, 'y': y}) as Map)['ok']) == true;
+
+  static Future<bool> swipe(double x1, double y1, double x2, double y2,
+          {int durationMs = 300}) async =>
+      ((await _call('swipe', {
+        'x1': x1,
+        'y1': y1,
+        'x2': x2,
+        'y2': y2,
+        'durationMs': durationMs,
+      }) as Map)['ok']) ==
+      true;
+
+  static Future<Map<String, dynamic>> typeText(String text,
+          {bool submit = false}) async =>
+      Map<String, dynamic>.from(
+          await _call('typeText', {'text': text, 'submit': submit}) as Map);
+
+  static Future<bool> press(String key) async =>
+      ((await _call('press', {'key': key}) as Map)['ok']) == true;
+
+  static Future<Map<String, dynamic>> openApp(String query) async =>
+      Map<String, dynamic>.from(
+          await _call('openApp', {'query': query}) as Map);
+
+  static Future<List<Map<String, dynamic>>> listApps(
+      {String query = ''}) async {
+    final raw = await _call('listApps', {'query': query}) as List?;
+    return [
+      for (final item in raw ?? const []) Map<String, dynamic>.from(item as Map)
+    ];
+  }
+
+  static Future<Map<String, dynamic>> clipboard(
+          {String action = 'get', String text = ''}) async =>
+      Map<String, dynamic>.from(
+        await _call('clipboard', {'action': action, 'text': text}) as Map,
+      );
+
+  /// Real browser surface (Custom Tab), optionally as a bottom sheet.
+  static Future<void> openUrl(String url, {bool partial = true}) =>
+      _call('openUrl', {'url': url, 'partial': partial});
+
+  // ---- agent-owned WebView ------------------------------------------------
+
+  static Future<Map<String, dynamic>> webOpen(String url) async =>
+      Map<String, dynamic>.from(await _call('webOpen', {'url': url}) as Map);
+
+  static Future<Map<String, dynamic>> webSnapshot() async =>
+      Map<String, dynamic>.from(await _call('webSnapshot') as Map);
+
+  static Future<Map<String, dynamic>> webClick(int index) async =>
+      Map<String, dynamic>.from(
+          await _call('webClick', {'index': index}) as Map);
+
+  static Future<Map<String, dynamic>> webType(int index, String text,
+          {bool submit = false}) async =>
+      Map<String, dynamic>.from(
+        await _call('webType', {'index': index, 'text': text, 'submit': submit})
+            as Map,
+      );
+
+  static Future<Map<String, dynamic>> webEval(String script) async =>
+      Map<String, dynamic>.from(
+          await _call('webEval', {'script': script}) as Map);
+
+  static Future<void> webClose() => _call('webClose');
+
+  static Future<void> hideControlIndicator() => _call('hideIndicator');
+
+  static Future<void> showControlIndicator(
+          [String text = 'Mobile Agent is working']) =>
+      _call('showIndicator', {'text': text});
+
+  /// Clears the "overlay was hidden" latch so the next run can show it.
+  static Future<void> armControlIndicator() => _call('armIndicator');
+
+  /// Hands an APK to the system installer (the user taps Install).
+  static Future<Map<String, dynamic>> installApk(String path) async =>
+      Map<String, dynamic>.from(
+          await _call('installApk', {'path': path}) as Map);
+
+  /// A prompt sent by Tasker/IFTTT/adb while the app was closed, or null.
+  static Future<String?> takePrompt() async {
+    final value = await _call('takePrompt') as String?;
+    return (value == null || value.trim().isEmpty) ? null : value;
+  }
+
+  /// Shows the pending approval in the notification shade, so it is reachable
+  /// while the agent is in another app.
+  static Future<void> notifyConfirm(String title, String body) =>
+      _call('notifyConfirm', {'title': title, 'body': body});
+
+  static Future<void> dismissConfirm() => _call('dismissConfirm');
+
+  static Future<bool> scheduleRoutine(
+    String id,
+    DateTime at,
+    String prompt, {
+    bool daily = true,
+    int hour = 7,
+    int minute = 0,
+  }) async =>
+      await _call('scheduleRoutine', {
+        'id': id,
+        'atMillis': at.millisecondsSinceEpoch,
+        'prompt': prompt,
+        'daily': daily,
+        'hour': hour,
+        'minute': minute,
+      }) ==
+      true;
+
+  static Future<void> cancelRoutine(String id) => _call('cancelRoutine', {'id': id});
+
+  static Future<Map<String, dynamic>> runCommand(
+    String command, {
+    String? workdir,
+    int timeoutSec = 120,
+  }) async =>
+      Map<String, dynamic>.from(
+        await _call('runCommand', {
+          'command': command,
+          if (workdir != null) 'workdir': workdir,
+          'timeoutSec': timeoutSec,
+        }) as Map,
+      );
+
+  static Future<List<Map<String, dynamic>>> media(
+      {String kind = 'image', int limit = 60}) async {
+    final raw = await _call('media', {'kind': kind, 'limit': limit}) as List?;
+    return [
+      for (final item in raw ?? const []) Map<String, dynamic>.from(item as Map)
+    ];
+  }
+
+  static Future<bool> startRun(String title) async =>
+      ((await _call('startRun', {'title': title}) as Map)['ok']) == true;
+
+  static Future<void> stopRun() => _call('stopRun');
+
+  static Future<void> toast(String text) => _call('toast', {'text': text});
+}

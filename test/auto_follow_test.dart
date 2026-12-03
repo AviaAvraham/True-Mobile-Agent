@@ -1,0 +1,110 @@
+// Dart - test/auto_follow_test.dart - transcript auto-follow gesture coverage
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import 'package:mobile_agent/ui/chat_screen.dart';
+
+Widget transcript({
+  required ScrollController controller,
+  required int contentSize,
+  required double tailHeight,
+}) =>
+    MaterialApp(
+      home: Scaffold(
+        body: SizedBox(
+          width: 400,
+          height: 400,
+          child: AutoFollowScroll(
+            controller: controller,
+            conversationId: 'thread',
+            contentSize: contentSize,
+            child: ListView.builder(
+              controller: controller,
+              itemCount: 30,
+              itemBuilder: (context, index) => SizedBox(
+                height: index == 29 ? tailHeight : 60,
+                child: Text(index == 29 ? 'streamed token' : 'row $index'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+Future<void> dragList(WidgetTester tester, double dy) async {
+  final gesture = await tester.startGesture(
+    tester.getCenter(find.byType(ListView)),
+  );
+  await gesture.moveBy(Offset(0, dy));
+  await tester.pump(const Duration(milliseconds: 100));
+  await gesture.up();
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('user drag up stops follow and a streamed token keeps the offset',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 60));
+    await tester.pump();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
+
+    await dragList(tester, 160);
+    expect(
+        controller.offset, lessThan(controller.position.maxScrollExtent - 32));
+    final readingOffset = controller.offset;
+
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 2, tailHeight: 180));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.offset, closeTo(readingOffset, 0.01));
+  });
+
+  testWidgets('returning to the end re-enables follow for appended content',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 60));
+    await tester.pump();
+    await dragList(tester, 180);
+    expect(
+        controller.offset, lessThan(controller.position.maxScrollExtent - 32));
+
+    await dragList(tester, -500);
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
+
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 2, tailHeight: 180));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
+  });
+
+  testWidgets('near the end but beyond 32 px does not snap on new content',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 60));
+    await tester.pump();
+
+    await dragList(tester, 75);
+    final readingOffset = controller.offset;
+    expect(
+        controller.position.maxScrollExtent - readingOffset, greaterThan(32));
+    expect(controller.position.maxScrollExtent - readingOffset, lessThan(180));
+
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 2, tailHeight: 180));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.offset, closeTo(readingOffset, 0.01));
+  });
+}

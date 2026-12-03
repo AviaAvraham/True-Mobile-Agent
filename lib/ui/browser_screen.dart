@@ -1,0 +1,191 @@
+// Dart - lib/ui/browser_screen.dart - a visible browser over the same cookie jam
+// as the agent WebView, so a login done here is reused by the agent later.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:webview_flutter/webview_flutter.dart';
+
+import 'theme.dart';
+
+class BrowserScreen extends StatefulWidget {
+  const BrowserScreen({super.key, this.initialUrl = 'https://www.google.com'});
+
+  final String initialUrl;
+
+  @override
+  State<BrowserScreen> createState() => _BrowserScreenState();
+}
+
+class _BrowserScreenState extends State<BrowserScreen> {
+  late final WebViewController _controller;
+  final TextEditingController _url = TextEditingController();
+  double _progress = 0;
+  bool _canBack = false;
+  bool _canForward = false;
+  String _current = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _current = widget.initialUrl;
+    _url.text = widget.initialUrl;
+    _controller = WebViewController()
+      ..setJavaScriptMode(JavaScriptMode.unrestricted)
+      ..setBackgroundColor(kInk)
+      ..setNavigationDelegate(
+        NavigationDelegate(
+          onPageStarted: (url) {
+            if (!mounted) return;
+            setState(() {
+              _current = url;
+              _url.text = url;
+              _progress = 0.05;
+            });
+          },
+          onProgress: (value) {
+            if (!mounted) return;
+            setState(() => _progress = value / 100);
+          },
+          onPageFinished: (url) async {
+            if (!mounted) return;
+            final back = await _controller.canGoBack();
+            final forward = await _controller.canGoForward();
+            if (!mounted) return;
+            setState(() {
+              _current = url;
+              _url.text = url;
+              _canBack = back;
+              _canForward = forward;
+              _progress = 0;
+            });
+          },
+          onWebResourceError: (error) {
+            if (!mounted || error.isForMainFrame == false) return;
+            setState(() => _progress = 0);
+          },
+        ),
+      )
+      ..loadRequest(Uri.parse(widget.initialUrl));
+  }
+
+  @override
+  void dispose() {
+    _url.dispose();
+    super.dispose();
+  }
+
+  Future<void> _go(String raw) async {
+    var text = raw.trim();
+    if (text.isEmpty) return;
+    final uri = Uri.tryParse(text);
+    if (uri == null || !uri.hasScheme) {
+      text = text.contains('.') && !text.contains(' ')
+          ? 'https://$text'
+          : 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
+    }
+    FocusScope.of(context).unfocus();
+    await _controller.loadRequest(Uri.parse(text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: kInk,
+      appBar: AppBar(
+        titleSpacing: 8,
+        title: Container(
+          height: 38,
+          padding: EdgeInsets.symmetric(horizontal: 10),
+          decoration: BoxDecoration(
+            color: kPanel,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: kLine),
+          ),
+          child: Row(
+            children: [
+              Icon(Icons.lock_outline, size: 13, color: kDim),
+              SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _url,
+                  style: TextStyle(fontSize: 13, color: kText),
+                  keyboardType: TextInputType.url,
+                  textInputAction: TextInputAction.go,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: 'Search or enter address',
+                    hintStyle: TextStyle(fontSize: 13, color: kDim),
+                  ),
+                  onSubmitted: _go,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          IconButton(
+            tooltip: 'Reload',
+            icon: Icon(Icons.refresh, size: 19),
+            onPressed: () => _controller.reload(),
+          ),
+          SizedBox(width: 4),
+        ],
+        bottom: _progress > 0
+            ? PreferredSize(
+                preferredSize: Size.fromHeight(2),
+                child: LinearProgressIndicator(
+                  value: _progress,
+                  minHeight: 2,
+                  backgroundColor: kLine,
+                  color: kAccent,
+                ),
+              )
+            : null,
+      ),
+      body: WebViewWidget(controller: _controller),
+      bottomNavigationBar: SafeArea(
+        top: false,
+        child: Container(
+          decoration: BoxDecoration(
+            color: kPanel,
+            border: Border(top: BorderSide(color: kLine)),
+          ),
+          padding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+          child: Row(
+            children: [
+              IconButton(
+                icon: Icon(Icons.chevron_left),
+                onPressed: _canBack ? () => _controller.goBack() : null,
+              ),
+              IconButton(
+                icon: Icon(Icons.chevron_right),
+                onPressed: _canForward ? () => _controller.goForward() : null,
+              ),
+              IconButton(
+                tooltip: 'Copy link',
+                icon: Icon(Icons.link, size: 20),
+                onPressed: () async {
+                  await Clipboard.setData(ClipboardData(text: _current));
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Link copied')),
+                  );
+                },
+              ),
+              Spacer(),
+              TextButton.icon(
+                onPressed: () => Navigator.of(context).pop(_current),
+                style: TextButton.styleFrom(
+                  foregroundColor: kAccent,
+                  padding: EdgeInsets.symmetric(horizontal: 10),
+                ),
+                icon: Icon(Icons.auto_awesome, size: 15),
+                label: Text('Hand to agent', style: TextStyle(fontSize: 13)),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

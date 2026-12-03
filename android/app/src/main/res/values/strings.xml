@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_description">Lets the on-device agent read the screen, tap, swipe and type in other apps. Nothing leaves the device except what you send to your chosen model provider.</string>
+</resources>

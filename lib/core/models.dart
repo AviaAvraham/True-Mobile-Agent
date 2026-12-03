@@ -1,0 +1,341 @@
+// Dart - lib/core/models.dart - chat, tools, threads
+import 'dart:convert';
+
+enum Role {
+  system,
+  user,
+  assistant,
+  tool;
+
+  static Role fromWire(String value) =>
+      Role.values.firstWhere((r) => r.name == value, orElse: () => Role.user);
+}
+
+/// An image handed to the model, already base64 and already small enough.
+class Attachment {
+  const Attachment(
+      {required this.base64, this.mime = 'image/jpeg', this.label});
+
+  final String base64;
+  final String mime;
+  final String? label;
+
+  String get dataUrl => 'data:$mime;base64,$base64';
+
+  Map<String, dynamic> toJson() => {
+        'base64': base64,
+        'mime': mime,
+        if (label != null) 'label': label,
+      };
+
+  factory Attachment.fromJson(Map<String, dynamic> json) => Attachment(
+        base64: json['base64'] as String? ?? '',
+        mime: json['mime'] as String? ?? 'image/jpeg',
+        label: json['label'] as String?,
+      );
+}
+
+class Usage {
+  const Usage({this.prompt = 0, this.completion = 0});
+
+  final int prompt;
+  final int completion;
+
+  int get total => prompt + completion;
+
+  factory Usage.fromJson(Map<String, dynamic> json) => Usage(
+        prompt:
+            ((json['prompt_tokens'] ?? json['prompt']) as num?)?.toInt() ?? 0,
+        completion: ((json['completion_tokens'] ?? json['completion']) as num?)
+                ?.toInt() ??
+            0,
+      );
+
+  Map<String, dynamic> toJson() => {'prompt': prompt, 'completion': completion};
+}
+
+class ToolCall {
+  const ToolCall(
+      {required this.id, required this.name, required this.arguments});
+
+  final String id;
+  final String name;
+  final String arguments;
+
+  factory ToolCall.fromJson(Map<String, dynamic> json) => ToolCall(
+        id: json['id'] as String? ?? '',
+        name: json['name'] as String? ?? '',
+        arguments: json['arguments'] as String? ?? '{}',
+      );
+
+  Map<String, dynamic> toJson() =>
+      {'id': id, 'name': name, 'arguments': arguments};
+}
+
+class ChatMessage {
+  ChatMessage({
+    required this.id,
+    required this.role,
+    this.text = '',
+    this.reasoning = '',
+    this.images = const [],
+    this.toolCalls = const [],
+    this.toolCallId,
+    this.toolName,
+    this.toolArgs,
+    this.isError = false,
+    this.usage,
+    this.streaming = false,
+    this.edited = false,
+    DateTime? createdAt,
+  }) : createdAt = createdAt ?? DateTime.now();
+
+  final String id;
+  final Role role;
+  final String text;
+  final String reasoning;
+  final List<Attachment> images;
+  final List<ToolCall> toolCalls;
+  final String? toolCallId;
+  final String? toolName;
+  final String? toolArgs;
+  final bool isError;
+  final Usage? usage;
+  final bool streaming;
+  final bool edited;
+  final DateTime createdAt;
+
+  ChatMessage copyWith({
+    String? text,
+    String? reasoning,
+    List<Attachment>? images,
+    List<ToolCall>? toolCalls,
+    bool? isError,
+    Usage? usage,
+    bool? streaming,
+    bool? edited,
+    String? toolName,
+    String? toolArgs,
+  }) =>
+      ChatMessage(
+        id: id,
+        role: role,
+        text: text ?? this.text,
+        reasoning: reasoning ?? this.reasoning,
+        images: images ?? this.images,
+        toolCalls: toolCalls ?? this.toolCalls,
+        toolCallId: toolCallId,
+        toolName: toolName ?? this.toolName,
+        toolArgs: toolArgs ?? this.toolArgs,
+        isError: isError ?? this.isError,
+        usage: usage ?? this.usage,
+        streaming: streaming ?? this.streaming,
+        edited: edited ?? this.edited,
+        createdAt: createdAt,
+      );
+
+  /// OpenAI-compatible wire shape.
+  Map<String, dynamic> toWire() {
+    switch (role) {
+      case Role.tool:
+        return {
+          'role': 'tool',
+          'tool_call_id': toolCallId ?? '',
+          'content': text.isEmpty ? '(empty)' : text,
+        };
+      case Role.assistant:
+        return {
+          'role': 'assistant',
+          'content': text.isEmpty ? null : text,
+          if (toolCalls.isNotEmpty)
+            'tool_calls': [
+              for (final call in toolCalls)
+                {
+                  'id': call.id,
+                  'type': 'function',
+                  'function': {
+                    'name': call.name,
+                    'arguments':
+                        call.arguments.trim().isEmpty ? '{}' : call.arguments,
+                  },
+                },
+            ],
+        };
+      case Role.system:
+      case Role.user:
+        if (images.isEmpty) return {'role': role.name, 'content': text};
+        return {
+          'role': role.name,
+          'content': [
+            if (text.trim().isNotEmpty) {'type': 'text', 'text': text},
+            for (final image in images)
+              {
+                'type': 'image_url',
+                'image_url': {'url': image.dataUrl},
+              },
+          ],
+        };
+    }
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'role': role.name,
+        'text': text,
+        if (reasoning.isNotEmpty) 'reasoning': reasoning,
+        'createdAt': createdAt.millisecondsSinceEpoch,
+        if (images.isNotEmpty) 'images': [for (final i in images) i.toJson()],
+        if (toolCalls.isNotEmpty)
+          'toolCalls': [for (final c in toolCalls) c.toJson()],
+        if (toolCallId != null) 'toolCallId': toolCallId,
+        if (toolName != null) 'toolName': toolName,
+        if (toolArgs != null) 'toolArgs': toolArgs,
+        if (isError) 'isError': true,
+        if (edited) 'edited': true,
+        if (usage != null) 'usage': usage!.toJson(),
+      };
+
+  factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
+        id: json['id'] as String? ??
+            DateTime.now().microsecondsSinceEpoch.toString(),
+        role: Role.fromWire(json['role'] as String? ?? 'user'),
+        text: json['text'] as String? ?? '',
+        reasoning: json['reasoning'] as String? ?? '',
+        images: [
+          for (final i in (json['images'] as List? ?? const []))
+            Attachment.fromJson(Map<String, dynamic>.from(i as Map)),
+        ],
+        toolCalls: [
+          for (final c in (json['toolCalls'] as List? ?? const []))
+            ToolCall.fromJson(Map<String, dynamic>.from(c as Map)),
+        ],
+        toolCallId: json['toolCallId'] as String?,
+        toolName: json['toolName'] as String?,
+        toolArgs: json['toolArgs'] as String?,
+        isError: json['isError'] as bool? ?? false,
+        edited: json['edited'] as bool? ?? false,
+        usage: json['usage'] == null
+            ? null
+            : Usage.fromJson(Map<String, dynamic>.from(json['usage'] as Map)),
+        createdAt: DateTime.fromMillisecondsSinceEpoch(
+          json['createdAt'] as int? ?? DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+}
+
+/// One entry from a provider's /models list, with the only fact that matters
+/// for a free trial: does it cost anything.
+class ModelInfo {
+  const ModelInfo({
+    required this.id,
+    this.name,
+    this.free = false,
+    this.note,
+    this.efforts = const [],
+    this.tools = true,
+    this.vision = false,
+    this.kind = 'chat',
+    this.training = false,
+  });
+
+  final String id;
+  final String? name;
+  final bool free;
+  final String? note;
+
+  /// Reasoning efforts the model itself accepts, in its own order. Empty means
+  /// the model does not expose an effort control.
+  final List<String> efforts;
+  final bool tools;
+  final bool vision;
+
+  /// Provider "type": chat, decision or embedding. Only chat can answer a
+  /// completion, so only chat belongs in the picker.
+  final String kind;
+
+  /// The provider trains on requests to this model. Workspaces that have not
+  /// opted in get a 400, so the picker warns instead of hiding the row.
+  final bool training;
+
+  bool get reasoning => efforts.isNotEmpty;
+  bool get chat => kind == 'chat' && tools;
+
+  String get label => (name == null || name!.isEmpty) ? id : name!;
+
+  @override
+  String toString() => id;
+}
+
+/// Pretty display name for a saved model id: the provider's own name for the
+/// model, or the id itself when the catalog has no entry (custom ids). Every
+/// user-facing label goes through this; lookups keep using the raw id.
+String modelDisplayName(List<ModelInfo> catalog, String id) {
+  for (final model in catalog) {
+    if (model.id == id) return model.label;
+  }
+  return id;
+}
+
+class AssistantTurn {
+  const AssistantTurn({
+    required this.text,
+    required this.toolCalls,
+    this.reasoning = '',
+    this.finishReason,
+    this.usage,
+  });
+
+  final String text;
+  final String reasoning;
+  final List<ToolCall> toolCalls;
+  final String? finishReason;
+  final Usage? usage;
+}
+
+class ThreadMeta {
+  const ThreadMeta(
+      {required this.id,
+      required this.title,
+      required this.updatedAt,
+      required this.count});
+
+  final String id;
+  final String title;
+  final DateTime updatedAt;
+  final int count;
+}
+
+class ChatThread {
+  ChatThread(
+      {required this.id,
+      this.title = 'New chat',
+      List<ChatMessage>? messages,
+      DateTime? updatedAt})
+      : messages = messages ?? [],
+        updatedAt = updatedAt ?? DateTime.now();
+
+  final String id;
+  String title;
+  final List<ChatMessage> messages;
+  DateTime updatedAt;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'updatedAt': updatedAt.millisecondsSinceEpoch,
+        'messages': [for (final m in messages) m.toJson()],
+      };
+
+  factory ChatThread.fromJson(Map<String, dynamic> json) => ChatThread(
+        id: json['id'] as String,
+        title: json['title'] as String? ?? 'New chat',
+        updatedAt:
+            DateTime.fromMillisecondsSinceEpoch(json['updatedAt'] as int? ?? 0),
+        messages: [
+          for (final m in (json['messages'] as List? ?? const []))
+            ChatMessage.fromJson(Map<String, dynamic>.from(m as Map)),
+        ],
+      );
+
+  String toJsonString() => jsonEncode(toJson());
+}
