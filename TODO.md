@@ -391,3 +391,75 @@ and its installed `base.apk` SHA-256 matches dist exactly. `build\` was deleted 
 Device limitation: `192.168.7.16:41027` repeatedly refused adb connections (also the previously
 used ports), so its mandatory install, grant, hash check and live checks remain blocked. The checks
 above were run on the responding `192.168.7.4:5555`; no Poco success is claimed.
+
+## One collapsible turn summary (2026-12-03)
+
+Replaces the per-call transcript spam — one `ToolRow` per call plus one `thinking` block per
+assistant message — with a single collapsible summary per assistant turn.
+
+- **Grouping** (`lib/ui/widgets.dart`): `splitTranscript` walks the message list and emits either a
+  user bubble or a `TurnGroup` holding every assistant + tool message between two user messages
+  (group id = the turn's first message, stable while the turn grows). `chat_screen.dart` renders the
+  list from those entries; `transcriptContentSize`, auto-follow, the composer, model sheet, drawer
+  and the bridge are untouched. `MessageView` keeps user/assistant rendering; `ToolRow` and
+  `_ThinkingBlock` are gone, replaced by `TurnSummary`.
+- **Header**: `Used 12 tools, 8 commands, 2 thoughts`, 13 px `kDim` with the numbers in `kText`,
+  sentence case, zero categories dropped, singulars correct (`1 command`, `1 thought`), trailing
+  chevron, whole 28 px row tappable. Counts by kind: `tools` = non-shell calls, `commands` =
+  `run_command`, `thoughts` = reasoning blocks. Nothing is called a "tool" that is not one; a
+  turn with three shell calls and two reasoning blocks reads `Used 3 commands, 2 thoughts`.
+- **Panel** (expanded): one inset container — radius 14, `kPanel`, 14 px horizontal gutters, 8 px
+  vertical padding, no dividers. Rows 32 px, single line: 16 px glyph in `kDim` (`build_outlined` /
+  `terminal` / `psychology_outlined` — Material has no brain glyph), 10 px gap, medium-weight kind
+  label, then a 12 px mono preview (command line / tool name + one-line args / first line of
+  reasoning) pre-truncated at a fixed 64-character budget with pixel ellipsis as backup, so the
+  ellipsis column lines up. Subagents do not exist in this app; nothing renders for them.
+- **Live**: while tools run the header reads `Running · 1 command` with a spinner where `Used`
+  sits, the panel stays open and the active row's glyph becomes the spinner. The first answer token
+  collapses the panel for the rest of the turn; finished or historical turns start collapsed.
+  Expanded/collapsed is remembered per group id in a process-wide map, so it survives rebuilds,
+  list reshuffles and remounts, and two turns never share state.
+- **Failures**: a failed call keeps its row, glyph and label turn `kDanger`, the label gains
+  `failed`, and the header appends `· 1 failed` so collapsing never hides a failure.
+- **Detail**: tapping a row opens its full output in place — the lifted `ToolOutputBlock` (the old
+  ToolRow expanded rendering, now capped at ~40% of screen height and scrolling inside), reused by
+  every row; thoughts show their full reasoning with no args line. The answer text, images, usage
+  line and streaming cursor render exactly as before through the shared `_AssistantBody`.
+- **Accessibility**: the header exposes one button labelled
+  `Used 1 tool, 1 command, 1 thought, collapsed` (state word flips on tap), rows are buttons labelled
+  `Command: sleep 8`, both wired with `onTap` so TalkBack activates them.
+
+Tests: **205 host tests, all passing (`flutter analyze` clean; was 192).** New
+`test/turn_summary_test.dart` (+16): header line counts by kind, zero-drop, singulars, failed
+suffix and `Running` prefix; `splitTranscript` grouping; the fixed preview budget; widget coverage
+of all three kinds with their icons, live `Running` header with two spinners, collapse on the first
+answer token (and staying collapsed after the run), per-group-id persistence across unmount/remount,
+one-line rows at 220 px with no overflow, row detail reusing `ToolOutputBlock`, the thought detail
+without args, the failed row's danger label, and the semantics buttons. `test/widgets_test.dart`
+dropped the three `ToolRow` cases and the thinking-block case (superseded), and gained a
+MessageView-does-not-render-reasoning case.
+
+Build/install (measured): `flutter build apk --debug --target-platform android-arm64` (64.9 s),
+copied to `dist\mobile-agent-debug.apk`, 77,451,779 bytes, SHA-256
+`CF5F85AB801E72BCD63DE993B4FDC63CBAC17D076AFA6A8D00C071C83B534752`. Installed on both phones
+(`192.168.7.4:5555`, `192.168.7.16:38869`) with `tools/grant-permissions.ps1 -Serial <device>`
+re-run on each; the installed `base.apk` SHA-256 equals dist on both. `build\` deleted after
+copying (1.6 GB free).
+
+Verified live on the Poco (`192.168.7.16:38869`, forced portrait for the captures, restored after):
+- A stored failed shell turn rendered `Used 1 command, 1 thought · 1 failed, collapsed`; expanding it
+  showed the 32 dp rows — a `Thought` row with a 64-char ellipsized preview and a red
+  `Command failed` row — over a `kPanel` (20,22,26) panel; the failed glyph measured `kDanger`
+  (730 red pixels), the thought glyph `kDim` (489 samples). Tapping again collapsed it.
+- A fresh run (`list_dir` + `echo`) finished as `Used 1 tool, 1 command, collapsed`; a second
+  ("think step by step" + `list_dir` + `echo`) finished as `Used 1 tool, 1 command, 1 thought,
+  collapsed` — all three categories in one header from a real model turn.
+- Mid-run capture during `run_command sleep 8`: header `Running · 1 command, expanded`, panel open,
+  the active row's glyph a spinner (this phone's runtime accent is green via `agent-config.json`,
+  40 arc pixels), status line `run command`; on completion the header flipped to
+  `Used 1 command, collapsed` and the answer appeared below it. Tapping the header, then the
+  `Command: sleep 8` row, opened the detail mono block (background sampled `kInk` 10,11,13 against
+  the `kPanel` panel).
+- The permission-gate dialog (`Run in Termux?`) still interrupted `run_command` twice in Manual
+  mode and was allowed manually both times; no overlay or scroll regressions appeared during the
+  runs.

@@ -1,7 +1,8 @@
 // Dart - test/widgets_test.dart - widget-level coverage of the message UI
 //
-// MessageView, ToolRow, EmptyHero, ModelChip, EffortChip. Everything runs
-// against a MaterialApp + Scaffold with the app theme; no AppState involved.
+// MessageView, EmptyHero, ModelChip, EffortChip. Everything runs against a
+// MaterialApp + Scaffold with the app theme; no AppState involved. The
+// turn summary (tool rows, reasoning) lives in turn_summary_test.dart.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
@@ -91,27 +92,21 @@ void main() {
   });
 
   testWidgets(
-      'assistant with reasoning shows one collapsed thinking block that '
-      'opens on tap, answer rendered as markdown outside it', (tester) async {
+      'assistant reasoning is not rendered by MessageView; the turn '
+      'summary owns it, the answer still renders', (tester) async {
     final message = assistantMessage(
       text: '## Answer title\nplain answer',
       reasoning: 'hidden chain of thought',
     );
     await tester.pumpWidget(harness(MessageView(message: message)));
 
-    expect(find.text('thinking'), findsOneWidget);
-    // Collapsed: reasoning hidden, answer visible.
+    // No thinking block and no reasoning text: reasoning belongs to the
+    // TurnSummary panel, not to the message body.
+    expect(find.text('thinking'), findsNothing);
+    expect(find.text('thinking…'), findsNothing);
     expect(find.text('hidden chain of thought'), findsNothing);
     expect(find.text('Answer title'), findsOneWidget);
-    // Markdown rendered: the raw heading marker never reaches the screen.
-    expect(find.textContaining('##'), findsNothing);
     expect(find.byType(MarkdownBody), findsOneWidget);
-
-    await tester.tap(find.text('thinking'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('hidden chain of thought'), findsOneWidget);
-    expect(find.text('Answer title'), findsOneWidget);
   });
 
   testWidgets('assistant reply renders copy and no edit control',
@@ -199,80 +194,6 @@ void main() {
     expect(find.byIcon(Icons.copy_rounded), findsNothing);
     expect(find.byIcon(Icons.edit_outlined), findsNothing);
     expect(find.byType(AttachmentThumb), findsOneWidget);
-  });
-
-  testWidgets(
-      'tool row while running: spinner visible, output body hidden even '
-      'when expanded', (tester) async {
-    final message = ChatMessage(
-      id: 't1',
-      role: Role.tool,
-      text: 'running…',
-      toolName: 'list_files',
-      toolArgs: '{"path": "/sdcard"}',
-    );
-    await tester.pumpWidget(harness(ToolRow(message: message)));
-    // Never pumpAndSettle: the spinner animates forever.
-    await tester.pump(const Duration(milliseconds: 50));
-
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
-    // Collapsed and expanded: a running tool never shows its output body.
-    expect(find.text('running…'), findsNothing);
-    await tester.tap(find.text('list_files'));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(find.text('args  {"path": "/sdcard"}'), findsOneWidget);
-    expect(find.text('running…'), findsNothing);
-  });
-
-  testWidgets('tool row expands args and output on tap', (tester) async {
-    final message = ChatMessage(
-      id: 't2',
-      role: Role.tool,
-      text: 'first line summary\nRESULT-PAYLOAD-42',
-      toolName: 'read_file',
-      toolArgs: '{"path": "/sdcard/x.txt"}',
-    );
-    await tester.pumpWidget(harness(ToolRow(message: message)));
-    await tester.pump(const Duration(milliseconds: 50));
-
-    // Collapsed: only the first-line summary is visible.
-    expect(find.text('first line summary'), findsOneWidget);
-    expect(find.textContaining('RESULT-PAYLOAD-42'), findsNothing);
-
-    await tester.tap(find.text('first line summary'));
-    await tester.pump(const Duration(milliseconds: 50));
-
-    expect(find.text('args  {"path": "/sdcard/x.txt"}'), findsOneWidget);
-    expect(find.textContaining('RESULT-PAYLOAD-42'), findsOneWidget);
-  });
-
-  testWidgets('tool row error is marked with error icon and tinted',
-      (tester) async {
-    final message = ChatMessage(
-      id: 't3',
-      role: Role.tool,
-      text: 'permission denied',
-      toolName: 'shell',
-      toolArgs: '{"cmd": "rm -rf /"}',
-      isError: true,
-    );
-    await tester.pumpWidget(harness(ToolRow(message: message)));
-    await tester.pump(const Duration(milliseconds: 50));
-
-    expect(find.byIcon(Icons.error_outline), findsOneWidget);
-
-    final container = tester.widget<Container>(find.descendant(
-      of: find.byType(ToolRow),
-      matching: find.byType(Container),
-    ).first);
-    final border = (container.decoration! as BoxDecoration).border! as Border;
-    expect(border.top.color, kDanger.withValues(alpha: 0.45));
-
-    await tester.tap(find.text('permission denied'));
-    await tester.pump(const Duration(milliseconds: 50));
-    final output =
-        tester.widget<Text>(find.text('permission denied').last);
-    expect(output.style?.color, kDanger);
   });
 
   testWidgets('EmptyHero suggestions report their exact text', (tester) async {

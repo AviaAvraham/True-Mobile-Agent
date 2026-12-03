@@ -330,6 +330,7 @@ class _ChatScreenState extends State<ChatScreen> {
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final showBanner = !app.allFiles || !app.screenControl;
+    final entries = splitTranscript(app.messages);
 
     return PopScope(
       canPop: !app.running,
@@ -362,20 +363,27 @@ class _ChatScreenState extends State<ChatScreen> {
                         controller: _scroll,
                         conversationId: app.thread.id,
                         contentSize: transcriptContentSize(app.messages),
+                        // One entry per user bubble or whole agent turn:
+                        // the tool rows and reasoning of a turn collapse
+                        // into its TurnSummary instead of spamming the list.
                         child: ListView.builder(
                           controller: _scroll,
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                          itemCount: app.messages.length,
+                          itemCount: entries.length,
                           itemBuilder: (context, index) {
-                            final message = app.messages[index];
-                            return MessageView(
-                              message: message,
+                            final entry = entries[index];
+                            final user = entry.userMessage;
+                            if (user != null) {
+                              return MessageView(
+                                message: user,
+                                // Only user messages are editable
+                                // history; a reply never gets the pencil.
+                                onEdit: (m) => _startEdit(app, m),
+                              );
+                            }
+                            return TurnSummary(
+                              group: entry.turn!,
                               showUsage: app.settings.showToolDetails,
-                              // Only user messages are editable history; a
-                              // reply never gets the pencil.
-                              onEdit: message.role == Role.user
-                                  ? (m) => _startEdit(app, m)
-                                  : null,
                             );
                           },
                         ),
