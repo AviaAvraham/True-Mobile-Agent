@@ -3,7 +3,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'models.dart';
 import 'settings.dart';
+import 'store.dart';
 
 /// One quota window: how full it is, when it clears, and the provider's
 /// own status word for it.
@@ -64,6 +66,56 @@ class GoUsageResult {
 
   final GoUsage? usage;
   final String? error;
+}
+
+/// Token totals already stored on this phone, summed over every
+/// persisted assistant reply. Pure disk reads, no network.
+class DeviceUsage {
+  const DeviceUsage({
+    this.turns = 0,
+    this.prompt = 0,
+    this.completion = 0,
+    this.cached = 0,
+    this.listCost = 0,
+  });
+
+  /// Assistant replies that carried usage.
+  final int turns;
+  final int prompt;
+  final int completion;
+  final int cached;
+  final double listCost;
+
+  int get cachePercent => cachePercentOf(cached, prompt);
+}
+
+/// Sums [Usage] over every stored thread. Unreadable or missing thread
+/// files are skipped, so one broken save never blanks the totals.
+Future<DeviceUsage> storedDeviceUsage(ThreadStore store) async {
+  final metas = await store.list();
+  var turns = 0, prompt = 0, completion = 0, cached = 0;
+  var listCost = 0.0;
+  for (final meta in metas) {
+    final thread = await store.load(meta.id);
+    if (thread == null) continue;
+    for (final message in thread.messages) {
+      if (message.role != Role.assistant) continue;
+      final usage = message.usage;
+      if (usage == null) continue;
+      turns++;
+      prompt += usage.prompt;
+      completion += usage.completion;
+      cached += usage.cached;
+      listCost += usage.listCost;
+    }
+  }
+  return DeviceUsage(
+    turns: turns,
+    prompt: prompt,
+    completion: completion,
+    cached: cached,
+    listCost: listCost,
+  );
 }
 
 /// Derives the quota endpoint from the chat base URL:

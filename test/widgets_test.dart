@@ -196,6 +196,29 @@ void main() {
     expect(find.byType(AttachmentThumb), findsOneWidget);
   });
 
+  testWidgets('the per-reply usage line gains the cached share', (tester) async {
+    final cached = ChatMessage(
+      id: 'a-cached',
+      role: Role.assistant,
+      text: 'Done.',
+      usage: const Usage(prompt: 3000, completion: 200, cached: 2400),
+    );
+    await tester.pumpWidget(
+        harness(MessageView(message: cached, showUsage: true)));
+    expect(find.text('3000 in · 200 out tokens · 80% cached'), findsOneWidget);
+
+    final uncached = ChatMessage(
+      id: 'a-uncached',
+      role: Role.assistant,
+      text: 'Done.',
+      usage: const Usage(prompt: 3000, completion: 200),
+    );
+    await tester.pumpWidget(
+        harness(MessageView(message: uncached, showUsage: true)));
+    expect(find.text('3000 in · 200 out tokens'), findsOneWidget);
+    expect(find.textContaining('cached'), findsNothing);
+  });
+
   testWidgets('EmptyHero suggestions report their exact text', (tester) async {
     final received = <String>[];
     await tester

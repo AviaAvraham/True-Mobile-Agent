@@ -512,3 +512,69 @@ them and the weekly bar in the danger colour at 77%. The same device's stored ch
 turn-header token segment already working on real turns: `Used 1 thought · 16.9k in / 95 out,
 collapsed` and `Used 1 command · 33.9k in / 72 out, collapsed`. Capture:
 `%TEMP%\opencode\usage_screen_final.png`.
+
+## Prompt-cache accounting (2026-12-03)
+
+Measured first against the live Go endpoint with the app's own key: on a stable
+`x-opencode-session`, the second identical 1,532-token request reports
+`prompt_tokens_details.cached_tokens 1408` and `opencode.list_cost 0.00002582` (vs 0.0002328
+uncached). Caching is automatic and keyed to the session — the app already sends
+`runThread.id` and appends history, so the only thing breaking it was our own trimming.
+
+- **Parse it** (`lib/core/models.dart`): `Usage` gains `cached`, `reasoning`, `listCost`,
+  `allowance` — all optional, 0 defaults, so old persisted messages deserialize unchanged.
+  `fromJson` reads `prompt_tokens_details.cached_tokens`,
+  `completion_tokens_details.reasoning_tokens` and the `opencode` block (`list_cost`,
+  `allowance`) plus the persisted shorthand; `toJson` persists the new fields only when
+  non-zero. `cachePercentOf` (and `Usage.cachePercent`) gives the whole-percent cache share,
+  0 when nothing was cached, capped at 100. The wire shape is otherwise untouched.
+- **Show it** (`lib/ui/widgets.dart`): the turn header appends `· 16.9k in (15.4k cached) /
+  95 out` — the cached segment only when the turn actually served from the cache, cost never
+  in the header. The per-reply usage line (Settings → show usage) gains `· 92% cached` when
+  applicable. The Usage screen (`lib/ui/usage_screen.dart`) gains one summary card above the
+  three quota bars — `This device`, then `214k in · 198k cached (93%) · 12.4k out`, plus
+  `list cost $0.0431` when any turn billed — summed by `storedDeviceUsage` over every stored
+  thread (`lib/core/usage.dart`), pure disk, no network call, hidden when nothing is stored.
+  A `deviceUsage` seam mirrors the fetch seam for tests.
+- **Stop breaking the cache** (`lib/core/agent.dart` `_prepare`): the trim no longer rewrites
+  the head into a `[Earlier messages were trimmed…]` placeholder — that invalidated the whole
+  cached prefix on every trim. It now drops whole messages from the oldest end only, leaving
+  every survivor byte-identical and prepending nothing; the image prune drops the oldest image
+  messages entirely instead of mutating them. Same thresholds (700k/200, 400k/200 after the
+  image pass, 60-message tail, 400k hard budget). The guarantees that survive every cut: the
+  system prompt, the latest user turn and the newest tool result (with the assistant that
+  called it — the hard-budget walk carries that tail even when it alone busts the budget).
+  The first user message lost its special protection: with drop-oldest it is the *latest*
+  user turn that must survive, and that is what the model answers anyway. `repairWire` and
+  the loop are otherwise untouched.
+
+Tests: **234 host tests, all passing (`flutter analyze` clean; was 222).** New:
+`Usage.fromJson` with and without the detail/opencode blocks (+round trip), `cachePercentOf`
+maths (92% for 1408/1532, 93% for 198k/214k, 100% when equal or over, 0 when empty), header
+string with/without the cached segment and with cached == prompt, turn-summed cached widget
+case, per-reply `· 80% cached` line, `storedDeviceUsage` summation over a real ThreadStore
+(broken file skipped), device-card rendering above the bars and its omissions, and the
+rewritten context-trimming group — byte-identical survivors compared as exact maps
+(forward-matching encodings, interior gaps allowed only for image messages), budget respected,
+oldest image message dropped whole (its text goes too), and the hard-budget floor keeping the
+latest user turn.
+
+Build/install (measured): `flutter build apk --debug --target-platform android-arm64` (65.1 s),
+copied to `dist\mobile-agent-debug.apk`, 77,476,535 bytes, SHA-256
+`CBE7CD31DDDD529D9278DC435CA36C5156DC1E9A5D218CE6E84E2CF5F5D36D2A`. Installed on both phones
+(`192.168.7.4:5555`, `192.168.7.16:38869`) with `tools/grant-permissions.ps1 -Serial <device>`
+re-run on each (all files granted, a11y enabled and bound on both); the pulled installed
+`base.apk` SHA-256 equals dist on both. `build\` deleted after copying (1.32 GB free).
+
+Verified live on the Poco (`192.168.7.16:38869`, portrait forced for the captures,
+auto-rotate restored after): two short prompts in an existing thread — the second
+(`list your Downloads folder`) ran one tool and one shell command through the Manual
+permission gate, and its finished header reads exactly
+`Used 1 tool, 1 command, 2 thoughts · 37.6k in (7.3k cached) / 571 out, collapsed`
+(cached tokens recorded on a real reply, the cached segment present). The Usage screen's
+device card on the same phone reads `This device · 2.3M in · 7.3k cached · 24.4k out` plus
+`list cost $0.0075` above the three bars — honest numbers, since only turns sent after this
+build carry cached counts (older persisted messages predate the field; the 0.3% share rounds
+to no percent). Captures:
+`%TEMP%\opencode\mobile-agent-verification\cached-header.png`,
+`%TEMP%\opencode\mobile-agent-verification\usage-device-card.png`.

@@ -4,8 +4,10 @@ import 'dart:async' show unawaited;
 import 'package:flutter/material.dart';
 
 import '../core/settings.dart';
+import '../core/store.dart';
 import '../core/usage.dart';
 import 'theme.dart';
+import 'widgets.dart' show formatTokens;
 
 /// Fill colour of a quota bar and its percent: the accent under 75%,
 /// danger from 75% up.
@@ -16,13 +18,25 @@ Color usageFillColor(int percent) => percent >= 75 ? kDanger : kAccent;
 typedef UsageFetcher = Future<GoUsageResult> Function(Settings settings,
     {bool force});
 
+/// Test seam for the device card: production leaves it null and the
+/// screen sums the stored threads itself.
+typedef DeviceUsageSource = Future<DeviceUsage> Function();
+
 class UsageScreen extends StatefulWidget {
-  const UsageScreen({super.key, required this.settings, this.fetcher});
+  const UsageScreen({
+    super.key,
+    required this.settings,
+    this.fetcher,
+    this.deviceUsage,
+  });
 
   final Settings settings;
 
   /// Overrides the fetch in tests.
   final UsageFetcher? fetcher;
+
+  /// Overrides the stored-thread totals in tests.
+  final DeviceUsageSource? deviceUsage;
 
   @override
   State<UsageScreen> createState() => _UsageScreenState();
@@ -30,6 +44,7 @@ class UsageScreen extends StatefulWidget {
 
 class _UsageScreenState extends State<UsageScreen> {
   GoUsage? _usage;
+  DeviceUsage? _device;
   String? _error;
   bool _fetching = false;
 
@@ -40,13 +55,27 @@ class _UsageScreenState extends State<UsageScreen> {
   @override
   void initState() {
     super.initState();
-    if (_supported) {
-      // Post-frame: no setState during mount, and the first build shows
-      // the loading state instead of flashing the error view.
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) unawaited(_refresh());
-      });
-    }
+    // Post-frame: no setState during mount, and the first build shows
+    // the loading state instead of flashing the error view.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      // Provider-independent: the device card sums what is already on
+      // disk, no network.
+      unawaited(_loadDeviceUsage());
+      if (_supported) unawaited(_refresh());
+    });
+  }
+
+  /// The stored-turn totals behind the device card. A store that cannot
+  /// be opened (fresh install, missing plugin) just leaves the card off.
+  Future<void> _loadDeviceUsage() async {
+    final source = widget.deviceUsage;
+    try {
+      final totals = source != null
+          ? await source()
+          : await storedDeviceUsage(await ThreadStore.open());
+      if (mounted) setState(() => _device = totals);
+    } catch (_) {}
   }
 
   Future<GoUsageResult> _fetch({bool force = false}) {
@@ -99,6 +128,10 @@ class _UsageScreenState extends State<UsageScreen> {
           if (_usage == null) ...[
             if (_error == null || _fetching) _loading() else _unavailable(),
           ] else ...[
+            if (_device != null && _device!.turns > 0) ...[
+              _DeviceCard(usage: _device!),
+              const SizedBox(height: 14),
+            ],
             _UsageRow(label: 'Rolling', window: _usage!.rolling),
             const SizedBox(height: 14),
             _UsageRow(label: 'Weekly', window: _usage!.weekly),
@@ -177,6 +210,53 @@ class _UsageScreenState extends State<UsageScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// This device's own totals, summed from the stored threads — what the
+/// prompt cache already saved here, with no network call.
+class _DeviceCard extends StatelessWidget {
+  const _DeviceCard({required this.usage});
+
+  final DeviceUsage usage;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: kPanel,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: kLine),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'This device',
+            style: const TextStyle(
+                fontSize: 14, fontWeight: FontWeight.w600, color: kText),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            '${formatTokens(usage.prompt)} in · '
+            '${formatTokens(usage.cached)} cached'
+            '${usage.cachePercent > 0 ? ' (${usage.cachePercent}%)' : ''}'
+            ' · ${formatTokens(usage.completion)} out',
+            style: kMono.copyWith(fontSize: 11, color: kDim),
+          ),
+          if (usage.listCost > 0)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                'list cost \$${usage.listCost.toStringAsFixed(4)}',
+                style: kMono.copyWith(fontSize: 11, color: kDim),
+              ),
+            ),
+        ],
       ),
     );
   }

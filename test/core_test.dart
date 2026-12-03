@@ -149,6 +149,89 @@ void main() {
       expect(restored.usage?.total, 5);
       expect(restored.role, Role.assistant);
     });
+
+    test('Usage.fromJson parses the cached/reasoning/cost blocks', () {
+      // The exact shape the OpenCode Go endpoint reports today.
+      final usage = Usage.fromJson(const {
+        'prompt_tokens': 1532,
+        'completion_tokens': 5,
+        'prompt_tokens_details': {'cached_tokens': 1408},
+        'completion_tokens_details': {'reasoning_tokens': 5},
+        'cost': 0,
+        'opencode': {
+          'billing_source': 'go',
+          'list_cost': 0.0002328,
+          'allowance': 0.00013968,
+          'tokens': {
+            'input': 1532,
+            'output': 5,
+            'reasoning': 5,
+            'cache_read': 1408,
+            'cache_write_5m': 0,
+            'cache_write_1h': 0,
+          },
+        },
+      });
+      expect(usage.prompt, 1532);
+      expect(usage.completion, 5);
+      expect(usage.cached, 1408);
+      expect(usage.reasoning, 5);
+      expect(usage.listCost, closeTo(0.0002328, 1e-9));
+      expect(usage.allowance, closeTo(0.00013968, 1e-9));
+      expect(usage.cachePercent, 92);
+    });
+
+    test('Usage.fromJson without the detail blocks stays all-zero', () {
+      final bare = Usage.fromJson(const {
+        'prompt_tokens': 12,
+        'completion_tokens': 3,
+      });
+      expect(bare.prompt, 12);
+      expect(bare.completion, 3);
+      expect(bare.cached, 0);
+      expect(bare.reasoning, 0);
+      expect(bare.listCost, 0);
+      expect(bare.allowance, 0);
+      expect(bare.cachePercent, 0);
+
+      // Old persisted messages: the shorthand keys only, or nothing.
+      final persisted = Usage.fromJson(const {'prompt': 9, 'completion': 1});
+      expect(persisted.prompt, 9);
+      expect(persisted.cached, 0);
+      expect(Usage.fromJson(const {}).total, 0);
+    });
+
+    test('Usage keeps cached/reasoning/cost across a json round trip', () {
+      final usage = Usage.fromJson(const {
+        'prompt_tokens': 1532,
+        'completion_tokens': 5,
+        'prompt_tokens_details': {'cached_tokens': 1408},
+        'completion_tokens_details': {'reasoning_tokens': 5},
+        'opencode': {'list_cost': 0.0002328, 'allowance': 0.00013968},
+      });
+      final restored = Usage.fromJson(
+        Map<String, dynamic>.from(jsonDecode(jsonEncode(usage.toJson()))),
+      );
+      expect(restored.cached, 1408);
+      expect(restored.reasoning, 5);
+      expect(restored.listCost, closeTo(0.0002328, 1e-9));
+      expect(restored.allowance, closeTo(0.00013968, 1e-9));
+      expect(restored.cachePercent, 92);
+      // Zero fields never bloat the persisted form.
+      expect(const Usage().toJson(), {'prompt': 0, 'completion': 0});
+    });
+
+    test('cache percentage maths', () {
+      // The measured pair: 1408 of 1532 served from the cache.
+      expect(cachePercentOf(1408, 1532), 92);
+      // The usage-screen example: 198k of 214k.
+      expect(cachePercentOf(198000, 214000), 93);
+      // Fully cached, over-cached and empty cases.
+      expect(cachePercentOf(4200, 4200), 100);
+      expect(cachePercentOf(5000, 4200), 100);
+      expect(cachePercentOf(0, 4200), 0);
+      expect(cachePercentOf(1408, 0), 0);
+    });
   });
 
   group('paths', () {

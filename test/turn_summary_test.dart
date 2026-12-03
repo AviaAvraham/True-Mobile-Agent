@@ -124,6 +124,32 @@ void main() {
     );
   });
 
+  test('header line: the cached segment rides inside the token part', () {
+    // The spec's own example shape.
+    expect(
+      turnHeaderLine(
+          tools: 3, tokensIn: 16900, tokensOut: 95, tokensCached: 15400),
+      'Used 3 tools · 16.9k in (15.4k cached) / 95 out',
+    );
+    // Fully cached: same number twice, still both shown.
+    expect(
+      turnHeaderLine(
+          tools: 1, tokensIn: 4200, tokensOut: 900, tokensCached: 4200),
+      'Used 1 tool · 4.2k in (4.2k cached) / 900 out',
+    );
+    // Zero or missing cached: no segment, the old form exactly.
+    expect(
+      turnHeaderLine(tools: 1, tokensIn: 4200, tokensOut: 900, tokensCached: 0),
+      'Used 1 tool · 4.2k in / 900 out',
+    );
+    expect(
+      turnHeaderLine(tools: 1, tokensIn: 4200, tokensOut: 900),
+      'Used 1 tool · 4.2k in / 900 out',
+    );
+    // Cached alone (no in/out totals) shows nothing extra.
+    expect(turnHeaderLine(tools: 1, tokensCached: 4200), 'Used 1 tool');
+  });
+
   test('formatTokens: compact up the magnitudes', () {
     expect(formatTokens(0), '0');
     expect(formatTokens(999), '999');
@@ -424,6 +450,27 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(
       find.text('Used 1 tool, 1 thought · 4.2k in / 900 out'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('the header sums cached tokens over the turn too',
+      (tester) async {
+    final group = TurnGroup(id: 'g-tokens-cached', messages: [
+      assistant(
+          id: 'a1',
+          reasoning: 'step one',
+          usage: const Usage(prompt: 3000, completion: 200, cached: 1800)),
+      toolRow('t1', text: 'ok'),
+      assistant(
+          id: 'a2',
+          text: 'Done.',
+          usage: const Usage(prompt: 1200, completion: 700, cached: 800)),
+    ]);
+    await tester.pumpWidget(harness(TurnSummary(group: group)));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.text('Used 1 tool, 1 thought · 4.2k in (2.6k cached) / 900 out'),
       findsOneWidget,
     );
   });

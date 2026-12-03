@@ -10,7 +10,9 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:mobile_agent/core/models.dart';
 import 'package:mobile_agent/core/settings.dart';
+import 'package:mobile_agent/core/store.dart';
 import 'package:mobile_agent/core/usage.dart';
 import 'package:mobile_agent/ui/theme.dart';
 import 'package:mobile_agent/ui/usage_screen.dart';
@@ -329,6 +331,106 @@ void main() {
     expect(find.textContaining('has no usage endpoint'), findsOneWidget);
     expect(find.text('Rolling'), findsNothing);
     expect(find.byType(LinearProgressIndicator), findsNothing);
+  });
+
+  test('storedDeviceUsage sums every stored thread from disk', () async {
+    final dir = await Directory.systemTemp.createTemp('device_usage_');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final store = ThreadStore(dir);
+    await store.save(ChatThread(id: 't1')
+      ..messages.addAll([
+        ChatMessage(
+          id: 'a1',
+          role: Role.assistant,
+          text: 'one',
+          usage: const Usage(
+              prompt: 1532, completion: 5, cached: 1408, listCost: 0.0002328),
+        ),
+        ChatMessage(id: 'u1', role: Role.user, text: 'hi'),
+        // Assistant replies without usage never count.
+        ChatMessage(id: 'a2', role: Role.assistant, text: 'no usage'),
+      ]));
+    await store.save(ChatThread(id: 't2')
+      ..messages.addAll([
+        ChatMessage(
+          id: 'a3',
+          role: Role.assistant,
+          text: 'two',
+          usage: const Usage(prompt: 1000, completion: 10, cached: 1000),
+        ),
+      ]));
+
+    final totals = await storedDeviceUsage(store);
+    expect(totals.turns, 2);
+    expect(totals.prompt, 2532);
+    expect(totals.completion, 15);
+    expect(totals.cached, 2408);
+    expect(totals.cachePercent, 95);
+    expect(totals.listCost, closeTo(0.0002328, 1e-9));
+
+    // An unreadable thread file is skipped, not fatal.
+    File('${dir.path}/broken.json').writeAsStringSync('{oops');
+    expect((await storedDeviceUsage(store)).turns, 2);
+  });
+
+  testWidgets('the device card sits above the three quota bars',
+      (tester) async {
+    await tester.pumpWidget(harness(UsageScreen(
+      settings: opencode(),
+      fetcher: (settings, {force = false}) async =>
+          GoUsageResult.ok(sampleUsage()),
+      deviceUsage: () async => const DeviceUsage(
+        turns: 12,
+        prompt: 214000,
+        completion: 12400,
+        cached: 198000,
+        listCost: 0.04307,
+      ),
+    )));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('This device'), findsOneWidget);
+    expect(
+      find.text('214k in · 198k cached (93%) · 12.4k out'),
+      findsOneWidget,
+    );
+    expect(find.text(r'list cost $0.0431'), findsOneWidget);
+    // Geometry, not tree order: the card precedes the Rolling row.
+    final card = tester.getTopLeft(find.text('This device')).dy;
+    final rolling = tester.getTopLeft(find.text('Rolling')).dy;
+    expect(card, lessThan(rolling));
+  });
+
+  testWidgets('the device card omits the percent and the cost line when '
+      'nothing was cached or billed', (tester) async {
+    await tester.pumpWidget(harness(UsageScreen(
+      settings: opencode(),
+      fetcher: (settings, {force = false}) async =>
+          GoUsageResult.ok(sampleUsage()),
+      deviceUsage: () async => const DeviceUsage(
+        turns: 3,
+        prompt: 500,
+        completion: 50,
+      ),
+    )));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.text('This device'), findsOneWidget);
+    expect(find.text('500 in · 0 cached · 50 out'), findsOneWidget);
+    expect(find.textContaining('list cost'), findsNothing);
+
+    // No stored usage at all: no card. A full unmount first, so the
+    // screen state from the scenario above cannot leak into this one.
+    await tester.pumpWidget(harness(const SizedBox()));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpWidget(harness(UsageScreen(
+      settings: opencode(),
+      fetcher: (settings, {force = false}) async =>
+          GoUsageResult.ok(sampleUsage()),
+      deviceUsage: () async => const DeviceUsage(),
+    )));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('This device'), findsNothing);
   });
 
   testWidgets('pull-to-refresh forces a second fetch', (tester) async {

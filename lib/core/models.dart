@@ -36,22 +36,80 @@ class Attachment {
 }
 
 class Usage {
-  const Usage({this.prompt = 0, this.completion = 0});
+  const Usage({
+    this.prompt = 0,
+    this.completion = 0,
+    this.cached = 0,
+    this.reasoning = 0,
+    this.listCost = 0,
+    this.allowance = 0,
+  });
 
   final int prompt;
   final int completion;
 
+  /// Prompt tokens the provider served from its prompt cache
+  /// (`prompt_tokens_details.cached_tokens`). Cache reads are billed at
+  /// a fraction of list price, so this is what makes repeats cheap.
+  final int cached;
+
+  /// Reasoning tokens inside `completion_tokens_details.reasoning_tokens`.
+  final int reasoning;
+
+  /// What the request cost at list price (`opencode.list_cost`).
+  final double listCost;
+
+  /// Credit the request still had left (`opencode.allowance`).
+  final double allowance;
+
   int get total => prompt + completion;
 
-  factory Usage.fromJson(Map<String, dynamic> json) => Usage(
-        prompt:
-            ((json['prompt_tokens'] ?? json['prompt']) as num?)?.toInt() ?? 0,
-        completion: ((json['completion_tokens'] ?? json['completion']) as num?)
-                ?.toInt() ??
-            0,
-      );
+  /// Whole-percent share of the prompt the cache served.
+  int get cachePercent => cachePercentOf(cached, prompt);
 
-  Map<String, dynamic> toJson() => {'prompt': prompt, 'completion': completion};
+  factory Usage.fromJson(Map<String, dynamic> json) {
+    final promptDetails = json['prompt_tokens_details'];
+    final completionDetails = json['completion_tokens_details'];
+    final opencode = json['opencode'];
+    return Usage(
+      prompt:
+          ((json['prompt_tokens'] ?? json['prompt']) as num?)?.toInt() ?? 0,
+      completion: ((json['completion_tokens'] ?? json['completion']) as num?)
+              ?.toInt() ??
+          0,
+      cached: promptDetails is Map && promptDetails['cached_tokens'] is num
+          ? (promptDetails['cached_tokens'] as num).toInt()
+          : (json['cached'] as num?)?.toInt() ?? 0,
+      reasoning: completionDetails is Map &&
+              completionDetails['reasoning_tokens'] is num
+          ? (completionDetails['reasoning_tokens'] as num).toInt()
+          : (json['reasoning'] as num?)?.toInt() ?? 0,
+      listCost: opencode is Map && opencode['list_cost'] is num
+          ? (opencode['list_cost'] as num).toDouble()
+          : (json['listCost'] as num?)?.toDouble() ?? 0,
+      allowance: opencode is Map && opencode['allowance'] is num
+          ? (opencode['allowance'] as num).toDouble()
+          : (json['allowance'] as num?)?.toDouble() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'prompt': prompt,
+        'completion': completion,
+        if (cached > 0) 'cached': cached,
+        if (reasoning > 0) 'reasoning': reasoning,
+        if (listCost > 0) 'listCost': listCost,
+        if (allowance > 0) 'allowance': allowance,
+      };
+}
+
+/// Whole-percent cache hit share of a [prompt]-token request: 0 when
+/// nothing was cached or the prompt is empty, capped at 100 for
+/// providers that report more cached tokens than prompt tokens.
+int cachePercentOf(int cached, int prompt) {
+  if (prompt <= 0 || cached <= 0) return 0;
+  final percent = (cached * 100 / prompt).round();
+  return percent > 100 ? 100 : percent;
 }
 
 class ToolCall {

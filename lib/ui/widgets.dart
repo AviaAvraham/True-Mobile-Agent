@@ -253,8 +253,9 @@ String _compactNumber(double value) {
 /// Zero categories are dropped, singulars are correct, and a failed call
 /// appends `· 1 failed` so collapsing never hides a failure. While the
 /// turn is live the prefix reads `Running · …` instead. When the turn
-/// carried token usage, `· 4.2k in / 900 out` appends after the counts; a
-/// null on either side omits the segment entirely.
+/// carried token usage, `· 4.2k in (3.9k cached) / 900 out` appends after
+/// the counts — the cached segment only when the provider actually served
+/// from its prompt cache; a null on either side omits the whole segment.
 String turnHeaderLine({
   int tools = 0,
   int commands = 0,
@@ -263,6 +264,7 @@ String turnHeaderLine({
   bool running = false,
   int? tokensIn,
   int? tokensOut,
+  int? tokensCached,
 }) {
   final parts = _countParts(tools, commands, thoughts);
   if (parts.isEmpty) return '';
@@ -270,7 +272,9 @@ String turnHeaderLine({
   final failedPart = failed > 0 ? ' · $failed failed' : '';
   final tokenPart = tokensIn == null || tokensOut == null
       ? ''
-      : ' · ${formatTokens(tokensIn)} in / ${formatTokens(tokensOut)} out';
+      : ' · ${formatTokens(tokensIn)} in'
+          '${tokensCached != null && tokensCached > 0 ? ' (${formatTokens(tokensCached)} cached)' : ''}'
+          ' / ${formatTokens(tokensOut)} out';
   return running
       ? 'Running · $counts$failedPart$tokenPart'
       : 'Used $counts$failedPart$tokenPart';
@@ -407,7 +411,7 @@ class _TurnSummaryState extends State<TurnSummary> {
 
     // Token totals for the header: summed over the turn's assistant
     // messages, and only shown when at least one of them carried usage.
-    var tokensIn = 0, tokensOut = 0, sawUsage = false;
+    var tokensIn = 0, tokensOut = 0, tokensCached = 0, sawUsage = false;
     for (final message in widget.group.messages) {
       if (message.role != Role.assistant) continue;
       final usage = message.usage;
@@ -415,6 +419,7 @@ class _TurnSummaryState extends State<TurnSummary> {
       sawUsage = true;
       tokensIn += usage.prompt;
       tokensOut += usage.completion;
+      tokensCached += usage.cached;
     }
 
     return Padding(
@@ -424,7 +429,8 @@ class _TurnSummaryState extends State<TurnSummary> {
         children: [
           if (activities.isNotEmpty)
             _header(tools, commands, thoughts, failed,
-                sawUsage ? tokensIn : null, sawUsage ? tokensOut : null),
+                sawUsage ? tokensIn : null, sawUsage ? tokensOut : null,
+                sawUsage ? tokensCached : null),
           if (activities.isNotEmpty && _expanded) ...[
             _panel(activities),
             if (bodies.isNotEmpty) const SizedBox(height: 10),
@@ -448,6 +454,7 @@ class _TurnSummaryState extends State<TurnSummary> {
     int failed,
     int? tokensIn,
     int? tokensOut,
+    int? tokensCached,
   ) {
     final expanded = _expanded;
     final line = turnHeaderLine(
@@ -458,6 +465,7 @@ class _TurnSummaryState extends State<TurnSummary> {
       running: _live,
       tokensIn: tokensIn,
       tokensOut: tokensOut,
+      tokensCached: tokensCached,
     );
     final parts = _countParts(tools, commands, thoughts);
     final spans = <TextSpan>[
@@ -480,7 +488,15 @@ class _TurnSummaryState extends State<TurnSummary> {
         const TextSpan(text: ' · '),
         TextSpan(
             text: formatTokens(tokensIn), style: const TextStyle(color: kText)),
-        const TextSpan(text: ' in / '),
+        const TextSpan(text: ' in'),
+        if (tokensCached != null && tokensCached > 0) ...[
+          const TextSpan(text: ' ('),
+          TextSpan(
+              text: formatTokens(tokensCached),
+              style: const TextStyle(color: kText)),
+          const TextSpan(text: ' cached)'),
+        ],
+        const TextSpan(text: ' / '),
         TextSpan(
             text: formatTokens(tokensOut), style: const TextStyle(color: kText)),
         const TextSpan(text: ' out'),
@@ -888,7 +904,9 @@ class _AssistantBody extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-              '${message.usage!.prompt} in · ${message.usage!.completion} out tokens',
+              '${message.usage!.prompt} in · ${message.usage!.completion} out '
+              'tokens'
+              '${message.usage!.cachePercent > 0 ? ' · ${message.usage!.cachePercent}% cached' : ''}',
               style: kMono.copyWith(fontSize: 10, color: kDim),
             ),
           ),

@@ -526,7 +526,11 @@ class Agent {
     }
   }
 
-  /// Cheap size control: strip old images first, then drop the oldest turns.
+  /// Cheap size control, cache-first: drop the oldest image messages
+  /// whole, then drop whole messages from the oldest end. Every
+  /// surviving message keeps its exact bytes and nothing is ever
+  /// prepended, so the prefix the provider cached is still the prefix
+  /// being sent.
   List<Map<String, dynamic>> _prepare(List<Map<String, dynamic>> wire) {
     if (wire.length <= 2) return wire;
 
@@ -536,81 +540,82 @@ class Agent {
     }
     if (chars < 700000 && wire.length < 200) return wire;
 
-    // Images are most of the weight: keep only the newest two image messages.
+    // Images are most of the weight: keep only the newest two image
+    // messages, dropping the older ones whole. Rewriting a survivor
+    // here would invalidate the whole cached prefix.
     final imageIndexes = <int>[
-      for (var i = 0; i < wire.length; i++)
+      for (var i = 1; i < wire.length; i++)
         if (wire[i]['role'] == 'user' && wire[i]['content'] is List) i,
     ];
-    for (final index in imageIndexes.take(max(0, imageIndexes.length - 2))) {
-      final parts = (wire[index]['content'] as List)
-          .where((part) => part is Map && part['type'] == 'text')
-          .toList();
-      wire[index]['content'] =
-          parts.isEmpty ? '[older image dropped to save context]' : parts;
+    var pruned = wire;
+    if (imageIndexes.length > 2) {
+      final oldest = imageIndexes.take(imageIndexes.length - 2).toSet();
+      pruned = [
+        for (var i = 0; i < wire.length; i++)
+          if (!oldest.contains(i)) wire[i],
+      ];
     }
 
     chars = 0;
-    for (final message in wire) {
+    for (final message in pruned) {
       chars += jsonEncode(message).length;
     }
-    if (chars < 400000 && wire.length < 200) return wire;
+    if (chars < 400000 && pruned.length < 200) return pruned;
 
-    // Phone chats do not need deep history, and providers on free tiers charge
-    // every token every turn. Keep the recent tail and repair the pairs.
+    // Phone chats do not need deep history, and providers on free tiers
+    // charge every token every turn. Keep the recent tail; the cut only
+    // ever removes whole messages from the oldest end, so what survives
+    // is byte-identical to what a longer request would have carried.
     final system = wire.first;
-    final recent =
-        wire.length <= 60 ? wire.sublist(1) : wire.sublist(wire.length - 60);
-    final kept = <Map<String, dynamic>>[...recent];
+    final kept = pruned.length <= 60
+        ? pruned.sublist(1)
+        : pruned.sublist(pruned.length - 60);
     repairWire(kept);
-    while (kept.isNotEmpty && kept.first['role'] == 'tool') {
-      kept.removeAt(0);
-    }
-
-    // Keep the system prompt and the first user message: dropping the original
-    // request is what makes the agent say it "lost the thread".
-    final firstUser = wire.skip(1).firstWhere(
-          (message) => message['role'] == 'user',
-          orElse: () => const <String, dynamic>{},
-        );
+    _dropLeadingTools(kept);
 
     chars = 0;
     for (final message in kept) {
       chars += jsonEncode(message).length;
     }
-    if (chars < 700000) {
-      return [
-        system,
-        if (firstUser.isNotEmpty && !kept.contains(firstUser)) firstUser,
-        {
-          'role': 'system',
-          'content':
-              '[Earlier messages were trimmed to keep the request small.]'
-        },
-        ...kept,
-      ];
-    }
+    if (chars < 700000) return [system, ...kept];
 
-    // Last resort: hard budget, newest messages win.
+    // Last resort: hard budget, newest messages win — but the latest
+    // user turn and the newest tool result (with the assistant that
+    // called it) always ride along, whatever they cost.
+    var floor = kept.length;
+    for (var i = kept.length - 1; i >= 0; i--) {
+      if (kept[i]['role'] == 'user') {
+        floor = i;
+        break;
+      }
+    }
+    for (var i = kept.length - 1; i >= 0; i--) {
+      final message = kept[i];
+      if (message['role'] == 'assistant' &&
+          message['tool_calls'] is List &&
+          (message['tool_calls'] as List).isNotEmpty) {
+        floor = min(floor, i);
+        break;
+      }
+    }
     final small = <Map<String, dynamic>>[];
     var budget = 0;
     for (var i = kept.length - 1; i >= 0; i--) {
       final size = jsonEncode(kept[i]).length;
-      if (budget + size > 400000) break;
+      if (i < floor && budget + size > 400000) break;
       small.insert(0, kept[i]);
       budget += size;
     }
     repairWire(small);
-    while (small.isNotEmpty && small.first['role'] == 'tool') {
-      small.removeAt(0);
+    _dropLeadingTools(small);
+    return [system, ...small];
+  }
+
+  /// Removes tool results whose assistant tool_calls message was cut off
+  /// at the head of a trimmed list; providers reject a leading orphan.
+  static void _dropLeadingTools(List<Map<String, dynamic>> wire) {
+    while (wire.isNotEmpty && wire.first['role'] == 'tool') {
+      wire.removeAt(0);
     }
-    return [
-      system,
-      if (firstUser.isNotEmpty && !small.contains(firstUser)) firstUser,
-      {
-        'role': 'system',
-        'content': '[Earlier messages were trimmed to fit the context window.]'
-      },
-      ...small,
-    ];
   }
 }

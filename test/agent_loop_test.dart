@@ -245,7 +245,40 @@ void main() {
   });
 
   group('context trimming', () {
-    test('keeps the first user message and drops older images', () async {
+    /// Every message past the system prompt must be byte-identical to
+    /// one built from history (nothing rewritten, nothing inserted),
+    /// the matches must run strictly forward (order preserved), and any
+    /// history skipped between two sent messages may only be image
+    /// messages — the image prune — never ordinary turns.
+    void expectOrderedSliceOf(List<dynamic> sent, List<ChatMessage> history) {
+      final encodings = [
+        for (final message in history) jsonEncode(message.toWire()),
+      ];
+      final sentEncodings = [
+        for (final message in sent) jsonEncode(message as Map),
+      ];
+      var previous = -1;
+      var first = true;
+      for (final encoding in sentEncodings) {
+        final index = encodings.indexOf(encoding, previous + 1);
+        expect(index, greaterThan(previous),
+            reason: 'a sent message was rewritten, invented or reordered');
+        // The gap before the first sent message is the dropped oldest
+        // prefix; any gap between two sent messages may only hold old
+        // image messages — never ordinary turns.
+        if (!first) {
+          for (var i = previous + 1; i < index; i++) {
+            expect(history[i].images.isNotEmpty, isTrue,
+                reason: 'a non-image message was silently dropped mid-history');
+          }
+        }
+        first = false;
+        previous = index;
+      }
+    }
+
+    test('drops whole oldest messages, survivors byte-identical, budget kept',
+        () async {
       server.queue.add(ScriptedTurn(text: 'ok'));
       final huge = 'A' * 720000; // > the 700k char budget on its own
       final kept1 = 'B' * 400;
@@ -267,20 +300,117 @@ void main() {
       expect(server.requests, hasLength(1));
       final request = server.requests.single;
       final messages = request.messages;
+      final body = jsonEncode(request.body);
+
       expect(messages.first['role'], 'system');
+      // The tail cap: system + the 60 newest messages.
       expect(messages.length, lessThan(80));
+      // The budget holds after the trim.
+      expect(body.length, lessThan(700000));
+      // Nothing is prepended: the placeholder note is gone for good.
+      expect(body, isNot(contains('[Earlier messages were trimmed')));
+      // The oldest messages went whole — the original request included.
+      expect(
+        messages.any(
+          (m) => m['role'] == 'user' && m['content'] == 'first request',
+        ),
+        isFalse,
+      );
+      // The huge old image is dropped; the newest two survive untouched.
+      expect(body.contains(huge), isFalse);
+      expect(body.contains(kept1), isTrue);
+      expect(body.contains(kept2), isTrue);
+      // The latest user turn is the last message sent.
+      expect(messages.last['role'], 'user');
+      expect(jsonEncode(messages.last as Map),
+          jsonEncode(history.last.toWire()));
+      expectOrderedSliceOf(messages.skip(1).toList(), history);
+    });
+
+    test('image pruning drops the oldest image messages whole', () async {
+      server.queue.add(ScriptedTurn(text: 'ok'));
+      ChatMessage image(String id, String label, String base64) => ChatMessage(
+            id: id,
+            role: Role.user,
+            text: label,
+            images: [Attachment(base64: base64)],
+          );
+
+      final history = <ChatMessage>[
+        userMsg('first request'),
+        image('img-old-1', 'old image 1', 'A' * 720000),
+        image('img-old-2', 'old image 2', 'D' * 200),
+        image('img-new-1', 'new image 1', 'E' * 200),
+        image('img-new-2', 'new image 2', 'F' * 200),
+      ];
+      final appended = <ChatMessage>[];
+      await Agent(hooks(settingsValue: settings(), sink: appended))
+          .run(history);
+
+      expect(server.requests, hasLength(1));
+      final request = server.requests.single;
+      final messages = request.messages;
+      final body = jsonEncode(request.body);
+
+      // Few messages, so the image drop alone satisfies the budget.
+      expect(messages, hasLength(4));
+      expect(body.length, lessThan(400000));
+      // The two oldest image messages are gone entirely — pixels and
+      // text, not rewritten into a text-only or placeholder form.
+      expect(body.contains('old image 1'), isFalse);
+      expect(body.contains('old image 2'), isFalse);
+      expect(body.contains('A' * 720000), isFalse);
+      expect(body, isNot(contains('older image dropped')));
+      // Non-image messages never ride along with the image drop.
       expect(
         messages.any(
           (m) => m['role'] == 'user' && m['content'] == 'first request',
         ),
         isTrue,
       );
+      // The newest two images survive byte-identical.
+      expect(body.contains('new image 1'), isTrue);
+      expect(body.contains('new image 2'), isTrue);
+      expectOrderedSliceOf(messages.skip(1).toList(), history);
+    });
+
+    test('the hard budget still keeps the latest user turn', () async {
+      server.queue.add(ScriptedTurn(text: 'ok'));
+      // Two huge images as the newest messages: even after every other
+      // message is dropped they bust the 400k hard budget together, so
+      // the newest one must win alone — the request stays answerable.
+      final hugeA = 'X' * 380000;
+      final hugeB = 'Y' * 380000;
+      final history = <ChatMessage>[
+        userMsg('first request'),
+        for (var i = 0; i < 100; i++) ...[
+          userMsg('filler question $i'),
+          ChatMessage(id: 'fa-$i', role: Role.assistant, text: 'filler answer $i'),
+        ],
+        imageMsg('img-a', hugeA),
+        imageMsg('img-b', hugeB),
+      ];
+      final appended = <ChatMessage>[];
+      await Agent(hooks(settingsValue: settings(), sink: appended))
+          .run(history);
+
+      expect(server.requests, hasLength(1));
+      final request = server.requests.single;
+      final messages = request.messages;
       final body = jsonEncode(request.body);
-      // The huge image was dropped; the two newest images survived.
-      expect(body.contains(huge), isFalse);
-      expect(body.contains(kept1), isTrue);
-      expect(body.contains(kept2), isTrue);
-      expect(body, contains('[Earlier messages were trimmed'));
+
+      // The system prompt plus the latest user turn, nothing else fits.
+      expect(messages, hasLength(2));
+      expect(jsonEncode(messages).length, lessThan(400000));
+      expect(messages.first['role'], 'system');
+      expect(messages.last['role'], 'user');
+      expect(body.contains(hugeA), isFalse);
+      expect(body.contains(hugeB), isTrue);
+      expect(body, isNot(contains('first request')));
+      // Still byte-identical, still nothing prepended.
+      expect(jsonEncode(messages.last as Map),
+          jsonEncode(history.last.toWire()));
+      expectOrderedSliceOf(messages.skip(1).toList(), history);
     });
   });
 
