@@ -2,7 +2,7 @@
 #
 # Area: Calendar
 #
-# Spec (TODO.md item 17, "Calendar, phase 1"): CalendarContract.Instances, read-only,
+# Spec (docs/worklog.md item 17, "Calendar, phase 1"): CalendarContract.Instances, read-only,
 # calendar_upcoming / calendar_search, READ_CALENDAR requested from Settings. No OAuth.
 # So: Settings > Permissions lists a "Calendar (read-only)" row with its grant state; with
 # access granted, asking for the next 7 days must go through a calendar tool (a tool row in

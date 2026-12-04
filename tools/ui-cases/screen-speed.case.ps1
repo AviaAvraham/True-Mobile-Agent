@@ -2,7 +2,7 @@
 #
 # Area: ScreenSpeed
 #
-# Spec (TODO.md, "Screen speed (asked 2026-12-02, revised)"):
+# Spec (docs/worklog.md, "Screen speed (asked 2026-12-02, revised)"):
 #   Settings > Screen loop > Measure times a find+swipe+find sequence entirely in the
 #   accessibility service and shows the round trip next to the card, as
 #   "<n> steps / <n> ms in the bridge / <n> ms round trip". Purely local, no model call.
