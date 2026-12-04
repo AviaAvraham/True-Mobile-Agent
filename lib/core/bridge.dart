@@ -156,6 +156,41 @@ class Device {
       (await _call('uiSteps', {'steps': steps}) as String?) ??
       '{"ok":false,"error":"no bridge"}';
 
+  /// One raw walk of the tree: element records plus the capture id that
+  /// [uiAct] uses to reach the held node references.
+  static Future<Map<String, dynamic>> captureUi({int maxNodes = 600}) async =>
+      Map<String, dynamic>.from(
+          await _call('uiCapture', {'maxNodes': maxNodes}) as Map);
+
+  /// Acts on the element the resolver matched in capture [captureId]. The
+  /// native side refreshes the held node, verifies [expected] and performs
+  /// [action] (tap/toggle/longPress/type/scroll).
+  static Future<Map<String, dynamic>> uiAct(
+    String action, {
+    required int captureId,
+    required int ref,
+    required String path,
+    required String expected,
+    String text = '',
+    bool clear = false,
+    bool forward = true,
+  }) async =>
+      Map<String, dynamic>.from(await _call('uiAct', {
+        'action': action,
+        'captureId': captureId,
+        'ref': ref,
+        'path': path,
+        'expected': expected,
+        'text': text,
+        'clear': clear,
+        'direction': forward ? 'forward' : 'backward',
+      }) as Map);
+
+  /// Finds a label and taps it semantically (click action, not a pixel).
+  static Future<Map<String, dynamic>> tapUiText(String text, {int index = 0}) async =>
+      Map<String, dynamic>.from(
+          await _call('uiTapText', {'text': text, 'index': index}) as Map);
+
   static Future<bool> tap(double x, double y) async =>
       ((await _call('tap', {'x': x, 'y': y}) as Map)['ok']) == true;
 

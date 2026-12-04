@@ -859,8 +859,10 @@ class AttachButton extends StatelessWidget {
 }
 
 /// A stable composer tree: the field always occupies the same slot above one
-/// controls row. Typing only changes values and chip visibility; it never
-/// re-parents the EditableText or tears down its IME connection.
+/// controls row — `+ · permission · model · spacer · mic · send`. The chips
+/// are permanent residents of that row, never focus- or text-conditional.
+/// Typing only changes values and the send state; it never re-parents the
+/// EditableText or tears down its IME connection.
 class ComposerCard extends StatelessWidget {
   const ComposerCard({
     super.key,
@@ -882,7 +884,7 @@ class ComposerCard extends StatelessWidget {
   /// The "+" control; it is its own widget because it owns an anchor context.
   final Widget attach;
 
-  /// Permission and model chips, revealed by focus or text in the controls row.
+  /// Permission and model chips, always present in the controls row.
   final Widget chips;
 
   final bool running;
@@ -901,70 +903,63 @@ class ComposerCard extends StatelessWidget {
         border: Border.all(color: kLine),
       ),
       padding: const EdgeInsets.fromLTRB(6, 3, 7, 3),
-      child: ListenableBuilder(
-        listenable: focusNode,
-        builder: (context, _) => ValueListenableBuilder<TextEditingValue>(
-          valueListenable: controller,
-          builder: (context, value, _) {
-            final hasText = value.text.trim().isNotEmpty;
-            final hasContent = hasText || hasAttachments;
-            final stopping = running && !hasContent;
-            final canSend = running || hasContent;
-            final engaged = hasText || focusNode.hasFocus;
+      child: ValueListenableBuilder<TextEditingValue>(
+        valueListenable: controller,
+        builder: (context, value, _) {
+          final hasText = value.text.trim().isNotEmpty;
+          final hasContent = hasText || hasAttachments;
+          final stopping = running && !hasContent;
+          final canSend = running || hasContent;
 
-            return Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
-                  child: TextField(
-                    controller: controller,
-                    focusNode: focusNode,
-                    minLines: 1,
-                    maxLines: 5,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: TextStyle(fontSize: 15, color: kText),
-                    decoration: const InputDecoration(
-                      filled: false,
-                      border: InputBorder.none,
-                      enabledBorder: InputBorder.none,
-                      focusedBorder: InputBorder.none,
-                      hintText: 'Message',
-                      contentPadding: EdgeInsets.symmetric(vertical: 10),
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 4, 10, 0),
+                child: TextField(
+                  controller: controller,
+                  focusNode: focusNode,
+                  minLines: 1,
+                  maxLines: 5,
+                  textCapitalization: TextCapitalization.sentences,
+                  style: TextStyle(fontSize: 15, color: kText),
+                  decoration: const InputDecoration(
+                    filled: false,
+                    border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
+                    hintText: 'Message',
+                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    attach,
+                    const SizedBox(width: 6),
+                    Expanded(child: chips),
+                    const SizedBox(width: 6),
+                    MicButton(
+                      listening: listening,
+                      onTap: listening ? null : onMic,
                     ),
-                  ),
+                    const SizedBox(width: 2),
+                    SendButton(
+                      stopping: stopping,
+                      enabled: canSend || stopping,
+                      running: running,
+                      onSend: onSend,
+                      onStop: onStop,
+                    ),
+                  ],
                 ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(2, 0, 2, 6),
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      attach,
-                      if (engaged) ...[
-                        const SizedBox(width: 6),
-                        Expanded(child: chips),
-                        const SizedBox(width: 6),
-                      ] else
-                        const Spacer(),
-                      MicButton(
-                        listening: listening,
-                        onTap: listening ? null : onMic,
-                      ),
-                      const SizedBox(width: 2),
-                      SendButton(
-                        stopping: stopping,
-                        enabled: canSend || stopping,
-                        running: running,
-                        onSend: onSend,
-                        onStop: onStop,
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            );
-          },
-        ),
+              ),
+            ],
+          );
+        },
       ),
     );
   }

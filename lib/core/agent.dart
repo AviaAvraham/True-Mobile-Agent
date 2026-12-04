@@ -358,7 +358,9 @@ class Agent {
           recentCalls.add(signature);
           if (recentCalls.length > 12) recentCalls.removeAt(0);
 
-          if (call.name == 'screen_ui' || call.name == 'screenshot') {
+          if (call.name == 'screen_ui' ||
+              call.name == 'ui_snapshot' ||
+              call.name == 'screenshot') {
             unchangedScreens =
                 previousScreenDigest == digest ? unchangedScreens + 1 : 0;
             previousScreenDigest = digest;

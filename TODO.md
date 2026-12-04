@@ -578,3 +578,18 @@ build carry cached counts (older persisted messages predate the field; the 0.3% 
 to no percent). Captures:
 `%TEMP%\opencode\mobile-agent-verification\cached-header.png`,
 `%TEMP%\opencode\mobile-agent-verification\usage-device-card.png`.
+
+## Numbered refs and ui_do (2026-12-04)
+
+Status: `[~]`. `ui_snapshot` with numbered refs, `ui_do` taking those refs, five accessibility
+fixes, composer chips always visible. 266 host tests passing (was 234), `flutter analyze` clean.
+Built and installed on both phones with the installed APK hash matching the build. The session
+stopped at the Go weekly usage limit (429) before the phone proofs.
+
+Remaining:
+
+1. [ ] **Phone proofs on the Poco**: the one-call 4-step batch through `ui_do`, and the stale-ref
+   error. Sending prompts by broadcast does not work on MIUI; use `tools/send-prompt.ps1`, which
+   types into the composer and taps send.
+2. [ ] **Timing measurement**: median of 5 runs.
+3. [ ] **Logcat check** for the accessibility states.

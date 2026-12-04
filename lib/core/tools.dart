@@ -11,6 +11,7 @@ import 'memory.dart';
 import 'models.dart';
 import 'runtime_config.dart';
 import 'settings.dart';
+import 'snapshot.dart';
 
 class ToolResult {
   const ToolResult(this.content,
@@ -290,10 +291,22 @@ Future<List<FileSystemEntity>> _list(Directory dir) async {
 }
 
 /// Renders a single find/scroll/wait result from the native screen loop.
+/// The scroll miss tells the truth: "end" separates a list that refused to
+/// scroll further from a swipe budget that ran out early.
 ToolResult _uiTrace(String raw, {required String miss}) {
   try {
     final map = jsonDecode(raw) as Map;
-    if (map['found'] != true) return ToolResult.ok(miss);
+    if (map['found'] != true) {
+      if (map.containsKey('end')) {
+        return ToolResult.ok(
+          map['end'] == true
+              ? 'Reached the end after ${map['swipes'] ?? 0} swipe(s) and $miss'
+              : 'Not found after ${map['swipes'] ?? 0} swipe(s) and $miss '
+                  'The list can still scroll: raise max_swipes or find another route.',
+        );
+      }
+      return ToolResult.ok(miss);
+    }
     final match = Map<String, dynamic>.from(map['match'] as Map);
     final bounds = (match['bounds'] as List?) ?? const [0, 0, 0, 0];
     final flags = [
@@ -332,6 +345,324 @@ ToolResult _uiStepsTrace(String raw) {
     );
   } catch (e) {
     return ToolResult.error('Unreadable step result: $e');
+  }
+}
+
+// ---- ui_do step forms ---------------------------------------------------------
+
+const _legacyOps = {
+  'tapText', 'tap', 'scrollTo', 'waitFor', 'type', 'swipe', 'press', 'sleep',
+  'find', 'openApp',
+};
+
+const _compactActions = {
+  'tap', 'type', 'scroll', 'toggle', 'longPress', 'openApp', 'press',
+};
+
+/// One parsed ui_do step, in either form. Ref steps (tap/type/scroll/toggle/
+/// longPress) carry a snapshot ref; press carries a key; openApp a query.
+class UiStep {
+  const UiStep._(this.action, this.legacy, this.ref, this.params);
+  final String action;
+  final bool legacy;
+
+  /// nX ref for compact ref actions; the key for compact press.
+  final String? ref;
+  final Map<String, dynamic> params;
+
+  bool get needsSnapshot =>
+      !legacy && const ['tap', 'type', 'scroll', 'toggle', 'longPress']
+          .contains(action);
+}
+
+/// Parses and validates the whole step list before anything runs. Throws
+/// [FormatException] for a bad array and [StepError] for a bad step (the
+/// message already names the 1-based step number).
+class StepError implements Exception {
+  const StepError(this.index, this.message);
+  final int index;
+  final String message;
+  @override
+  String toString() => message;
+}
+
+List<UiStep> parseUiSteps(String raw) {
+  final dynamic decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } catch (e) {
+    throw FormatException('steps must be a JSON array: $e');
+  }
+  if (decoded is! List) throw const FormatException('steps must be a JSON array');
+  if (decoded.isEmpty) throw const FormatException('steps is empty.');
+  final out = <UiStep>[];
+  for (var i = 0; i < decoded.length; i++) {
+    final rawStep = decoded[i];
+    if (rawStep is! Map) {
+      throw StepError(i + 1, 'Bad step ${i + 1}: ${jsonEncode(rawStep)}');
+    }
+    final step = Map<String, dynamic>.from(rawStep);
+    if (step.containsKey('op')) {
+      final op = (step['op'] as String?)?.trim() ?? '';
+      if (!_legacyOps.contains(op)) {
+        throw StepError(
+          i + 1,
+          'Bad step ${i + 1}: unknown op "$op". Allowed ops: '
+              '${_legacyOps.join(', ')}.',
+        );
+      }
+      out.add(UiStep._(op, true, null, step));
+      continue;
+    }
+    final actionKeys = [
+      for (final key in step.keys)
+        if (_compactActions.contains(key)) key,
+    ];
+    if (actionKeys.isEmpty) {
+      throw StepError(
+        i + 1,
+        'Bad step ${i + 1}: ${jsonEncode(step)}. Each step needs "op" or one '
+            'of: ${_compactActions.join(', ')}.',
+      );
+    }
+    if (actionKeys.length > 1) {
+      throw StepError(
+          i + 1, 'Bad step ${i + 1}: pick exactly one action, got ${actionKeys.join(', ')}.');
+    }
+    final action = actionKeys.single;
+    final value = step[action];
+    if (value is! String || value.trim().isEmpty) {
+      throw StepError(i + 1, 'Bad step ${i + 1}: "$action" needs a string value.');
+    }
+    if (action == 'type' && (step['text'] is! String)) {
+      throw StepError(i + 1, 'Bad step ${i + 1}: type needs "text".');
+    }
+    if (action == 'scroll') {
+      final direction = step['direction'] as String? ?? 'forward';
+      if (direction != 'forward' && direction != 'backward') {
+        throw StepError(
+            i + 1, 'Bad step ${i + 1}: direction must be forward or backward.');
+      }
+    }
+    out.add(UiStep._(action, false, value.trim(), step));
+  }
+  return out;
+}
+
+/// Runs one ui_do batch step by step: ref steps resolve their target against a
+/// fresh capture right before acting; a failure stops the run with the live
+/// candidates and a fresh snapshot so the next turn can re-plan.
+Future<ToolResult> _runUiDoBatch(
+  List<UiStep> steps,
+  ScreenSnapshot? snapshot,
+  ToolContext ctx,
+) async {
+  final started = DateTime.now();
+  final lines = <String>[];
+  String? errorKind;
+  List<String>? candidates;
+  Map<String, dynamic>? failedCapture;
+
+  for (var i = 0; i < steps.length; i++) {
+    if (ctx.isCancelled()) {
+      lines.add('stop ${i + 1}. run cancelled');
+      break;
+    }
+    final step = steps[i];
+    final stepStart = DateTime.now();
+    var ok = true;
+    var detail = '';
+
+    if (step.needsSnapshot) {
+      final captured = await Device.captureUi();
+      if (captured['ok'] != true) {
+        ok = false;
+        detail = captured['reason'] as String? ?? 'no active window';
+        lines.add(_stepLine(i, step, ok, stepStart, detail));
+        break;
+      }
+      final freshSnap =
+          snapshotFromCapture(captured, displayId: SnapshotCache.nextId());
+      final resolved = resolveRef(
+        snapshot!,
+        freshSnap,
+        step.ref ?? '',
+        requireEditable: step.action == 'type',
+      );
+      if (resolved is ResolveFailure) {
+        errorKind = resolved.kind;
+        candidates = resolved.candidates;
+        failedCapture = captured;
+        lines.add(_stepLine(
+            i, step, false, stepStart, '${resolved.kind}: ${resolved.message}'));
+        break;
+      }
+      final target = (resolved as ResolvedTarget).element;
+      final acted = await Device.uiAct(
+        step.action,
+        captureId: (captured['id'] as num).toInt(),
+        ref: target.index,
+        path: target.path.join('/'),
+        expected: target.label,
+        text: step.params['text'] as String? ?? '',
+        clear: step.params['clear'] == true,
+        forward:
+            (step.params['direction'] as String? ?? 'forward') != 'backward',
+      );
+      ok = acted['ok'] == true;
+      detail = (acted['detail'] ?? acted['reason'] ?? '') as String;
+      if (!ok) {
+        errorKind = errorKind ?? 'ACTION_FAILED';
+        candidates = [elementLine(target)];
+        failedCapture = captured;
+        detail = '$detail — target was "${target.label}"';
+      }
+      lines.add(_stepLine(i, step, ok, stepStart, detail));
+      if (!ok) break;
+      continue;
+    }
+
+    // Non-ref steps: direct bridge calls.
+    switch (step.action) {
+      case 'press':
+        ok = await Device.press(step.legacy
+            ? (step.params['key'] as String? ?? 'back')
+            : (step.ref ?? 'back'));
+        detail = 'pressed ${step.legacy ? step.params['key'] : step.ref}';
+      case 'openApp':
+        try {
+          final result = await Device.openApp(
+              step.legacy ? (step.params['query'] as String? ?? '') : (step.ref ?? ''));
+          ok = result['ok'] == true;
+          detail = 'opened ${result['package'] ?? step.ref}';
+        } on DeviceException catch (e) {
+          ok = false;
+          detail = e.message;
+        }
+      case 'tapText':
+        final result = await Device.tapUiText(
+          step.params['text'] as String? ?? '',
+          index: ((step.params['index'] as num?)?.toInt() ?? 0).clamp(0, 19),
+        );
+        ok = result['ok'] == true;
+        detail = (result['detail'] ?? result['reason'] ?? '') as String;
+      case 'tap':
+        ok = await Device.tap(
+          (step.params['x'] as num).toDouble(),
+          (step.params['y'] as num).toDouble(),
+        );
+        detail = ok ? 'tapped' : 'tap refused';
+      case 'swipe':
+        ok = await Device.swipe(
+          (step.params['x1'] as num).toDouble(),
+          (step.params['y1'] as num).toDouble(),
+          (step.params['x2'] as num).toDouble(),
+          (step.params['y2'] as num).toDouble(),
+          durationMs: ((step.params['durationMs'] as num?)?.toInt() ?? 300),
+        );
+        detail = ok ? 'swiped' : 'swipe refused';
+      case 'scrollTo':
+        final raw = await Device.scrollTo(
+          step.params['text'] as String? ?? '',
+          maxSwipes: ((step.params['maxSwipes'] as num?)?.toInt() ?? 6).clamp(1, 30),
+          forward: (step.params['direction'] as String? ?? 'forward') != 'back',
+        );
+        ok = raw.contains('"found":true');
+        detail = _scrollDetail(raw);
+      case 'waitFor':
+        final raw = await Device.waitFor(
+          step.params['text'] as String? ?? '',
+          timeoutMs: ((step.params['timeoutMs'] as num?)?.toInt() ?? 4000),
+        );
+        ok = raw.contains('"found":true');
+        detail = ok ? 'appeared' : 'never appeared within the timeout';
+      case 'type':
+        final result = await Device.typeText(
+          step.params['text'] as String? ?? '',
+          submit: step.params['submit'] == true,
+        );
+        ok = result['ok'] == true;
+        detail = ok ? 'typed into the focused field' : (result['reason'] as String? ?? 'type failed');
+      case 'find':
+        final raw = await Device.findUi(step.params['text'] as String? ?? '', max: 10);
+        ok = raw != '[]';
+        detail = ok ? raw : 'not found';
+      case 'sleep':
+        final ms = ((step.params['ms'] as num?)?.toInt() ?? 500).clamp(0, 20000);
+        await Future<void>.delayed(Duration(milliseconds: ms));
+        detail = 'slept ${ms}ms';
+      default:
+        ok = false;
+        detail = 'unhandled action "${step.action}"';
+    }
+    final optional = step.params['optional'] == true;
+    lines.add(_stepLine(i, step, ok, stepStart, detail));
+    if (!ok && !optional) {
+      errorKind = errorKind ?? 'ACTION_FAILED';
+      break;
+    }
+  }
+
+  // Fresh snapshot on every result so the next batch needs no extra read.
+  final tailCapture = failedCapture ?? await _quietCapture();
+  ScreenSnapshot? tail;
+  if (tailCapture != null && tailCapture['ok'] == true) {
+    tail = snapshotFromCapture(tailCapture, displayId: SnapshotCache.nextId());
+    SnapshotCache.put(tail);
+  }
+
+  final totalMs = DateTime.now().difference(started).inMilliseconds;
+  final executed = lines.length;
+  final buffer = StringBuffer()
+    ..writeln('$executed step(s) · ${totalMs}ms'
+        '${errorKind == null ? '' : ' · stopped at step $executed ($errorKind)'}')
+    ..write(lines.join('\n'));
+  if (candidates != null && candidates.isNotEmpty) {
+    buffer
+      ..writeln()
+      ..writeln('current candidates:')
+      ..write(candidates.take(15).join('\n'));
+  } else if (candidates != null) {
+    buffer
+      ..writeln()
+      ..writeln('no similar element is on screen now.');
+  }
+  if (tail != null) {
+    buffer
+      ..writeln()
+      ..writeln('snapshot:')
+      ..write(formatSnapshot(tail, byteBudget: 6500));
+  }
+  return ToolResult(buffer.toString(), isError: errorKind != null);
+}
+
+Future<Map<String, dynamic>?> _quietCapture() async {
+  try {
+    return await Device.captureUi();
+  } catch (_) {
+    return null;
+  }
+}
+
+String _stepLine(int index, UiStep step, bool ok, DateTime start, String detail) {
+  final ms = DateTime.now().difference(start).inMilliseconds;
+  final icon = ok ? 'ok  ' : 'FAIL';
+  return '$icon ${index + 1}. ${step.action}'
+      '${step.needsSnapshot ? ' ${step.ref}' : ''} ${ms}ms — $detail';
+}
+
+String _scrollDetail(String raw) {
+  try {
+    final map = jsonDecode(raw) as Map;
+    if (map['found'] == true) {
+      final match = Map<String, dynamic>.from(map['match'] as Map);
+      return 'found "${match['text']}" after ${map['swipes']} swipe(s)';
+    }
+    return map['end'] == true
+        ? 'reached the end, not found'
+        : 'not found, the list can still scroll';
+  } catch (_) {
+    return raw;
   }
 }
 
@@ -378,6 +709,8 @@ Future<ToolResult> _calendar(
 const screenToolNames = {
   'screenshot',
   'screen_ui',
+  'ui_snapshot',
+  'ui_dump',
   'ui_find',
   'ui_tap_text',
   'ui_scroll_to',
@@ -913,25 +1246,27 @@ List<ToolDef> buildTools(
     ),
     ToolDef(
       name: 'ui_tap_text',
-      description: 'Find an element by its text and tap its centre in one call. '
-          'Fails if nothing matches, so you see the miss instead of tapping blind.',
+      description: 'Find an element by its text and tap it in one call — '
+          'semantically (the accessibility click action), not by injecting a '
+          'pixel tap, so it lands on the right thing even when the bounds '
+          'moved. Fails if nothing matches, so you see the miss instead of '
+          'tapping blind.',
       parameters: _obj({
         'text': _str('Visible label to tap'),
         'index': _int('Which match, default 0', min: 0),
       }, ['text']),
       run: (args, ctx) async {
         try {
-          final raw = await Device.findUi(args['text'] as String, max: 10);
-          final list = jsonDecode(raw) as List;
-          if (list.isEmpty) return ToolResult.error('Nothing on screen says "${args['text']}".');
-          final index = ((args['index'] as num?)?.toInt() ?? 0).clamp(0, list.length - 1);
-          final bounds = (list[index] as Map)['bounds'] as List;
-          final x = ((bounds[0] as num) + (bounds[2] as num)) / 2;
-          final y = ((bounds[1] as num) + (bounds[3] as num)) / 2;
-          final ok = await Device.tap(x.toDouble(), y.toDouble());
-          return ToolResult.ok(ok
-              ? 'Tapped "${args['text']}" at ${x.toInt()},${y.toInt()}'
-              : 'Tap was not accepted.');
+          final result = await Device.tapUiText(
+            args['text'] as String,
+            index: ((args['index'] as num?)?.toInt() ?? 0).clamp(0, 19),
+          );
+          if (result['ok'] != true) {
+            return ToolResult.error(
+                result['reason'] as String? ?? 'Tap failed.');
+          }
+          return ToolResult.ok(
+              'Tapped via the click action (${result['detail']}).');
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
         }
@@ -955,7 +1290,7 @@ List<ToolDef> buildTools(
             forward: args['direction'] != 'back',
           );
           return _uiTrace(raw,
-              miss: 'Scrolled to the end and nothing says "${args['text']}".');
+              miss: 'nothing says "${args['text']}".');
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
         }
@@ -999,47 +1334,136 @@ List<ToolDef> buildTools(
     ),
     ToolDef(
       name: 'ui_do',
-      description: 'Run a sequence of screen actions on the phone in one call, then report '
-          'what happened. Use this for any task with two or more steps: the device executes '
-          'them back-to-back without waiting for a model turn, so a tap-scroll-type flow '
-          'finishes in about a second. Stops at the first step that fails.\n'
-          'steps is a JSON array. Each item has "op" plus:\n'
-          '  {"op":"tapText","text":"Settings"}      find by label and tap it\n'
-          '  {"op":"scrollTo","text":"About phone","maxSwipes":6}\n'
-          '  {"op":"waitFor","text":"Network","timeoutMs":4000}\n'
-          '  {"op":"type","text":"hello","submit":true}  into the focused field\n'
-          '  {"op":"tap","x":540,"y":1200}\n'
-          '  {"op":"swipe","x1":540,"y1":1700,"x2":540,"y2":700}\n'
-          '  {"op":"press","key":"back"}            back/home/recents/enter\n'
-          '  {"op":"sleep","ms":600}\n'
-          '  {"op":"find","text":"Save"}            check without acting\n'
-          'Add "optional":true to a step whose miss should not stop the run.',
+      description: 'Run a whole sequence of screen actions in one call, then '
+          'report what happened. Use this for any screen task with two or more '
+          'steps: the whole sequence runs without a model turn between taps.\n'
+          'steps is a JSON array; each item is one action. Ref form (refs come '
+          'from ui_snapshot, pass its snapshot id):\n'
+          '  {"tap":"n3"}                        tap that element\n'
+          '  {"type":"n7","text":"hello"}        replace the field\'s text '
+          '(add "clear":true to empty it first)\n'
+          '  {"scroll":"n5","direction":"forward"}   or "backward"\n'
+          '  {"toggle":"n9"}                     flip a switch or checkbox\n'
+          '  {"longPress":"n3"}\n'
+          '  {"openApp":"com.whatsapp"}          package name or label\n'
+          '  {"press":"back"}                    back/home/recents/'
+          'notifications/enter/delete\n'
+          'Pixel/label form (no snapshot needed):\n'
+          '  {"op":"tapText","text":"Settings"}  {"op":"tap","x":540,"y":1200}\n'
+          '  {"op":"scrollTo","text":"About"}  {"op":"waitFor","text":"Network"}\n'
+          '  {"op":"type","text":"hi"} (focused field)  {"op":"swipe","x1":540,'
+          '"y1":1700,"x2":540,"y2":700}  {"op":"sleep","ms":600}\n'
+          '  {"op":"find","text":"Save"}  {"op":"openApp","query":"Settings"}\n'
+          'Every ref is resolved against the live screen right before it runs. '
+          'A stale or ambiguous ref stops the run immediately with '
+          'STALE_TARGET or AMBIGUOUS_TARGET plus the current candidates — '
+          're-plan from the returned snapshot, never retry the same ref. '
+          'The result ends with a fresh snapshot, so the next batch needs no '
+          'extra read. Add "optional":true to a pixel/label step whose miss '
+          'should not stop the run.',
       parameters: _obj({
-        'steps': _str('JSON array of steps, e.g. [{"op":"tapText","text":"Settings"}]'),
+        'steps': _str('JSON array of steps, e.g. [{"tap":"n3"},{"press":"back"}]'),
+        'snapshotId': _str('The ui_snapshot id the refs (n3) belong to'),
       }, ['steps']),
       run: (args, ctx) async {
         final raw = args['steps'];
-        List<dynamic> steps;
+        List<UiStep> steps;
         try {
-          steps = jsonDecode(raw as String) as List;
-        } catch (e) {
-          return ToolResult.error('steps must be a JSON array: $e');
-        }
-        if (steps.isEmpty) return ToolResult.error('steps is empty.');
-        final allowed = {
-          'tapText', 'tap', 'scrollTo', 'waitFor', 'type', 'swipe', 'press',
-          'sleep', 'find',
-        };
-        for (final step in steps) {
-          if (step is! Map || !allowed.contains(step['op'])) {
-            return ToolResult.error(
-                'Bad step ${jsonEncode(step)}. Allowed ops: ${allowed.join(', ')}.');
-          }
+          steps = parseUiSteps(raw as String);
+        } on FormatException catch (e) {
+          return ToolResult.error(e.message);
+        } on StepError catch (e) {
+          return ToolResult.error(e.toString());
         }
         if (ctx.isCancelled()) return ToolResult.ok('Run cancelled.');
+
+        // Pure pixel/label batches go to the native runner in one call;
+        // anything with refs (or an app launch) runs through the resolver.
+        final allLegacy =
+            steps.every((s) => s.legacy && s.action != 'openApp');
+        if (allLegacy) {
+          try {
+            final result = await Device.runSteps(jsonEncode(steps
+                .map((s) => s.params)
+                .toList()));
+            return _uiStepsTrace(result);
+          } on DeviceException catch (e) {
+            return ToolResult.error(e.message);
+          }
+        }
+
+        if (steps.any((s) => s.needsSnapshot)) {
+          final wantedId = args['snapshotId'] as String?;
+          final cached = SnapshotCache.take(wantedId);
+          if (cached == null) {
+            final latest = SnapshotCache.last();
+            return ToolResult.error(
+              wantedId != null && latest != null
+                  ? 'Unknown snapshot id "$wantedId" — the live snapshot is '
+                      '${latest.id}. Take a fresh ui_snapshot and re-read the refs.'
+                  : 'No usable snapshot (none cached, or older than 60 s). '
+                      'Call ui_snapshot first, then pass its refs.',
+            );
+          }
+          return _runUiDoBatch(steps, cached, ctx);
+        }
+        // No ref steps (compact press/openApp or a mixed batch): the snapshot
+        // is never read, the resolver loop only touches it for refs.
+        return _runUiDoBatch(steps, null, ctx);
+      },
+    ),
+    ToolDef(
+      name: 'ui_snapshot',
+      description: 'Read the screen as short numbered lines: '
+          '`n3  Button   "Search"  id=search  enabled`. Every interactive or '
+          'labelled element gets a ref (n3) that ui_do acts on directly '
+          '({"tap":"n3"}). This is the primary way to read a screen — far '
+          'cheaper than a screenshot and precise about what is tappable.\n'
+          'The refs belong to the snapshot id in the header (screen n42 …) and '
+          'stay valid for 60 s. If the header says truncated=true, call again '
+          'with after="n<last ref>" for the rest. Set bounds=true when you '
+          'need pixel coordinates for a pixel tap.',
+      parameters: _obj({
+        'bounds': _bool('Append [l,t][r,b] bounds to every line'),
+        'after': _str('Continue a truncated snapshot after this ref, e.g. "n12"'),
+        'snapshot_id': _str('The snapshot id to continue (used with after)'),
+      }),
+      run: (args, ctx) async {
+        final after = args['after'] as String?;
+        final wantedId = args['snapshot_id'] as String?;
+        final bounds = args['bounds'] == true;
+        if (after != null && after.isNotEmpty) {
+          final cached = SnapshotCache.take(wantedId);
+          if (cached != null) {
+            return ToolResult.ok(
+                formatSnapshot(cached, bounds: bounds, after: after));
+          }
+          // Expired or unknown: fall through to a fresh capture and say so.
+          try {
+            final cap = await Device.captureUi();
+            if (cap['ok'] != true) {
+              return ToolResult.error(
+                  cap['reason'] as String? ?? 'No active window.');
+            }
+            final snap =
+                snapshotFromCapture(cap, displayId: SnapshotCache.nextId());
+            SnapshotCache.put(snap);
+            return ToolResult.ok(
+                '(the previous snapshot expired — this is a fresh capture)\n'
+                '${formatSnapshot(snap, bounds: bounds)}');
+          } on DeviceException catch (e) {
+            return ToolResult.error(e.message);
+          }
+        }
         try {
-          final result = await Device.runSteps(jsonEncode(steps));
-          return _uiStepsTrace(result);
+          final cap = await Device.captureUi();
+          if (cap['ok'] != true) {
+            return ToolResult.error(
+                cap['reason'] as String? ?? 'No active window.');
+          }
+          final snap = snapshotFromCapture(cap, displayId: SnapshotCache.nextId());
+          SnapshotCache.put(snap);
+          return ToolResult.ok(formatSnapshot(snap, bounds: bounds));
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
         }
@@ -1108,8 +1532,28 @@ List<ToolDef> buildTools(
     ToolDef(
       name: 'screen_ui',
       description:
-          'Dump the accessibility tree of the screen in front: class, text, id, bounds, actions. '
-          'Far cheaper than a screenshot and gives exact tap coordinates. Always call this before tapping.',
+          'Raw accessibility tree dump (class, text, id, bounds, actions) of '
+          'the screen in front. Debugging tool: when ui_snapshot lines do not '
+          'explain a weird layout, this shows everything, including decorative '
+          'nodes. For acting, prefer ui_snapshot + ui_do refs.',
+      parameters: _obj({'max_nodes': _int('Default 200', min: 20, max: 600)}),
+      run: (args, ctx) async {
+        try {
+          final tree = await Device.ui(
+              maxNodes:
+                  ((args['max_nodes'] as num?)?.toInt() ?? 200).clamp(20, 600));
+          return ToolResult.ok(_cap(tree, 8000));
+        } on DeviceException catch (e) {
+          return ToolResult.error(e.message);
+        }
+      },
+    ),
+    ToolDef(
+      name: 'ui_dump',
+      description:
+          'Alias of screen_ui: the raw accessibility tree dump for debugging '
+          'what ui_snapshot shows too compactly. Not for acting — use '
+          'ui_snapshot refs with ui_do instead.',
       parameters: _obj({'max_nodes': _int('Default 200', min: 20, max: 600)}),
       run: (args, ctx) async {
         try {
@@ -1195,7 +1639,9 @@ List<ToolDef> buildTools(
     ToolDef(
       name: 'type_text',
       description:
-          'Replace the text of the focused input field. Use screen_ui to find the field and tap it first.',
+          'Replace the text of the focused input field only. Tap the field '
+          'first (ui_do {"tap":"n7"} from a ui_snapshot), or send {"type":"n7",'
+          '"text":"..."} in a ui_do batch to target it by ref.',
       parameters: _obj({
         'text': _str('Text to put in the field'),
         'submit': _bool('Press enter after typing'),

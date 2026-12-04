@@ -374,7 +374,7 @@ void main() {
       ));
     }
 
-    testWidgets('empty card is +, field, mic, send and no chips',
+    testWidgets('empty unfocused card shows +, chips, mic and send',
         (tester) async {
       final controller = TextEditingController();
       final focus = FocusNode();
@@ -386,8 +386,9 @@ void main() {
       expect(find.byType(MicButton), findsOneWidget);
       expect(find.byType(SendButton), findsOneWidget);
       expect(find.byType(TextField), findsOneWidget);
-      expect(find.byType(PermissionChip), findsNothing);
-      expect(find.byType(ModelChip), findsNothing);
+      // Chips are permanent residents: present at rest, no focus, no text.
+      expect(find.byType(PermissionChip), findsOneWidget);
+      expect(find.byType(ModelChip), findsOneWidget);
 
       final field = tester.widget<TextField>(find.byType(TextField));
       expect(field.decoration?.hintText, 'Message');
@@ -405,6 +406,9 @@ void main() {
       expect(fieldY, lessThan(sendY));
       expect(tester.getCenter(find.byType(MicButton)).dy, closeTo(sendY, 1));
       expect(tester.getCenter(find.byType(AttachButton)).dy, closeTo(sendY, 1));
+      expect(
+          tester.getCenter(find.byType(PermissionChip)).dy, closeTo(sendY, 1));
+      expect(tester.getCenter(find.byType(ModelChip)).dy, closeTo(sendY, 1));
 
       // Nothing to send yet.
       final send = tester.widget<IconButton>(find.descendant(
@@ -413,6 +417,47 @@ void main() {
       ));
       expect(send.onPressed, isNull);
       expect(find.byIcon(Icons.arrow_upward_rounded), findsOneWidget);
+    });
+
+    testWidgets('chips present when empty and unfocused, after focus and typing',
+        (tester) async {
+      final controller = TextEditingController();
+      final focus = FocusNode();
+      addTearDown(controller.dispose);
+      addTearDown(focus.dispose);
+      await tester.pumpWidget(card(controller, focus));
+
+      bool chipsThere() =>
+          find.byType(PermissionChip).evaluate().length == 1 &&
+          find.byType(ModelChip).evaluate().length == 1;
+
+      // Empty and unfocused.
+      expect(chipsThere(), isTrue);
+
+      // Focused, still empty.
+      focus.requestFocus();
+      await tester.pump();
+      expect(chipsThere(), isTrue);
+
+      // Typing.
+      await tester.enterText(find.byType(TextField), 'hello phone');
+      await tester.pump();
+      expect(chipsThere(), isTrue);
+
+      // Keyboard down with text.
+      focus.unfocus();
+      await tester.pump();
+      expect(chipsThere(), isTrue);
+
+      // Cleared again.
+      controller.clear();
+      await tester.pump();
+      expect(chipsThere(), isTrue);
+
+      // The field element survived every state change.
+      expect(find.byType(TextField), findsOneWidget);
+      expect(focus.hasFocus, isFalse);
+      expect(controller.text, isEmpty);
     });
 
     testWidgets('first character keeps the field element and focus node alive',
@@ -445,8 +490,7 @@ void main() {
       expect(controller.text, 'h');
     });
 
-    testWidgets('typing reveals the permission and model chips',
-        (tester) async {
+    testWidgets('typing keeps the chips and enables send', (tester) async {
       final controller = TextEditingController();
       final focus = FocusNode();
       addTearDown(controller.dispose);
@@ -469,7 +513,8 @@ void main() {
       expect(sends, 1);
     });
 
-    testWidgets('clearing the field hides the chips again', (tester) async {
+    testWidgets('clearing the field keeps the chips and disables send',
+        (tester) async {
       final controller = TextEditingController(text: 'draft');
       final focus = FocusNode();
       addTearDown(controller.dispose);
@@ -477,12 +522,18 @@ void main() {
       await tester.pumpWidget(card(controller, focus));
 
       expect(find.byType(PermissionChip), findsOneWidget);
+      expect(find.byType(ModelChip), findsOneWidget);
 
       controller.clear();
       await tester.pump();
 
-      expect(find.byType(PermissionChip), findsNothing);
-      expect(find.byType(ModelChip), findsNothing);
+      expect(find.byType(PermissionChip), findsOneWidget);
+      expect(find.byType(ModelChip), findsOneWidget);
+      final send = tester.widget<IconButton>(find.descendant(
+        of: find.byType(SendButton),
+        matching: find.byType(IconButton),
+      ));
+      expect(send.onPressed, isNull);
     });
 
     testWidgets('a live run with an empty field offers the stop square',
@@ -501,7 +552,7 @@ void main() {
       expect(stops, 1);
     });
 
-    testWidgets('focus reveals the chips before typing; unfocus hides them',
+    testWidgets('focus and unfocus never change the controls row',
         (tester) async {
       final controller = TextEditingController();
       final focus = FocusNode();
@@ -509,15 +560,18 @@ void main() {
       addTearDown(focus.dispose);
       await tester.pumpWidget(card(controller, focus));
 
-      expect(find.byType(PermissionChip), findsNothing);
-      expect(find.byType(ModelChip), findsNothing);
+      expect(find.byType(PermissionChip), findsOneWidget);
+      expect(find.byType(ModelChip), findsOneWidget);
 
+      final fieldElement = tester.element(find.byType(TextField));
       focus.requestFocus();
       await tester.pump();
 
+      // Focus reveals nothing new: the chips were already in the controls
+      // row, and the field element is untouched by the focus change.
       expect(find.byType(PermissionChip), findsOneWidget);
       expect(find.byType(ModelChip), findsOneWidget);
-      // Focus reveals the chips in the same controls row as +, mic and send.
+      expect(tester.element(find.byType(TextField)), same(fieldElement));
       final fieldY = tester.getCenter(find.byType(TextField)).dy;
       final sendY = tester.getCenter(find.byType(SendButton)).dy;
       expect(fieldY, lessThan(sendY));
@@ -527,11 +581,12 @@ void main() {
           tester.getCenter(find.byType(PermissionChip)).dy, closeTo(sendY, 1));
       expect(tester.getCenter(find.byType(ModelChip)).dy, closeTo(sendY, 1));
 
-      // Keyboard down with nothing typed: the extras leave again.
+      // Keyboard down with nothing typed: the row is exactly as it was.
       focus.unfocus();
       await tester.pump();
-      expect(find.byType(PermissionChip), findsNothing);
-      expect(find.byType(ModelChip), findsNothing);
+      expect(find.byType(PermissionChip), findsOneWidget);
+      expect(find.byType(ModelChip), findsOneWidget);
+      expect(tester.element(find.byType(TextField)), same(fieldElement));
     });
 
     testWidgets('enabled send fills with the accent; empty stays neutral',

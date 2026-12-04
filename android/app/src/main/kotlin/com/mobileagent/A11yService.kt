@@ -17,6 +17,7 @@ import android.view.Gravity
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.TextView
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -395,32 +396,464 @@ class A11yService : AccessibilityService() {
             "\"editable\":${node.isEditable}" +
             "}"
 
-    /** Scrolls the current list until the label exists. One call, no model turn. */
+    /** Scrolls the current list until the label exists. One call, no model turn.
+     *  Reports the truth at the end: "end":true means the list refused further
+     *  scrolling (canScroll + revision check), false means the swipe budget
+     *  ran out while the list could still move. */
     fun scrollTo(query: String, maxSwipes: Int, forward: Boolean): String {
         val started = System.currentTimeMillis()
         val limit = maxSwipes.coerceIn(1, 30)
         var swipes = 0
+        var endReached = false
         while (true) {
             val hit = firstMatch(query)
             if (hit != null) {
-                return "{\"found\":true,\"swipes\":$swipes," +
+                return "{\"found\":true,\"swipes\":$swipes,\"end\":false," +
                     "\"elapsedMs\":${System.currentTimeMillis() - started}," +
                     "\"match\":${matchJson(hit)}}"
             }
-            if (swipes >= limit) break
-            val (width, height) = realScreenSize()
-            val x = width * 0.5f
-            if (forward) {
-                swipe(x, height * 0.74f, x, height * 0.30f, 260)
-            } else {
-                swipe(x, height * 0.30f, x, height * 0.74f, 260)
-            }
+            if (endReached || swipes >= limit) break
+            val before = screenHash()
+            val scrolled = scrollActiveContainer(forward)
             swipes++
             // Let the fling settle before reading the tree again.
             Thread.sleep(160L)
+            if (!scrolled || screenHash() == before) {
+                if (!canAnyScroll(forward)) {
+                    endReached = true
+                    break
+                }
+            }
         }
-        return "{\"found\":false,\"swipes\":$swipes," +
+        return "{\"found\":false,\"swipes\":$swipes,\"end\":$endReached," +
             "\"elapsedMs\":${System.currentTimeMillis() - started}}"
+    }
+
+    private fun scrollAction(forward: Boolean): AccessibilityNodeInfo.AccessibilityAction =
+        if (forward) AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD
+        else AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD
+
+    /** Finds the biggest scrollable container and scrolls it by one page. */
+    private fun scrollActiveContainer(forward: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val action = scrollAction(forward)
+        var best: AccessibilityNodeInfo? = null
+        var bestArea = 0
+        walkAll(root) { node ->
+            if (node.isScrollable && node.actionList.any { it.id == action.id }) {
+                val rect = android.graphics.Rect()
+                node.getBoundsInScreen(rect)
+                val area = rect.width() * rect.height()
+                if (area > bestArea) {
+                    bestArea = area
+                    best = node
+                }
+            }
+            true
+        }
+        val node = best
+        if (node != null) return node.performAction(action.id)
+        val (w, h) = realScreenSize()
+        val x = w * 0.5f
+        return if (forward) swipe(x, h * 0.74f, x, h * 0.30f, 260)
+        else swipe(x, h * 0.30f, x, h * 0.74f, 260)
+    }
+
+    private fun canAnyScroll(forward: Boolean): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val action = scrollAction(forward)
+        var can = false
+        walkAll(root) { node ->
+            if (node.isScrollable && node.actionList.any { it.id == action.id }) {
+                can = true
+                return@walkAll false
+            }
+            true
+        }
+        return can
+    }
+
+    // ---- numbered capture and ref actions -----------------------------------
+    //
+    // The compact read-act protocol. captureUi walks the tree once and emits
+    // raw element records plus the resolved AccessibilityNodeInfo references
+    // (kept here in a small id-keyed cache, 60 s TTL). The Dart side numbers
+    // and formats them (n3 Button "Search"), resolves each ref against a
+    // fresh capture right before the step, and calls back with the capture id
+    // and the element's path so the action lands on the live node.
+
+    private class NodeCapture(
+        val id: Long,
+        val at: Long,
+        val nodes: List<AccessibilityNodeInfo>,
+    )
+
+    private val captureCache = ArrayDeque<NodeCapture>()
+    private var captureCounter = 0L
+
+    private fun rememberCapture(id: Long, nodes: List<AccessibilityNodeInfo>) {
+        synchronized(captureCache) {
+            captureCache.addFirst(NodeCapture(id, System.currentTimeMillis(), nodes))
+            while (captureCache.size > 3) captureCache.removeLast()
+            val cutoff = System.currentTimeMillis() - 60_000
+            while (captureCache.isNotEmpty() && captureCache.last().at < cutoff) {
+                captureCache.removeLast()
+            }
+        }
+    }
+
+    private fun cachedCapture(id: Long): NodeCapture? = synchronized(captureCache) {
+        captureCache.firstOrNull { it.id == id }
+    }
+
+    private fun cleanRaw(cs: CharSequence?): String {
+        if (cs == null) return ""
+        val s = cs.toString().replace('\n', ' ').trim()
+        return if (s.length > 90) s.take(90) else s
+    }
+
+    /** Text + description + hint when they differ; the live check before acting. */
+    private fun mergedLiveLabel(node: AccessibilityNodeInfo): String {
+        val parts = LinkedHashSet<String>()
+        for (p in listOf(cleanRaw(node.text), cleanRaw(node.contentDescription), cleanRaw(node.hintText))) {
+            if (p.isNotEmpty()) parts.add(p)
+        }
+        return parts.joinToString(" · ")
+    }
+
+    fun captureUi(maxNodes: Int): Map<String, Any?> {
+        showIndicator()
+        val root = rootInActiveWindow ?: return mapOf(
+            "ok" to false,
+            "reason" to "No active window. The screen may be locked or a secure window is in front.",
+        )
+        val size = realScreenSize()
+        val id = ++captureCounter
+        val cap = maxNodes.coerceIn(50, 900)
+        val records = ArrayList<Map<String, Any?>>(cap)
+        val held = ArrayList<AccessibilityNodeInfo>(cap)
+        var visited = 0
+
+        fun emit(node: AccessibilityNodeInfo, path: String, ancestor: String, depth: Int) {
+            visited++
+            if (depth > 45 || records.size >= cap || visited > cap * 20) return
+            var f = 0
+            if (node.isClickable) f = f or 1
+            if (node.isLongClickable) f = f or 2
+            if (node.isEditable) f = f or 4
+            if (node.isCheckable) f = f or 8
+            if (node.isChecked) f = f or 16
+            if (node.isScrollable) f = f or 32
+            if (node.isSelected) f = f or 64
+            if (node.isEnabled) f = f or 128
+            if (node.isPassword) f = f or 256
+            if (node.isFocused) f = f or 512
+            // Note: no isExpanded() exists in the a11y API on this SDK range
+            // (getExpandedState() is API 36, flagged); bit 1024 stays reserved.
+            val rect = android.graphics.Rect()
+            node.getBoundsInScreen(rect)
+            held.add(node)
+            records.add(
+                linkedMapOf(
+                    "p" to path,
+                    "c" to (node.className?.toString() ?: "android.view.View"),
+                    "t" to cleanRaw(node.text),
+                    "d" to cleanRaw(node.contentDescription),
+                    "h" to cleanRaw(node.hintText),
+                    "r" to (node.viewIdResourceName ?: ""),
+                    "b" to listOf(rect.left, rect.top, rect.right, rect.bottom),
+                    "f" to f,
+                    "x" to ancestor,
+                )
+            )
+            val own = mergedLiveLabel(node)
+            val childAncestor = if (own.isNotEmpty()) own else ancestor
+            for (i in 0 until node.childCount) {
+                if (records.size >= cap) break
+                val child = node.getChild(i) ?: continue
+                emit(child, "$path/$i", childAncestor, depth + 1)
+            }
+        }
+
+        emit(root, "", "", 0)
+        rememberCapture(id, held)
+
+        val overlays = ArrayList<String>()
+        var ime = false
+        try {
+            for (w in windows) {
+                // The IME window is listed while it is on screen; presence is
+                // the signal (AccessibilityWindowInfo has no isVisible()).
+                if (w.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD) {
+                    ime = true
+                    continue
+                }
+                if (w.isActive) continue
+                val pkg = w.root?.packageName?.toString() ?: continue
+                overlays.add("$pkg ${windowTypeName(w.type)}")
+            }
+        } catch (_: Throwable) {
+        }
+        return mapOf(
+            "ok" to true,
+            "id" to id,
+            "package" to (root.packageName?.toString() ?: ""),
+            "window" to (root.className?.toString()?.substringAfterLast('.') ?: "Window"),
+            "width" to size.first,
+            "height" to size.second,
+            "ime" to ime,
+            "overlays" to overlays,
+            "nodes" to records,
+        )
+    }
+
+    private fun windowTypeName(type: Int): String = when (type) {
+        AccessibilityWindowInfo.TYPE_APPLICATION -> "app"
+        AccessibilityWindowInfo.TYPE_INPUT_METHOD -> "ime"
+        AccessibilityWindowInfo.TYPE_SYSTEM -> "system"
+        AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY -> "overlay"
+        else -> "window"
+    }
+
+    /**
+     * Acts on the element the Dart resolver matched in capture [captureId].
+     * The node comes from the capture cache (refreshed), or by walking the
+     * recorded child path; the label is verified against [expected] so a
+     * mid-flight screen change cannot retarget the action.
+     */
+    fun actOnUi(
+        action: String,
+        captureId: Long,
+        ref: Int,
+        path: String,
+        expected: String,
+        text: String,
+        clear: Boolean,
+        forward: Boolean,
+    ): Map<String, Any?> {
+        showIndicator()
+        val root = rootInActiveWindow ?: return mapOf(
+            "ok" to false,
+            "reason" to "No active window. The screen may be locked or a secure window is in front.",
+        )
+        val node = nodeFor(captureId, ref, path, root)
+            ?: return mapOf("ok" to false, "reason" to "the target left the live tree")
+        val live = mergedLiveLabel(node)
+        if (expected.isNotEmpty() && live.isNotEmpty() &&
+            !live.contains(expected, ignoreCase = true) &&
+            !expected.contains(live, ignoreCase = true)
+        ) {
+            return mapOf("ok" to false, "reason" to "the target now reads \"$live\"")
+        }
+        if (!node.isEnabled) return mapOf("ok" to false, "reason" to "the target is disabled")
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty) return mapOf("ok" to false, "reason" to "the target is not visible on screen")
+        when (action) {
+            "tap", "toggle" -> {
+                val ok = tapNode(node)
+                var detail = if (ok) "tapped \"${live.take(60)}\"" else "tap refused"
+                if (ok && action == "toggle") {
+                    val checkable = findCheckableNear(node)
+                    if (checkable != null) {
+                        checkable.refresh()
+                        detail = "toggled \"${live.take(40)}\", now " +
+                            if (checkable.isChecked) "on" else "off"
+                    }
+                }
+                return mapOf("ok" to ok, "detail" to detail)
+            }
+
+            "longPress" -> {
+                val ok = longClickNode(node)
+                return mapOf(
+                    "ok" to ok,
+                    "detail" to if (ok) "held \"${live.take(60)}\"" else "long press refused",
+                )
+            }
+
+            "type" -> return setNodeText(node, text, clear)
+            "scroll" -> return scrollNode(node, forward)
+            else -> return mapOf("ok" to false, "reason" to "unknown action \"$action\"")
+        }
+    }
+
+    private fun nodeFor(
+        captureId: Long,
+        ref: Int,
+        path: String,
+        root: AccessibilityNodeInfo,
+    ): AccessibilityNodeInfo? {
+        val capture = cachedCapture(captureId)
+        if (capture != null && ref in capture.nodes.indices) {
+            val node = capture.nodes[ref]
+            if (node.refresh()) return node
+        }
+        if (path.isEmpty()) return root
+        var current: AccessibilityNodeInfo = root
+        for (part in path.split('/')) {
+            val index = part.toIntOrNull() ?: return null
+            if (index < 0) return null
+            val child = current.getChild(index) ?: return null
+            current = child
+        }
+        return current
+    }
+
+    private fun findCheckableNear(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isCheckable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (child.isCheckable) return child
+        }
+        var current = node.parent
+        var depth = 0
+        while (current != null && depth < 3) {
+            if (current.isCheckable) return current
+            current = current.parent
+            depth++
+        }
+        return null
+    }
+
+    private fun longClickNode(node: AccessibilityNodeInfo): Boolean {
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current.isLongClickable || current.isClickable) {
+                if (current.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+                if (current.isLongClickable) break
+            }
+            current = current.parent
+            depth++
+        }
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        return longPress(rect.exactCenterX(), rect.exactCenterY())
+    }
+
+    private fun setNodeText(node: AccessibilityNodeInfo, text: String, clear: Boolean): Map<String, Any?> {
+        var target = node
+        if (!target.isEditable) {
+            // The ref often points at the labelled container; the editable is inside.
+            var found: AccessibilityNodeInfo? = null
+            fun dig(n: AccessibilityNodeInfo, depth: Int) {
+                if (found != null || depth > 2) return
+                if (n.isEditable) {
+                    found = n
+                    return
+                }
+                for (i in 0 until n.childCount) {
+                    val child = n.getChild(i) ?: continue
+                    dig(child, depth + 1)
+                    if (found != null) return
+                }
+            }
+            dig(target, 0)
+            val editable = found
+            if (editable != null) target = editable
+            else return mapOf("ok" to false, "reason" to "the target is not a text field")
+        }
+        // Focus first: many fields only commit the change while focused.
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        if (clear) {
+            target.performAction(
+                AccessibilityNodeInfo.ACTION_SET_TEXT,
+                Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+                },
+            )
+        }
+        val ok = target.performAction(
+            AccessibilityNodeInfo.ACTION_SET_TEXT,
+            Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+            },
+        )
+        return mapOf(
+            "ok" to ok,
+            "detail" to if (ok) "typed ${text.length} char(s) into \"${labelOf(target).take(40)}\""
+            else "typing refused",
+        )
+    }
+
+    private fun canScrollMore(node: AccessibilityNodeInfo, forward: Boolean): Boolean {
+        val action = scrollAction(forward)
+        if (!node.refresh()) return false
+        if (node.isScrollable && node.actionList.any { it.id == action.id }) return true
+        var current = node.parent
+        var depth = 0
+        while (current != null && depth < 5) {
+            if (current.isScrollable && current.actionList.any { it.id == action.id }) return true
+            current = current.parent
+            depth++
+        }
+        return false
+    }
+
+    /** Scrolls the node (or its nearest scrollable container) by one page. */
+    private fun scrollNode(node: AccessibilityNodeInfo, forward: Boolean): Map<String, Any?> {
+        val action = scrollAction(forward)
+        var current: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (current != null && depth < 6) {
+            if (current.isScrollable && current.actionList.any { it.id == action.id }) {
+                val scrolled = current.performAction(action.id)
+                val canMore = canScrollMore(current, forward)
+                return mapOf(
+                    "ok" to scrolled,
+                    "detail" to if (scrolled) {
+                        "scrolled ${if (forward) "forward" else "back"}" +
+                            (if (canMore) "" else " — reached the end")
+                    } else "already at the ${if (forward) "end" else "start"}",
+                )
+            }
+            current = current.parent
+            depth++
+        }
+        // No scroll container action: gesture inside the element's bounds.
+        val rect = android.graphics.Rect()
+        node.getBoundsInScreen(rect)
+        if (rect.isEmpty) return mapOf("ok" to false, "reason" to "the target is not visible")
+        val (w, h) = realScreenSize()
+        val x = rect.exactCenterX().coerceIn(4f, w - 4f)
+        val up = rect.height() * 0.3f
+        val y1 = (rect.centerY() + up).coerceAtMost(h - 4f)
+        val y2 = (rect.centerY() - up).coerceAtLeast(4f)
+        val ok = if (forward) swipe(x, y1, x, y2, 300) else swipe(x, y2, x, y1, 300)
+        return mapOf(
+            "ok" to ok,
+            "detail" to if (ok) "gesture-scrolled ${if (forward) "forward" else "back"}"
+            else "scroll refused",
+        )
+    }
+
+    /** Finds a label and taps it semantically (click action, not a pixel). */
+    fun tapUiText(text: String, index: Int): Map<String, Any?> {
+        showIndicator()
+        val root = rootInActiveWindow ?: return mapOf("ok" to false, "reason" to "No active window")
+        val hits = ArrayList<AccessibilityNodeInfo>()
+        val needle = text.lowercase()
+        walkAll(root) { node ->
+            val label = labelOf(node)
+            if (label.isNotEmpty() && label.lowercase().contains(needle)) {
+                val rect = android.graphics.Rect()
+                node.getBoundsInScreen(rect)
+                if (rect.width() > 0 && rect.height() > 0) hits.add(node)
+            }
+            hits.size < 20
+        }
+        if (hits.isEmpty()) return mapOf("ok" to false, "reason" to "nothing on screen says \"$text\"")
+        val pick = index.coerceIn(0, hits.size - 1)
+        val node = hits[pick]
+        val ok = tapNode(node)
+        return mapOf(
+            "ok" to ok,
+            "matches" to hits.size,
+            "detail" to if (ok) {
+                "tapped \"${labelOf(node).take(60)}\" (semantic tap, match ${pick + 1} of ${hits.size})"
+            } else "tap refused",
+        )
     }
 
     /** Waits for a label to appear, polling the tree instead of screenshotting. */
@@ -658,10 +1091,14 @@ class A11yService : AccessibilityService() {
         showIndicator()
         val root = rootInActiveWindow
             ?: return mapOf("ok" to false, "reason" to "No active window")
-        var node: AccessibilityNodeInfo? = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (node == null || !node.isEditable) node = firstEditable(root, 0)
-        if (node == null) {
-            return mapOf("ok" to false, "reason" to "No text field has focus. Tap the field first, then call type_text.")
+        // Only a focused field, never the first editable on the screen: typing
+        // into a field the model never chose is worse than an honest miss.
+        val node = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        if (node == null || !node.isEditable) {
+            return mapOf(
+                "ok" to false,
+                "reason" to "No text field has focus. Tap the field first (or use a ui_do type ref), then type.",
+            )
         }
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
@@ -672,16 +1109,6 @@ class A11yService : AccessibilityService() {
             submitted = node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
         }
         return mapOf("ok" to ok, "submitted" to submitted)
-    }
-
-    private fun firstEditable(node: AccessibilityNodeInfo, depth: Int): AccessibilityNodeInfo? {
-        if (depth > 30) return null
-        if (node.isEditable) return node
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            firstEditable(child, depth + 1)?.let { return it }
-        }
-        return null
     }
 
     fun pressKey(key: String): Boolean = run {
@@ -703,8 +1130,9 @@ class A11yService : AccessibilityService() {
 
     private fun focusedEditable(): AccessibilityNodeInfo? {
         val root = rootInActiveWindow ?: return null
+        // Focused field only: no first-editable fallback, same rule as typeText.
         val focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        return if (focus != null && focus.isEditable) focus else firstEditable(root, 0)
+        return if (focus != null && focus.isEditable) focus else null
     }
 
     private fun backspace(): Boolean {

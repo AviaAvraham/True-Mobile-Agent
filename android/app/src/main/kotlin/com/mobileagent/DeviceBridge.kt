@@ -2,6 +2,7 @@
 package com.mobileagent
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -45,6 +46,9 @@ object DeviceBridge {
         "uiScrollTo",
         "uiWaitFor",
         "uiSteps",
+        "uiCapture",
+        "uiAct",
+        "uiTapText",
         // Calendar queries touch the provider and can be slow.
         "calendar",
         "listApps",
@@ -156,41 +160,61 @@ object DeviceBridge {
             "deviceInfo" -> deviceInfo(activity)
             "pickFile" -> pickFile(activity)
             "screenshot" -> screenshot(
+                ctx,
                 intArg(args, "maxPx", 1400),
                 intArg(args, "quality", 82),
             )
 
             "encodeImage" -> encodeImage(ctx, strArg(args, "path"), intArg(args, "maxPx", 1400), intArg(args, "quality", 82))
-            "ui" -> accessibility().dumpUi(intArg(args, "maxNodes", 260))
+            "ui" -> accessibility(ctx).dumpUi(intArg(args, "maxNodes", 260))
 
-            "uiFind" -> accessibility().findUi(
+            "uiFind" -> accessibility(ctx).findUi(
                 strArg(args, "query"),
                 intArg(args, "max", 10),
             )
 
-            "uiScrollTo" -> accessibility().scrollTo(
+            "uiScrollTo" -> accessibility(ctx).scrollTo(
                 strArg(args, "text"),
                 intArg(args, "maxSwipes", 6),
                 boolArg(args, "forward", true),
             )
 
-            "uiWaitFor" -> accessibility().waitFor(
+            "uiWaitFor" -> accessibility(ctx).waitFor(
                 strArg(args, "text"),
                 intArg(args, "timeoutMs", 4000),
             )
 
-            "uiHash" -> accessibility().screenHash()
+            "uiHash" -> accessibility(ctx).screenHash()
 
-            "uiSteps" -> accessibility().runSteps(strArg(args, "steps", "[]"))
-            "tap" -> gesture {
+            "uiSteps" -> accessibility(ctx).runSteps(strArg(args, "steps", "[]"))
+
+            "uiCapture" -> accessibility(ctx).captureUi(intArg(args, "maxNodes", 600))
+
+            "uiAct" -> accessibility(ctx).actOnUi(
+                strArg(args, "action"),
+                (args["captureId"] as? Number)?.toLong() ?: 0L,
+                intArg(args, "ref", -1),
+                strArg(args, "path"),
+                strArg(args, "expected"),
+                strArg(args, "text"),
+                boolArg(args, "clear", false),
+                strArg(args, "direction", "forward") == "forward",
+            )
+
+            "uiTapText" -> accessibility(ctx).tapUiText(
+                strArg(args, "text"),
+                intArg(args, "index", 0),
+            )
+
+            "tap" -> gesture(ctx) {
                 it.tap(numArg(args, "x"), numArg(args, "y"))
             }
 
-            "longPress" -> gesture {
+            "longPress" -> gesture(ctx) {
                 it.longPress(numArg(args, "x"), numArg(args, "y"))
             }
 
-            "swipe" -> gesture {
+            "swipe" -> gesture(ctx) {
                 it.swipe(
                     numArg(args, "x1"),
                     numArg(args, "y1"),
@@ -200,12 +224,12 @@ object DeviceBridge {
                 )
             }
 
-            "typeText" -> accessibility().typeText(
+            "typeText" -> accessibility(ctx).typeText(
                 strArg(args, "text"),
                 boolArg(args, "submit", false),
             )
 
-            "press" -> mapOf("ok" to accessibility().pressKey(strArg(args, "key")))
+            "press" -> mapOf("ok" to accessibility(ctx).pressKey(strArg(args, "key")))
             "openApp" -> openApp(ctx, strArg(args, "query"))
             "listApps" -> listApps(ctx, strArg(args, "query", ""))
             "clipboard" -> clipboard(activity, strArg(args, "action", "get"), strArg(args, "text", ""))
@@ -1056,22 +1080,53 @@ object DeviceBridge {
 
     // ---- screen ------------------------------------------------------------
 
-    private fun screenshot(maxPx: Int, quality: Int): Map<String, Any?> =
-        accessibility().screenshot(maxPx, quality)
+    private fun screenshot(ctx: Context, maxPx: Int, quality: Int): Map<String, Any?> =
+        accessibility(ctx).screenshot(maxPx, quality)
 
-    private fun accessibility(): A11yService = A11yService.instance
-        ?: throw IllegalStateException(
-            run {
-                android.util.Log.e(
-                    "MobileAgent",
-                    "accessibility instance missing (service enabled but not connected)",
-                )
-                "Screen control is off. Enable it in Settings > Accessibility > Mobile Agent screen control."
-            },
+    /**
+     * The bound service, with honest failure states instead of one blanket
+     * "Screen control is off":
+     * - disabled: the secure setting no longer names our service;
+     * - enabled-rebinding: enabled but not bound yet (MIUI rebinds every few
+     *   seconds) — wait once briefly, then say so;
+     * - locked: the keyguard is up and no instance is bound;
+     * - no active window: connected but the tree is unreadable (dumpUi).
+     */
+    private fun accessibility(ctx: Context): A11yService {
+        A11yService.instance?.let { return it }
+        if (!isAccessibilityEnabled(ctx)) {
+            Log.i("MobileAgent", "a11y state: disabled (service not in the secure setting)")
+            throw IllegalStateException(
+                "Screen control is off. Enable it in Settings > Accessibility > Mobile Agent screen control.",
+            )
+        }
+        val deadline = System.currentTimeMillis() + 2500
+        while (System.currentTimeMillis() < deadline) {
+            A11yService.instance?.let { return it }
+            try {
+                Thread.sleep(120)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+        val keyguard = try {
+            (ctx.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true
+        } catch (_: Throwable) {
+            false
+        }
+        if (keyguard) {
+            Log.i("MobileAgent", "a11y state: locked (keyguard up, no bound instance)")
+            throw IllegalStateException("The screen is locked. Unlock the phone, then try again.")
+        }
+        Log.i("MobileAgent", "a11y state: enabled-rebinding (setting on, instance missing)")
+        throw IllegalStateException(
+            "Screen control is enabled but its service is reconnecting (a MIUI rebind). " +
+                "Try again in a few seconds.",
         )
+    }
 
-    private fun gesture(block: (A11yService) -> Boolean): Map<String, Any?> {
-        val ok = block(accessibility())
+    private fun gesture(ctx: Context, block: (A11yService) -> Boolean): Map<String, Any?> {
+        val ok = block(accessibility(ctx))
         return mapOf("ok" to ok)
     }
 
