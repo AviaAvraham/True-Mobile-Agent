@@ -593,3 +593,14 @@ Remaining:
    types into the composer and taps send.
 2. [ ] **Timing measurement**: median of 5 runs.
 3. [ ] **Logcat check** for the accessibility states.
+
+
+## Bugs and open tasks:
+- Improve the UI aesthetics, both within the app itself and when the agent is controlling the screen.
+- On the chat screen, remove items from the top-right corner: New Chat, and from the three-dot menu remove New Chat, existing chats (including the Chats submenu they open), Settings, and Usage.
+- Move Usage directly to the top of Settings, making it immediately visible rather than hidden behind a button.
+- Add an indicator showing token usage, and compact from a certain threshold onward.
+- Speech-to-text is completely broken. Fix it.
+- Opening and closing the chat menu triggers the keyboard. Bug.
+- If possible, make model selection in Settings and model selection from the chat open the same menu.
+- I've made changes to screen control. Test how they work and whether they're sufficiently fast and accurate.
