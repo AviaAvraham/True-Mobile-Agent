@@ -7,6 +7,7 @@ import '../core/agent.dart';
 import '../core/bridge.dart';
 import '../core/llm.dart';
 import '../core/memory.dart';
+import '../core/mcp.dart';
 import '../core/models.dart';
 import '../core/runtime_config.dart';
 import '../core/settings.dart';
@@ -55,6 +56,61 @@ class AppState extends ChangeNotifier {
   Map<String, dynamic> runtimeOverrides = const {};
   String memory = '';
 
+  /// MCP servers the user connected in Settings (see core/mcp.dart). The
+  /// agent offers their discovered tools only while enabled and connected.
+  List<McpServerConfig> mcpServers = const [];
+
+  /// Armed by the Settings screen before it opens a runtime-permission
+  /// dialog; fired once when the native side reports the dialog closed.
+  void Function(bool granted)? permDialogHook;
+
+  /// Armed by the Settings screen while a grant is in flight; fired each
+  /// time the native appop watch reports this package's permission state
+  /// changed. Unlike the dialog hook it survives a fire: a multi-step
+  /// hand-off (MIUI's gallery trip) can change the state more than once.
+  void Function()? permStateHook;
+
+  /// Native push: the system runtime-permission dialog was answered. The
+  /// row that armed the hook finishes its grant loop; nothing happens when
+  /// no row is waiting.
+  void permDialogAnswered(bool granted) {
+    final hook = permDialogHook;
+    permDialogHook = null;
+    if (hook != null) hook(granted);
+  }
+
+  /// Native push: an appop-backed permission state changed for this
+  /// package (the watcher in MainActivity). An armed Settings row resolves
+  /// its pending grant against a fresh read; otherwise the rows just
+  /// re-read their flags so nothing shows stale state.
+  void permStateChanged() {
+    final hook = permStateHook;
+    if (hook != null) {
+      hook();
+      return;
+    }
+    unawaited(refreshPermissions());
+  }
+
+  /// Re-reads only the permission flags the Settings rows show. Cheaper
+  /// and quieter than [refresh]: no accessibility repair, no thread
+  /// store, no prompt pickup — the shown/focused re-reads and the
+  /// appop-watch push only owe the rows.
+  Future<void> refreshPermissions() async {
+    try {
+      allFiles = await Device.allFiles();
+      final status = await Device.accessibilityStatus();
+      screenControl = status['connected'] == true;
+      device = await Device.deviceInfo();
+      mediaAccess = device['media'] == true;
+      notificationsAllowed = device['notifications'] == true;
+      calendarAccess = await Device.calendarAccess();
+    } catch (_) {
+      // Native bridge only exists on Android.
+    }
+    notifyListeners();
+  }
+
   /// Provider catalog, shared by the picker and the composer's effort chip.
   List<ModelInfo> catalog = const [];
   String catalogError = '';
@@ -82,6 +138,7 @@ class AppState extends ChangeNotifier {
     final state = AppState._(settingsStore, store, settings, thread);
     state.threads = metas;
     await state.refresh();
+    await state.loadMcpServers();
     // Warm the catalog so the composer's effort chip knows the model's levels
     // without opening the picker. Failure is silent: the picker reports it.
     unawaited(state.loadCatalog());
@@ -89,6 +146,23 @@ class AppState extends ChangeNotifier {
   }
 
   static String _newId() => DateTime.now().microsecondsSinceEpoch.toString();
+
+  /// Test seam: an AppState around injected stores, without boot()'s
+  /// catalog warm-up or update work, so host widget tests can pump the
+  /// screens without touching the network.
+  @visibleForTesting
+  static Future<AppState> forTest(
+    SettingsStore settingsStore,
+    ThreadStore store,
+  ) async {
+    final settings = await settingsStore.load();
+    return AppState._(
+      settingsStore,
+      store,
+      settings,
+      ChatThread(id: 'test-thread'),
+    );
+  }
 
   Future<void> refresh() async {
     try {
@@ -152,6 +226,22 @@ class AppState extends ChangeNotifier {
   Future<void> clearRuntimeOverrides() async {
     await RuntimeConfig.clear();
     runtimeOverrides = const {};
+    notifyListeners();
+  }
+
+  // ---- MCP servers -------------------------------------------------------
+
+  Future<void> loadMcpServers() async {
+    try {
+      mcpServers = await McpStore().load();
+    } catch (_) {}
+  }
+
+  Future<void> saveMcpServers(List<McpServerConfig> next) async {
+    mcpServers = next;
+    try {
+      await McpStore().save(next);
+    } catch (_) {}
     notifyListeners();
   }
 
@@ -451,7 +541,8 @@ class AppState extends ChangeNotifier {
         status = null;
         for (var i = 0; i < runThread.messages.length; i++) {
           if (runThread.messages[i].streaming) {
-            runThread.messages[i] = runThread.messages[i].copyWith(streaming: false);
+            runThread.messages[i] =
+                runThread.messages[i].copyWith(streaming: false);
           }
         }
         try {

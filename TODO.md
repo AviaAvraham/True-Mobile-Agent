@@ -28,6 +28,15 @@ Code, tests and install are done; the run stopped at the Go weekly limit.
 
 ## Verify on the phone
 
+- [x] Permission grant flow (2026-12-07, Poco 192.168.7.16): Settings → Permissions →
+  All files → grant opens MIUI's All-files page (a dead end: from a revoked state the
+  page renders its toggle on, and tapping it writes a UID-level deny while the package
+  op stays default). Returning to the app now raises the explain sheet with the
+  copyable `appops set --uid … default && appops set … allow` line; the row stays
+  honest while the permission is off. The media row's runtime dialog closes its loop
+  through the native answer push (row flipped to granted within 2 s of the answer).
+  Shizuku is not installed on the Poco, so the in-app `grantPermission` shell path ran
+  only against the same commands via adb; it still needs one live Shizuku proof.
 - [~] Pencil edit → send: replaces the message, marks it edited, drops later answers, runs again.
 - [~] Queue injection: a message sent mid-run shows as a user bubble after the current tool batch.
 - [~] Permission modes: a live verdict from the auto-mode classifier.

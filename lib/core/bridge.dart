@@ -37,6 +37,14 @@ class Device {
 
   static Future<void> requestAllFiles() => _call('requestAllFiles');
 
+  /// In-app privileged grant attempt (Shizuku shell, or the app's own
+  /// secure-settings write for screen control). Never opens Settings.
+  /// Returns {granted, mode, detail}.
+  static Future<Map<String, dynamic>> grantPermission(String name) async =>
+      Map<String, dynamic>.from(
+        await _call('grantPermission', {'name': name}) as Map,
+      );
+
   static Future<bool> accessibilityEnabled() async =>
       (await _call('accessibilityEnabled')) == true;
 
@@ -187,7 +195,8 @@ class Device {
       }) as Map);
 
   /// Finds a label and taps it semantically (click action, not a pixel).
-  static Future<Map<String, dynamic>> tapUiText(String text, {int index = 0}) async =>
+  static Future<Map<String, dynamic>> tapUiText(String text,
+          {int index = 0}) async =>
       Map<String, dynamic>.from(
           await _call('uiTapText', {'text': text, 'index': index}) as Map);
 
@@ -308,7 +317,8 @@ class Device {
       }) ==
       true;
 
-  static Future<void> cancelRoutine(String id) => _call('cancelRoutine', {'id': id});
+  static Future<void> cancelRoutine(String id) =>
+      _call('cancelRoutine', {'id': id});
 
   static Future<Map<String, dynamic>> runCommand(
     String command, {

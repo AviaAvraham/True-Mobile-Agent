@@ -55,6 +55,9 @@ class _ChatScreenState extends State<ChatScreen> {
       if (call.method == 'confirmAnswer' && mounted) {
         AppScope.read(context).answerConfirm(call.arguments == true);
       }
+      if (call.method == 'permissionResult' && mounted) {
+        AppScope.read(context).permDialogAnswered(call.arguments == true);
+      }
       return null;
     });
     _scroll.addListener(() {

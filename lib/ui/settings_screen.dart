@@ -1,13 +1,18 @@
 // Dart - lib/ui/settings_screen.dart - provider, behaviour, permissions
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../core/bridge.dart';
 import '../core/llm.dart';
+import '../core/mcp.dart';
 import '../core/models.dart';
+import '../core/perm_flow.dart';
 import '../core/settings.dart';
 import '../state/app_state.dart';
+import 'route_observer.dart';
 import 'theme.dart';
 import 'usage_screen.dart';
 import 'widgets.dart';
@@ -19,7 +24,8 @@ class SettingsScreen extends StatefulWidget {
   State<SettingsScreen> createState() => _SettingsScreenState();
 }
 
-class _SettingsScreenState extends State<SettingsScreen> {
+class _SettingsScreenState extends State<SettingsScreen>
+    with WidgetsBindingObserver, RouteAware {
   late final AppState _app;
   late final TextEditingController _baseUrl;
   late final TextEditingController _apiKey;
@@ -42,9 +48,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _loopRunning = false;
   String _loopResult = '';
 
+  /// A grant whose verdict arrives later: the user is inside the system
+  /// Settings page or its runtime dialog and this screen sees them come
+  /// back on resume.
+  PermKind? _pendingGrant;
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _app = AppScope.read(context);
     final settings = _app.settings;
     _baseUrl = TextEditingController(text: settings.baseUrl);
@@ -64,10 +76,24 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _confirmDestructive = settings.confirmDestructive;
     _permissionMode = settings.permissionMode;
     _showUsage = settings.showToolDetails;
+    // Shown: read the real state rather than trusting the boot snapshot.
+    // A grant that landed outside this screen (system Settings, adb) is
+    // on the rows at first paint.
+    unawaited(_app.refreshPermissions());
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    routeObserver.subscribe(this, ModalRoute.of(context) as PageRoute);
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    routeObserver.unsubscribe(this);
+    _app.permDialogHook = null;
+    _app.permStateHook = null;
     _baseUrl.dispose();
     _apiKey.dispose();
     _model.dispose();
@@ -126,6 +152,236 @@ class _SettingsScreenState extends State<SettingsScreen> {
     Navigator.of(context).maybePop();
   }
 
+  // ---- permission grants ---------------------------------------------------
+  //
+  // One flow for every row: re-read the state, then hand off to the system.
+  // The hand-off resolves on the platform's own events, never a timer: the
+  // runtime dialog's answer push, the appop watch that fires when the
+  // platform commits the grant, and the resume from a Settings page or
+  // MIUI's out-of-task flows. Shown and re-focused, the rows re-read their
+  // state. A still-missing permission ends in the explain sheet, never a
+  // silently stuck "grant" button.
+
+  Future<void> _grant(PermKind kind) async {
+    final result = await attemptGrant(
+      readGranted: () => _readGranted(kind),
+      openSystem: () => _openSystem(kind),
+    );
+    if (!mounted) return;
+    switch (result.outcome) {
+      case GrantOutcome.alreadyGranted:
+        await _app.refresh();
+        if (!mounted) return;
+        _snack('${kind.label} is already granted');
+      case GrantOutcome.systemOpened:
+        // Nothing here: the dialog answer, the appop watch and the resume
+        // close the loop.
+    }
+  }
+
+  /// The row's own definition of granted, straight from the device.
+  Future<bool> _readGranted(PermKind kind) async {
+    switch (kind) {
+      case PermKind.allFiles:
+        return await Device.allFiles();
+      case PermKind.screenControl:
+        var status = await Device.accessibilityStatus();
+        if (status['connected'] == true) return true;
+        if (status['enabled'] != true) return false;
+        // Enabled but not bound yet: MIUI rebinds on its own cadence. One
+        // bounded wait, then whatever the state says stands.
+        await Future<void>.delayed(const Duration(seconds: 2));
+        status = await Device.accessibilityStatus();
+        return status['connected'] == true;
+      case PermKind.media:
+        return (await Device.deviceInfo())['media'] == true;
+      case PermKind.notifications:
+        return (await Device.deviceInfo())['notifications'] == true;
+      case PermKind.calendar:
+        return await Device.calendarAccess();
+    }
+  }
+
+  Future<void> _openSystem(PermKind kind) async {
+    // Every system hand-off arms the platform's own triggers. The appop
+    // watch covers every kind: a runtime grant, MIUI's gallery hand-off for
+    // media, and even the All-files appop commit. The dialog answer arms
+    // only for the runtime rows; the Settings pages owe the resume.
+    _pendingGrant = kind;
+    _armStateWatcher(kind);
+    switch (kind) {
+      case PermKind.allFiles:
+        await Device.requestAllFiles();
+      case PermKind.screenControl:
+        await Device.openAccessibilitySettings();
+      case PermKind.media:
+        _armDialogAnswer(kind);
+        await Device.requestMedia();
+      case PermKind.notifications:
+        _armDialogAnswer(kind);
+        await Device.requestNotifications();
+      case PermKind.calendar:
+        _armDialogAnswer(kind);
+        await Device.requestCalendar();
+    }
+  }
+
+  /// The runtime dialog usually answers without pausing the app, so the
+  /// native answer push resolves the loop instead of a resume. The push is
+  /// only a hint, never the verdict: the row's own state is re-read before
+  /// anything is reported, and a "granted" push whose state has not landed
+  /// reports nothing — the appop watch or the resume still owes the close.
+  void _armDialogAnswer(PermKind kind) {
+    _app.permDialogHook = (pushGranted) {
+      // A resume or the appop watch may already have resolved this grant,
+      // so only a matching pending consumes the push.
+      if (_pendingGrant != kind) return;
+      unawaited(_resolveDialogAnswer(kind, pushGranted));
+    };
+  }
+
+  Future<void> _resolveDialogAnswer(PermKind kind, bool pushGranted) async {
+    if (!mounted || _pendingGrant != kind) return;
+    final nowGranted = await _readGranted(kind);
+    if (!mounted || _pendingGrant != kind) return;
+    switch (verdictOnDialogAnswer(
+        pushGranted: pushGranted, nowGranted: nowGranted)) {
+      case ReturnVerdict.none:
+        // The grant may still be mid-flight; the watch and the resume are
+        // armed.
+        return;
+      case ReturnVerdict.granted:
+        await _finishGranted(kind);
+      case ReturnVerdict.stillMissing:
+        await _finishStillMissing(kind);
+    }
+  }
+
+  /// The appop watch fired: the platform says this package's permission
+  /// state changed, which is the state source itself — not a guess. Not a
+  /// verdict on its own: only a pending that now reads granted closes
+  /// here; a still-missing one keeps waiting, because the change may be
+  /// for another permission mid-flow and the dialog answer or the resume
+  /// still owes the dead-end verdict.
+  void _armStateWatcher(PermKind kind) {
+    _app.permStateHook = () {
+      if (!mounted || _pendingGrant != kind) return;
+      unawaited(_resolveStatePush(kind));
+    };
+  }
+
+  Future<void> _resolveStatePush(PermKind kind) async {
+    if (!mounted || _pendingGrant != kind) return;
+    final nowGranted = await _readGranted(kind);
+    if (!mounted || _pendingGrant != kind) return;
+    if (nowGranted) await _finishGranted(kind);
+  }
+
+  /// Closes a grant loop that went through the system: re-read the state,
+  /// report success, or show exactly what is still missing.
+  Future<void> _resolveReturn(PermKind? pending) async {
+    final granted = pending == null ? false : await _readGranted(pending);
+    switch (verdictOnReturn(pending: pending, nowGranted: granted)) {
+      case ReturnVerdict.none:
+        return;
+      case ReturnVerdict.granted:
+        await _finishGranted(pending!);
+      case ReturnVerdict.stillMissing:
+        await _finishStillMissing(pending!);
+    }
+  }
+
+  /// The permission is real now: drop the pending state, disarm the
+  /// watchers and refresh so the row flips immediately.
+  Future<void> _finishGranted(PermKind kind) async {
+    if (_pendingGrant != kind) return;
+    _pendingGrant = null;
+    _disarmWatchers();
+    await _app.refresh();
+    if (!mounted) return;
+    _snack('${kind.label} granted');
+  }
+
+  /// The user came back without the permission: refresh the row and end in
+  /// the explain sheet, never a silently stuck "grant" button.
+  Future<void> _finishStillMissing(PermKind kind) async {
+    if (_pendingGrant != kind) return;
+    _pendingGrant = null;
+    _disarmWatchers();
+    await _app.refresh();
+    if (!mounted) return;
+    await _showExplainSheet(kind);
+  }
+
+  void _disarmWatchers() {
+    _app.permDialogHook = null;
+    _app.permStateHook = null;
+  }
+
+  void _snack(String text) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _showExplainSheet(PermKind kind) async {
+    final explain = explainFor(kind);
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kPanel,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(explain.title,
+                  style: const TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w600, color: kText)),
+              const SizedBox(height: 8),
+              Text(explain.body,
+                  style:
+                      const TextStyle(fontSize: 13, color: kDim, height: 1.45)),
+              const SizedBox(height: 10),
+              Text('BY HAND',
+                  style: kMono.copyWith(
+                      fontSize: 10.5, color: kDim, letterSpacing: 1.1)),
+              const SizedBox(height: 4),
+              Text(explain.byHand,
+                  style: const TextStyle(
+                      fontSize: 12.5, color: kText, height: 1.45)),
+              const SizedBox(height: 10),
+              Text('FROM A COMPUTER',
+                  style: kMono.copyWith(
+                      fontSize: 10.5, color: kDim, letterSpacing: 1.1)),
+              const SizedBox(height: 6),
+              _AdbLine(command: explain.adb),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    // The system Settings pages and MIUI's out-of-task dialogs all come
+    // back through a resume: re-read the pending permission and let the
+    // verdict close the loop. The pending is not consumed eagerly, so a
+    // grant that lands a moment later still has the appop watch armed.
+    unawaited(_resolveReturn(_pendingGrant));
+  }
+
+  @override
+  void didPopNext() {
+    // Focused again: something sat above this route and is gone. The rows
+    // re-read the real state so nothing stale survives the trip.
+    unawaited(_app.refreshPermissions());
+  }
+
   void _selectProvider(ProviderPreset preset) {
     setState(() {
       _provider = preset.id;
@@ -148,9 +404,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             models.isEmpty
                 ? 'Reached the provider but it listed no models.'
                 : 'Connected. ${models.length} models available'
-                    '${contains
-                        ? ', including ${modelDisplayName(models, settings.model)}'
-                        : ''}.',
+                    '${contains ? ', including ${modelDisplayName(models, settings.model)}' : ''}.',
           ),
         ),
       );
@@ -201,6 +455,269 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _loopRunning = false);
     }
+  }
+
+  // ---- tools & MCP servers -------------------------------------------------
+
+  final Set<String> _mcpBusy = {};
+
+  Future<void> _storeMcp(McpServerConfig next) async {
+    final exists = _app.mcpServers.any((s) => s.id == next.id);
+    await _app.saveMcpServers([
+      for (final s in _app.mcpServers) s.id == next.id ? next : s,
+      if (!exists) next,
+    ]);
+  }
+
+  /// Discover a server's tools and cache them; the agent offers exactly the
+  /// cached list until the next successful connect.
+  Future<void> _mcpConnect(McpServerConfig server) async {
+    if (_mcpBusy.contains(server.id)) return;
+    setState(() => _mcpBusy.add(server.id));
+    try {
+      final tools = await McpClient(server).discover();
+      await _storeMcp(server.copyWith(tools: tools, lastError: ''));
+      if (!mounted) return;
+      _snack('${server.name} connected · ${tools.length} tools');
+    } catch (e) {
+      final message = e is McpException ? e.message : '$e';
+      await _storeMcp(server.copyWith(lastError: message));
+      if (!mounted) return;
+      _snack('${server.name}: $message');
+    } finally {
+      if (mounted) setState(() => _mcpBusy.remove(server.id));
+    }
+  }
+
+  Future<void> _mcpAddPreset(McpPreset preset) async {
+    if (_app.mcpServers.any((s) => s.endpoint == preset.endpoint)) {
+      _snack('${preset.name} is already added');
+      return;
+    }
+    final config = McpServerConfig(
+      id: mcpSlug(preset.name),
+      name: preset.name,
+      endpoint: preset.endpoint,
+    );
+    await _storeMcp(config);
+    if (!mounted) return;
+    await _mcpConnect(config);
+  }
+
+  Future<void> _mcpRemove(McpServerConfig server) async {
+    await _app.saveMcpServers(
+      [for (final s in _app.mcpServers) if (s.id != server.id) s],
+    );
+    if (!mounted) return;
+    _snack('${server.name} removed');
+  }
+
+  /// Add (existing == null) or edit a custom MCP server: name, endpoint and
+  /// an optional bearer token (PAT / access token).
+  Future<void> _showMcpDialog([McpServerConfig? existing]) async {
+    final nameC = TextEditingController(text: existing?.name ?? '');
+    final urlC = TextEditingController(text: existing?.endpoint ?? '');
+    final tokenC = TextEditingController(text: existing?.token ?? '');
+    final saved = await showDialog<McpServerConfig>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: kPanel,
+        title: Text(
+          existing == null ? 'Add MCP server' : 'Edit MCP server',
+          style: const TextStyle(fontSize: 16, color: kText),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextField(
+              controller: nameC,
+              autocorrect: false,
+              decoration: const InputDecoration(labelText: 'Name'),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: urlC,
+              autocorrect: false,
+              keyboardType: TextInputType.url,
+              decoration: const InputDecoration(
+                labelText: 'Endpoint URL',
+                hintText: 'https://example.com/mcp',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: tokenC,
+              autocorrect: false,
+              enableSuggestions: false,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'Token (optional)',
+                hintText: 'Bearer token or API key',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(),
+            style: TextButton.styleFrom(foregroundColor: kDim),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final endpoint = urlC.text.trim();
+              final host = Uri.tryParse(endpoint)?.host ?? '';
+              Navigator.of(dialog).pop(McpServerConfig(
+                id: existing?.id ??
+                    'custom-${DateTime.now().microsecondsSinceEpoch}',
+                name: nameC.text.trim().isNotEmpty
+                    ? nameC.text.trim()
+                    : (host.isNotEmpty ? host : 'MCP server'),
+                endpoint: endpoint,
+                token: tokenC.text.trim(),
+                enabled: existing?.enabled ?? true,
+                tools: existing?.tools ?? const [],
+              ));
+            },
+            style: FilledButton.styleFrom(
+              backgroundColor: kAccent,
+              foregroundColor: const Color(0xFF170C03),
+            ),
+            child: const Text('Save & connect'),
+          ),
+        ],
+      ),
+    );
+    nameC.dispose();
+    urlC.dispose();
+    tokenC.dispose();
+    if (saved == null || !mounted) return;
+    final uri = Uri.tryParse(saved.endpoint);
+    if (uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty) {
+      _snack('Not a valid endpoint URL');
+      return;
+    }
+    await _storeMcp(saved);
+    if (!mounted) return;
+    await _mcpConnect(saved);
+  }
+
+  Future<void> _showTermuxSheet() async {
+    final installed = _app.device['termux'] == true;
+    final ready = _app.device['termuxReady'] == true;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kPanel,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Termux',
+                  style: TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w600, color: kText)),
+              const SizedBox(height: 8),
+              Text(
+                ready
+                    ? 'Ready: the agent can run shell commands, Python and git on this phone.'
+                    : installed
+                        ? 'Installed, but Mobile Agent cannot run commands yet.'
+                        : 'Not installed.',
+                style: const TextStyle(
+                    fontSize: 13, color: kDim, height: 1.45),
+              ),
+              if (!ready) ...[
+                const SizedBox(height: 10),
+                const Text(
+                  'SETUP',
+                  style: TextStyle(
+                      fontSize: 10.5, color: kDim, letterSpacing: 1.1),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  '1. Install Termux from F-Droid and open it once.\n'
+                  '2. In Termux, allow external apps:\n'
+                  '3. The first shell command asks Android for the Run commands permission.',
+                  style: TextStyle(fontSize: 12.5, color: kText, height: 1.45),
+                ),
+                const SizedBox(height: 6),
+                const _AdbLine(
+                  command:
+                      'echo "allow-external-apps=true" >> ~/.termux/termux.properties',
+                ),
+              ],
+              if (installed) ...[
+                const SizedBox(height: 12),
+                FilledButton(
+                  onPressed: () async {
+                    Navigator.of(sheet).pop();
+                    try {
+                      await Device.openApp('com.termux');
+                    } catch (e) {
+                      if (!mounted) return;
+                      _snack('Could not open Termux: $e');
+                    }
+                  },
+                  style: FilledButton.styleFrom(
+                    backgroundColor: kAccent,
+                    foregroundColor: const Color(0xFF170C03),
+                    minimumSize: const Size(0, 38),
+                  ),
+                  child: const Text('Open Termux'),
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _showShizukuSheet() async {
+    final installed = _app.device['shizuku'] == true;
+    await showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: kPanel,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text('Shizuku',
+                  style: TextStyle(
+                      fontSize: 16, fontWeight: FontWeight.w600, color: kText)),
+              const SizedBox(height: 8),
+              Text(
+                installed ? 'Detected on this phone.' : 'Not installed.',
+                style: const TextStyle(
+                    fontSize: 13, color: kDim, height: 1.45),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Apps that use Shizuku get adb-shell powers without root: '
+                'silent installs, permission grants, appop and settings '
+                'changes for other apps.',
+                style: TextStyle(fontSize: 12.5, color: kText, height: 1.45),
+              ),
+              const SizedBox(height: 8),
+              const Text(
+                'Mobile Agent only detects it here; it does not use Shizuku itself.',
+                style: TextStyle(fontSize: 12.5, color: kDim, height: 1.45),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _pickModel() async {
@@ -425,7 +942,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 children: [
                   for (final mode in PermissionMode.values)
                     ChoiceChip(
-                      label: Text(mode.label, style: const TextStyle(fontSize: 12)),
+                      label: Text(mode.label,
+                          style: const TextStyle(fontSize: 12)),
                       selected: _permissionMode == mode,
                       showCheckmark: false,
                       selectedColor: kAccentSoft,
@@ -435,8 +953,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       labelStyle: TextStyle(
                         color: _permissionMode == mode ? kAccent : kText,
                       ),
-                      onSelected: (_) =>
-                          setState(() => _permissionMode = mode),
+                      onSelected: (_) => setState(() => _permissionMode = mode),
                     ),
                 ],
               ),
@@ -475,48 +992,122 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 label: 'All files access',
                 ok: app.allFiles,
                 actionLabel: app.allFiles ? 'granted' : 'grant',
-                onAction: () async {
-                  await Device.requestAllFiles();
-                },
+                onAction: () => _grant(PermKind.allFiles),
                 detail: 'Read and write anywhere in shared storage',
               ),
               PermRow(
                 label: 'Screen control',
                 ok: app.screenControl,
                 actionLabel: app.screenControl ? 'granted' : 'grant',
-                onAction: () async {
-                  await Device.openAccessibilitySettings();
-                },
+                onAction: () => _grant(PermKind.screenControl),
                 detail: 'Read the screen, tap, swipe, type in other apps',
               ),
               PermRow(
                 label: 'Photos and video',
                 ok: app.mediaAccess,
                 actionLabel: app.mediaAccess ? 'granted' : 'grant',
-                onAction: () async {
-                  await Device.requestMedia();
-                },
+                onAction: () => _grant(PermKind.media),
                 detail: 'Used for list_media; file paths work without it',
               ),
               PermRow(
                 label: 'Calendar (read-only)',
                 ok: app.calendarAccess,
                 actionLabel: app.calendarAccess ? 'granted' : 'grant',
-                onAction: () async {
-                  await Device.requestCalendar();
-                  await Future<void>.delayed(const Duration(milliseconds: 600));
-                  await app.refresh();
-                },
-                detail: 'calendar_upcoming / calendar_search; no OAuth, no writes',
+                onAction: () => _grant(PermKind.calendar),
+                detail:
+                    'calendar_upcoming / calendar_search; no OAuth, no writes',
               ),
               PermRow(
                 label: 'Notifications',
                 ok: app.notificationsAllowed,
                 actionLabel: app.notificationsAllowed ? 'granted' : 'grant',
-                onAction: () async {
-                  await Device.requestNotifications();
-                },
+                onAction: () => _grant(PermKind.notifications),
                 detail: 'Keeps long runs alive and visible',
+              ),
+            ],
+          ),
+          SectionCard(
+            title: 'Tools',
+            trailing: TextButton(
+              onPressed: () => app.refresh(),
+              style: TextButton.styleFrom(
+                foregroundColor: kAccent,
+                padding: EdgeInsets.zero,
+                minimumSize: Size(0, 28),
+              ),
+              child: Text('Refresh', style: TextStyle(fontSize: 12.5)),
+            ),
+            children: [
+              PermRow(
+                label: 'Termux',
+                ok: app.device['termuxReady'] == true,
+                actionLabel: app.device['termuxReady'] == true
+                    ? 'ready'
+                    : app.device['termux'] == true
+                        ? 'set up'
+                        : 'recommended',
+                onAction: _showTermuxSheet,
+                detail:
+                    'Recommended — shell, Python, git and APK builds (run_command)',
+              ),
+              PermRow(
+                label: 'Shizuku',
+                ok: app.device['shizuku'] == true,
+                actionLabel: app.device['shizuku'] == true
+                    ? 'detected'
+                    : 'not installed',
+                onAction: _showShizukuSheet,
+                detail:
+                    'Apps that use it get adb-shell powers without root; detected only here',
+              ),
+            ],
+          ),
+          SectionCard(
+            title: 'MCP servers',
+            trailing: TextButton(
+              onPressed: () => _showMcpDialog(),
+              style: TextButton.styleFrom(
+                foregroundColor: kAccent,
+                padding: EdgeInsets.zero,
+                minimumSize: Size(0, 28),
+              ),
+              child: Text('Add custom', style: TextStyle(fontSize: 12.5)),
+            ),
+            children: [
+              Text(
+                'External tools the agent can call, from servers you connect. '
+                'Only add servers you trust — their tool text reaches the model.',
+                style: TextStyle(fontSize: 12, color: kDim, height: 1.45),
+              ),
+              const SizedBox(height: 10),
+              if (app.mcpServers.isEmpty)
+                Text(
+                  'No servers connected yet.',
+                  style: TextStyle(fontSize: 12.5, color: kDim),
+                ),
+              for (final server in app.mcpServers) _mcpServerTile(server),
+              Text(
+                'BASELINE',
+                style: kMono.copyWith(
+                    fontSize: 10.5, color: kDim, letterSpacing: 1.1),
+              ),
+              const SizedBox(height: 6),
+              for (final preset in baselineMcpServers)
+                if (!app.mcpServers
+                    .any((s) => s.endpoint == preset.endpoint))
+                  PermRow(
+                    label: preset.name,
+                    ok: false,
+                    actionLabel: 'add',
+                    onAction: () => _mcpAddPreset(preset),
+                    detail: preset.blurb,
+                  ),
+              Text(
+                'Google servers need OAuth sign-in, which is not wired yet: '
+                'adding one shows its connect result, and a pasted access '
+                'token (Edit) works meanwhile. Custom servers take a token '
+                'or API key.',
+                style: TextStyle(fontSize: 11.5, color: kDim, height: 1.45),
               ),
             ],
           ),
@@ -608,7 +1199,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: 'About',
             children: [
               Text(
-                'Mobile Agent 1.0.0',
+                'Mobile Agent${app.device['versionName'] is String && (app.device['versionName'] as String).isNotEmpty ? ' ${app.device['versionName']}' : ''}',
                 style: TextStyle(fontSize: 14, color: kText),
               ),
               SizedBox(height: 4),
@@ -655,6 +1246,106 @@ class _SettingsScreenState extends State<SettingsScreen> {
     );
   }
 
+  Widget _mcpServerTile(McpServerConfig server) {
+    final busy = _mcpBusy.contains(server.id);
+    final connected = server.tools.isNotEmpty;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                connected && server.enabled
+                    ? Icons.check_circle
+                    : Icons.radio_button_unchecked,
+                size: 16,
+                color: connected && server.enabled ? kOk : kDim,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(server.name,
+                        style: TextStyle(fontSize: 14, color: kText)),
+                    Text(
+                      '${Uri.tryParse(server.endpoint)?.host ?? server.endpoint}'
+                      '${connected ? ' · ${server.tools.length} tools' : ' · not connected'}'
+                      '${server.enabled ? '' : ' · off'}',
+                      style: TextStyle(fontSize: 11.5, color: kDim),
+                    ),
+                  ],
+                ),
+              ),
+              Switch.adaptive(
+                value: server.enabled,
+                activeColor: kAccent,
+                onChanged: (v) {
+                  unawaited(_app.saveMcpServers([
+                    for (final s in _app.mcpServers)
+                      s.id == server.id ? s.copyWith(enabled: v) : s,
+                  ]));
+                },
+              ),
+            ],
+          ),
+          if (server.lastError.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(
+                server.lastError,
+                style: kMono.copyWith(
+                    fontSize: 10.5, color: kDanger, height: 1.4),
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            children: [
+              TextButton(
+                onPressed: busy ? null : () => _mcpConnect(server),
+                style: TextButton.styleFrom(
+                  foregroundColor: kAccent,
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 32),
+                ),
+                child: Text(
+                  busy
+                      ? 'Connecting…'
+                      : connected
+                          ? 'Refresh tools'
+                          : 'Connect',
+                  style: const TextStyle(fontSize: 12.5),
+                ),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => _showMcpDialog(server),
+                style: TextButton.styleFrom(
+                  foregroundColor: kDim,
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 32),
+                ),
+                child:
+                    const Text('Edit', style: TextStyle(fontSize: 12.5)),
+              ),
+              TextButton(
+                onPressed: busy ? null : () => _mcpRemove(server),
+                style: TextButton.styleFrom(
+                  foregroundColor: kDanger,
+                  padding: EdgeInsets.zero,
+                  minimumSize: const Size(0, 32),
+                ),
+                child:
+                    const Text('Remove', style: TextStyle(fontSize: 12.5)),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _switchRow(
       String title, String subtitle, bool value, ValueChanged<bool> onChanged) {
     return SwitchListTile.adaptive(
@@ -682,7 +1373,8 @@ class _ModelPicker extends StatefulWidget {
 class _ModelPickerState extends State<_ModelPicker> {
   // Detailed list so rows can show the provider's display name; the raw id
   // is only the value picked back into the Model field.
-  late Future<List<ModelInfo>> _future = LlmClient(widget.settings).modelsDetailed();
+  late Future<List<ModelInfo>> _future =
+      LlmClient(widget.settings).modelsDetailed();
   final TextEditingController _filter = TextEditingController();
   String _query = '';
 
@@ -770,9 +1462,7 @@ class _ModelPickerState extends State<_ModelPicker> {
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: kMono.copyWith(
-                            color: model.id == widget.current
-                                ? kAccent
-                                : kText,
+                            color: model.id == widget.current ? kAccent : kText,
                             fontSize: 12.5,
                           ),
                         ),
@@ -785,6 +1475,62 @@ class _ModelPickerState extends State<_ModelPicker> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// The explain sheet's copyable adb line. The confirmation is inline — a
+/// snackbar from inside a modal sheet would need a messenger above the
+/// navigator, and a two-second "Copied" on the button says it just as well.
+class _AdbLine extends StatefulWidget {
+  const _AdbLine({required this.command});
+
+  final String command;
+
+  @override
+  State<_AdbLine> createState() => _AdbLineState();
+}
+
+class _AdbLineState extends State<_AdbLine> {
+  bool _copied = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: kPanelHi,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: kLine),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              widget.command,
+              style: kMono.copyWith(fontSize: 10.5, color: kText, height: 1.5),
+            ),
+          ),
+          const SizedBox(width: 8),
+          TextButton(
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: widget.command));
+              if (!mounted) return;
+              setState(() => _copied = true);
+              await Future<void>.delayed(const Duration(seconds: 2));
+              if (mounted) setState(() => _copied = false);
+            },
+            style: TextButton.styleFrom(
+              foregroundColor: _copied ? kOk : kAccent,
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              minimumSize: const Size(0, 30),
+            ),
+            child: Text(_copied ? 'Copied' : 'Copy',
+                style: const TextStyle(fontSize: 12)),
+          ),
+        ],
       ),
     );
   }

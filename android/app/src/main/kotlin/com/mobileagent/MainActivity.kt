@@ -105,6 +105,19 @@ class MainActivity : FlutterActivity() {
     ) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
         DeviceBridge.deliverAudioPermission(requestCode, grantResults)
+        // The Settings permission rows wait on this push to close their grant
+        // loop: an answered dialog must end in a refreshed row or the explain
+        // sheet, never a silent "grant" button again.
+        when (requestCode) {
+            DeviceBridge.REQUEST_NOTIFICATIONS,
+            DeviceBridge.REQUEST_MEDIA,
+            DeviceBridge.REQUEST_CALENDAR,
+            -> channel?.invokeMethod(
+                "permissionResult",
+                grantResults.firstOrNull() ==
+                    android.content.pm.PackageManager.PERMISSION_GRANTED,
+            )
+        }
     }
 
     override fun onDestroy() {
