@@ -434,29 +434,9 @@ void main() {
     expect(find.textContaining('args'), findsNothing);
   });
 
-  testWidgets('the header sums token usage over the turn', (tester) async {
-    final group = TurnGroup(id: 'g-tokens', messages: [
-      assistant(
-          id: 'a1',
-          reasoning: 'step one',
-          usage: const Usage(prompt: 3000, completion: 200)),
-      toolRow('t1', text: 'ok'),
-      assistant(
-          id: 'a2',
-          text: 'Done.',
-          usage: const Usage(prompt: 1200, completion: 700)),
-    ]);
-    await tester.pumpWidget(harness(TurnSummary(group: group)));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(
-      find.text('Used 1 tool, 1 thought · 4.2k in / 900 out'),
-      findsOneWidget,
-    );
-  });
-
-  testWidgets('the header sums cached tokens over the turn too',
+  testWidgets('the header omits token counts (bottom line owns them)',
       (tester) async {
-    final group = TurnGroup(id: 'g-tokens-cached', messages: [
+    final group = TurnGroup(id: 'g-tokens', messages: [
       assistant(
           id: 'a1',
           reasoning: 'step one',
@@ -469,10 +449,9 @@ void main() {
     ]);
     await tester.pumpWidget(harness(TurnSummary(group: group)));
     await tester.pump(const Duration(milliseconds: 50));
-    expect(
-      find.text('Used 1 tool, 1 thought · 4.2k in (2.6k cached) / 900 out'),
-      findsOneWidget,
-    );
+    expect(find.text('Used 1 tool, 1 thought'), findsOneWidget);
+    expect(find.textContaining('4.2k in'), findsNothing);
+    expect(find.textContaining('cached'), findsNothing);
   });
 
   testWidgets('a turn without usage keeps the old header, no token segment',

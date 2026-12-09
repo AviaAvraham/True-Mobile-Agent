@@ -252,10 +252,9 @@ String _compactNumber(double value) {
 /// The summary header for a turn: `Used 12 tools, 8 commands, 2 thoughts`.
 /// Zero categories are dropped, singulars are correct, and a failed call
 /// appends `· 1 failed` so collapsing never hides a failure. While the
-/// turn is live the prefix reads `Running · …` instead. When the turn
-/// carried token usage, `· 4.2k in (3.9k cached) / 900 out` appends after
-/// the counts — the cached segment only when the provider actually served
-/// from its prompt cache; a null on either side omits the whole segment.
+/// turn is live the prefix reads `Running · …` instead. Token counts are
+/// deliberately not shown here (they live at the bottom of the reply) —
+/// the parameters remain for callers/tests that format them elsewhere.
 String turnHeaderLine({
   int tools = 0,
   int commands = 0,
@@ -401,26 +400,73 @@ class _TurnSummaryState extends State<TurnSummary> {
       if (activity.failed) failed++;
     }
 
-    final bodies = <Widget>[];
-    for (final message in widget.group.messages) {
-      if (message.role != Role.assistant) continue;
-      if (!_bodyHasContent(message)) continue;
-      if (bodies.isNotEmpty) bodies.add(const SizedBox(height: 10));
-      bodies.add(_AssistantBody(message: message, showUsage: widget.showUsage));
+    // Inline flow: bodies and activity panels render in transcript order,
+    // so tools run after streamed text appear after it — not hoisted above
+    // the answer. Usage + copy live only on the LAST body segment: earlier
+    // segments of the same turn stay clean.
+    var lastBodyIndex = -1;
+    for (var i = 0; i < widget.group.messages.length; i++) {
+      final m = widget.group.messages[i];
+      if (m.role != Role.assistant) continue;
+      if (m.text.isNotEmpty ||
+          m.streaming ||
+          m.images.isNotEmpty ||
+          (widget.showUsage && (m.usage?.total ?? 0) > 0)) {
+        lastBodyIndex = i;
+      }
+    }
+    final activityById = <String, TurnActivity>{
+      for (final a in activities) a.message.id: a,
+    };
+    final flow = <Widget>[];
+    var flowStarted = false;
+    void gap() {
+      if (flowStarted) flow.add(const SizedBox(height: 10));
     }
 
-    // Token totals for the header: summed over the turn's assistant
-    // messages, and only shown when at least one of them carried usage.
-    var tokensIn = 0, tokensOut = 0, tokensCached = 0, sawUsage = false;
-    for (final message in widget.group.messages) {
-      if (message.role != Role.assistant) continue;
-      final usage = message.usage;
-      if (usage == null) continue;
-      sawUsage = true;
-      tokensIn += usage.prompt;
-      tokensOut += usage.completion;
-      tokensCached += usage.cached;
+    final pending = <TurnActivity>[];
+    var pendingStart = 0;
+    void flush() {
+      if (pending.isEmpty) return;
+      if (_expanded) {
+        gap();
+        flow.add(_panel(pending, pendingStart));
+        flowStarted = true;
+      }
+      pending.clear();
     }
+
+    for (var i = 0; i < widget.group.messages.length; i++) {
+      final message = widget.group.messages[i];
+      final activity = activityById[message.id];
+      if (message.role == Role.tool) {
+        if (activity != null) {
+          if (pending.isEmpty) pendingStart = activities.indexOf(activity);
+          pending.add(activity);
+        }
+        continue;
+      }
+      if (message.role != Role.assistant) continue;
+      if (activity != null && activity.kind == TurnActivityKind.thought) {
+        if (pending.isEmpty) pendingStart = activities.indexOf(activity);
+        pending.add(activity);
+      }
+      flush();
+      final isLastBody = i == lastBodyIndex;
+      final hasContent = message.text.isNotEmpty ||
+          message.streaming ||
+          message.images.isNotEmpty ||
+          (isLastBody && widget.showUsage && (message.usage?.total ?? 0) > 0);
+      if (!hasContent) continue;
+      gap();
+      flow.add(_AssistantBody(
+        message: message,
+        showUsage: widget.showUsage && isLastBody,
+        showCopy: isLastBody,
+      ));
+      flowStarted = true;
+    }
+    flush();
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 14, right: 8),
@@ -428,33 +474,18 @@ class _TurnSummaryState extends State<TurnSummary> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (activities.isNotEmpty)
-            _header(tools, commands, thoughts, failed,
-                sawUsage ? tokensIn : null, sawUsage ? tokensOut : null,
-                sawUsage ? tokensCached : null),
-          if (activities.isNotEmpty && _expanded) ...[
-            _panel(activities),
-            if (bodies.isNotEmpty) const SizedBox(height: 10),
-          ],
-          ...bodies,
+            _header(tools, commands, thoughts, failed),
+          ...flow,
         ],
       ),
     );
   }
-
-  bool _bodyHasContent(ChatMessage message) =>
-      message.text.isNotEmpty ||
-      message.streaming ||
-      message.images.isNotEmpty ||
-      (widget.showUsage && (message.usage?.total ?? 0) > 0);
 
   Widget _header(
     int tools,
     int commands,
     int thoughts,
     int failed,
-    int? tokensIn,
-    int? tokensOut,
-    int? tokensCached,
   ) {
     final expanded = _expanded;
     final line = turnHeaderLine(
@@ -463,9 +494,6 @@ class _TurnSummaryState extends State<TurnSummary> {
       thoughts: thoughts,
       failed: failed,
       running: _live,
-      tokensIn: tokensIn,
-      tokensOut: tokensOut,
-      tokensCached: tokensCached,
     );
     final parts = _countParts(tools, commands, thoughts);
     final spans = <TextSpan>[
@@ -484,23 +512,6 @@ class _TurnSummaryState extends State<TurnSummary> {
         TextSpan(text: '$failed', style: const TextStyle(color: kText)),
         const TextSpan(text: ' failed'),
       ],
-      if (tokensIn != null && tokensOut != null) ...[
-        const TextSpan(text: ' · '),
-        TextSpan(
-            text: formatTokens(tokensIn), style: const TextStyle(color: kText)),
-        const TextSpan(text: ' in'),
-        if (tokensCached != null && tokensCached > 0) ...[
-          const TextSpan(text: ' ('),
-          TextSpan(
-              text: formatTokens(tokensCached),
-              style: const TextStyle(color: kText)),
-          const TextSpan(text: ' cached)'),
-        ],
-        const TextSpan(text: ' / '),
-        TextSpan(
-            text: formatTokens(tokensOut), style: const TextStyle(color: kText)),
-        const TextSpan(text: ' out'),
-      ],
     ];
     return Semantics(
       button: true,
@@ -510,8 +521,8 @@ class _TurnSummaryState extends State<TurnSummary> {
       child: InkWell(
         borderRadius: BorderRadius.circular(6),
         onTap: _togglePanel,
-        child: SizedBox(
-          height: 28,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 28),
           child: Row(
             children: [
               if (_live) ...[
@@ -546,7 +557,7 @@ class _TurnSummaryState extends State<TurnSummary> {
     );
   }
 
-  Widget _panel(List<TurnActivity> activities) {
+  Widget _panel(List<TurnActivity> activities, [int startIndex = 0]) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
@@ -560,8 +571,8 @@ class _TurnSummaryState extends State<TurnSummary> {
           for (var i = 0; i < activities.length; i++)
             _TurnActivityRow(
               activity: activities[i],
-              open: _openRows.contains(i),
-              onToggle: () => _toggleRow(i),
+              open: _openRows.contains(startIndex + i),
+              onToggle: () => _toggleRow(startIndex + i),
             ),
         ],
       ),
@@ -597,8 +608,8 @@ class _TurnActivityRow extends StatelessWidget {
           InkWell(
             borderRadius: BorderRadius.circular(8),
             onTap: onToggle,
-            child: SizedBox(
-              height: 32,
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 32),
               child: Row(
                 children: [
                   SizedBox(
@@ -853,7 +864,7 @@ Widget _iconButton({
       borderRadius: BorderRadius.circular(6),
       onTap: onTap,
       child: Padding(
-        padding: const EdgeInsets.all(4),
+        padding: const EdgeInsets.all(10),
         child: Icon(icon, size: 14, color: kDim),
       ),
     ),
@@ -865,16 +876,23 @@ Widget _iconButton({
 /// it belongs to the turn-summary panel. Shared by [MessageView] and
 /// [TurnSummary] so both render replies identically.
 class _AssistantBody extends StatelessWidget {
-  const _AssistantBody({required this.message, this.showUsage = false});
+  const _AssistantBody({
+    required this.message,
+    this.showUsage = false,
+    this.showCopy = true,
+  });
 
   final ChatMessage message;
   final bool showUsage;
+
+  /// Copy action row; only the last body segment of a turn shows one.
+  final bool showCopy;
 
   @override
   Widget build(BuildContext context) {
     final text = message.text;
     final streaming = message.streaming;
-    final showActions = text.isNotEmpty && !streaming;
+    final showActions = showCopy && text.isNotEmpty && !streaming;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -904,9 +922,9 @@ class _AssistantBody extends StatelessWidget {
           Padding(
             padding: const EdgeInsets.only(top: 6),
             child: Text(
-              '${message.usage!.prompt} in · ${message.usage!.completion} out '
-              'tokens'
-              '${message.usage!.cachePercent > 0 ? ' · ${message.usage!.cachePercent}% cached' : ''}',
+              '${formatTokens(message.usage!.prompt)} in'
+              '${message.usage!.cached > 0 ? ' (${formatTokens(message.usage!.cached)} cached)' : ''}'
+              ' / ${formatTokens(message.usage!.completion)} out',
               style: kMono.copyWith(fontSize: 10, color: kDim),
             ),
           ),
@@ -1049,11 +1067,14 @@ class SectionCard extends StatelessWidget {
     return Container(
       width: double.infinity,
       margin: EdgeInsets.only(bottom: 14),
-      padding: EdgeInsets.all(14),
+      padding: EdgeInsets.all(16),
       decoration: BoxDecoration(
         color: kPanel,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(18),
         border: Border.all(color: kLine),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), blurRadius: 14, offset: Offset(0, 5)),
+        ],
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1106,7 +1127,7 @@ class PermRow extends StatelessWidget {
             Icon(
               ok ? Icons.check_circle : Icons.radio_button_unchecked,
               size: 16,
-              color: ok ? kOk : kDim,
+              color: ok ? kOk : kWarn,
             ),
             SizedBox(width: 10),
             Expanded(

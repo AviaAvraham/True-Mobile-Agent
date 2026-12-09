@@ -32,7 +32,7 @@ resource linking of library APKs is impossible. Plain jars (OkHttp, Gson) are fi
   alignment. BouncyCastle for keys.
 - **No apktool. No aapt2.** Resources are decoded, mutated and re-encoded by ARSCLib against
   per-API framework stubs shipped in the APK (`frameworks/android-23..37.apk`, ~2.5 MB).
-- Signing happens in the app process (v2/v3), install through PackageInstaller, Shizuku or root.
+- Signing happens in the app process (v2/v3), install through PackageInstaller or root.
 
 **ReVanced Manager** (the older approach) *does* ship `libaapt2.so` per ABI (~2 MB compressed,
 ~4.9 MB raw) and runs apktool-lib inside the app.

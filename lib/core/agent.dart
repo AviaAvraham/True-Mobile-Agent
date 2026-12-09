@@ -2,9 +2,12 @@
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/foundation.dart' show debugPrint;
+
 import 'bridge.dart';
 import 'llm.dart';
 import 'memory.dart';
+import 'mcp.dart';
 import 'models.dart';
 import 'prompts.dart';
 import 'settings.dart';
@@ -17,6 +20,7 @@ class AgentHooks {
     required this.update,
     required this.setStatus,
     required this.confirm,
+    this.elicit,
     required this.isCancelled,
     required this.onChanged,
     this.sessionId,
@@ -30,6 +34,12 @@ class AgentHooks {
       update;
   final void Function(String? status) setStatus;
   final Future<bool> Function(String title, String body) confirm;
+
+  /// Server-driven approval form; null when the host cannot elicit.
+  final Future<String?> Function(
+      String title,
+      String body,
+      List<({String value, String label})> options)? elicit;
   final bool Function() isCancelled;
   final void Function() onChanged;
   final String? sessionId;
@@ -109,6 +119,49 @@ class Agent {
     return null;
   }
 
+  /// Overlay status text a watching user can actually parse, unlike raw
+  /// tool names ("ui snapshot").
+  static String _humanToolLabel(String name) => switch (name) {
+        'ui_snapshot' => 'Reading the screen',
+        'screenshot' => 'Looking at the screen',
+        'ui_do' => 'Working on the screen',
+        'drive_screen_control' => 'Driving the screen',
+        'ui_find' => 'Searching the screen',
+        'ui_tap_text' => 'Tapping a button',
+        'ui_scroll_to' => 'Scrolling to an item',
+        'ui_wait_for' => 'Waiting for the screen',
+        'ui_dump' => 'Inspecting the screen',
+        'ui_hash' => 'Checking the screen',
+        'tap' => 'Tapping',
+        'tap_sequence' => 'Tapping in sequence',
+        'long_press' => 'Long-pressing',
+        'swipe' => 'Swiping',
+        'type_text' => 'Typing',
+        'press' => 'Pressing a button',
+        'open_app' => 'Opening an app',
+        'start_screen_control' => 'Starting screen control',
+        'stop_screen_control' => 'Stopping screen control',
+        _ => name.replaceAll('_', ' '),
+      };
+
+  /// True when a text-only turn reads like announced intent ("I'll tap…",
+  /// "Tapping X next") rather than a finished answer.
+  static bool _looksLikeIntent(String text) {
+    final t = text.toLowerCase();
+    return t.contains("i'll") ||
+        t.contains('i will') ||
+        t.contains('let me') ||
+        t.contains("i'm going to") ||
+        t.contains('going to ') ||
+        t.contains('tapping ') ||
+        t.contains('opening ') ||
+        t.contains('trying ') ||
+        t.contains('checking ') ||
+        t.contains('looking ') ||
+        t.contains('working on') ||
+        t.contains('now i');
+  }
+
   static String _shortCall(String signature) {
     final split = signature.indexOf(':');
     if (split <= 0) return signature;
@@ -118,9 +171,12 @@ class Agent {
   }
 
   Future<void> run(List<ChatMessage> history) async {
-    final settings = await hooks.settings();
-    final tools = buildTools(capabilities: hooks.capabilities);
+    var settings = await hooks.settings();
+    final baseTools = buildTools(capabilities: hooks.capabilities);
+    final mcpServers = await McpStore().load();
+    final tools = [...baseTools, ...mcpToolDefs(mcpServers)];
     final byName = {for (final tool in tools) tool.name: tool};
+    final baseByName = {for (final tool in baseTools) tool.name: tool};
     final device = await _deviceInfo();
 
     final memory = await MemoryStore().read();
@@ -130,6 +186,7 @@ class Agent {
     ctx = ToolContext(
       settings: settings,
       confirm: hooks.confirm,
+      elicit: hooks.elicit,
       storageRoot: device['storageRoot'] as String? ?? '/storage/emulated/0',
       isCancelled: hooks.isCancelled,
       recordedSteps: () => executed,
@@ -137,8 +194,17 @@ class Agent {
         if (name == 'run_macro' || name == 'save_macro') {
           return ToolResult.error('Macros cannot call other macros.');
         }
-        final tool = byName[name];
+        // Macros replay built-in tools only: no macro->macro recursion.
+        final tool = baseByName[name];
         if (tool == null) return ToolResult.error('Unknown tool: $name');
+        // The runner (macros, self-test) respects the same session gate as
+        // top-level dispatch — replayed screen steps need a started session.
+        if (screenToolNames.contains(name) &&
+            name != 'start_screen_control' &&
+            !ctx.screenSession) {
+          return ToolResult.error(
+              'Screen control is not started. Call start_screen_control first.');
+        }
         return tool.run(args, ctx);
       },
     );
@@ -178,6 +244,10 @@ class Agent {
       final recentCalls = <String>[];
       var unchangedScreens = 0;
       var nudges = 0;
+      var intentNudges = 0;
+      var lastToolError = false;
+      var snapshotTurns = 0;
+      var batchHintShown = false;
       String? previousScreenDigest;
 
       for (var step = 0; settings.maxSteps <= 0 || step < settings.maxSteps; step++) {
@@ -193,6 +263,23 @@ class Agent {
           return;
         }
         if (hooks.isCancelled()) return;
+        // Live settings per step: a mode/permission change made mid-run (or
+        // by a queued message in this same run) applies from this batch.
+        settings = await hooks.settings();
+        ctx.settings = settings;
+        // Batching hint, once: repeated snapshot-only turns usually mean the
+        // model is walking a predictable flow one screenshot at a time.
+        if (snapshotTurns >= 3 && !batchHintShown) {
+          batchHintShown = true;
+          wire.add({
+            'role': 'user',
+            'content':
+                'You have taken several single-step screen reads this run. If the '
+                'next steps are predictable from the labels you already saw, use '
+                'drive_screen_control with tapText/waitFor steps in ONE call '
+                'instead of snapshot-per-step turns.',
+          });
+        }
 
         hooks.setStatus(step == 0 ? 'thinking' : 'thinking (step ${step + 1})');
         final messageId = _newId();
@@ -258,10 +345,38 @@ class Agent {
           usage: turn.usage,
         );
         hooks.update(messageId, (_) => assistant);
+        debugPrint('agent turn step=$step finish=${turn.finishReason} '
+            'calls=${turn.toolCalls.length} textLen=${turn.text.length} '
+            'reasoningLen=${turn.reasoning.length}');
         wire.add(assistant.toWire());
         hooks.onChanged();
 
+        if (turn.toolCalls.isNotEmpty) {
+          // Progress forgives narration: the nudge cap bounds consecutive
+          // narration-only turns, not a long drive that acts between them.
+          intentNudges = 0;
+          if (turn.toolCalls.any((c) => c.name == 'ui_snapshot')) {
+            snapshotTurns++;
+          }
+        }
         if (turn.toolCalls.isEmpty) {
+          // Narration-only cutoff: models sometimes end a turn announcing
+          // the next action ("Tapping Gmail's add") with no tool call,
+          // which silently ends the run mid-task. Nudge back instead —
+          // bounded, so a genuine final answer still ends the run.
+          if (intentNudges < 2 &&
+              (_looksLikeIntent(turn.text) || lastToolError)) {
+            intentNudges++;
+            wire.add({
+              'role': 'user',
+              'content':
+                  'You ended your turn with narration but no tool call, which stops the run. '
+                  'If you intended to act, emit the tool call now. '
+                  'Reply with plain text only when the task is actually finished '
+                  'or you are asking the user a question.',
+            });
+            continue;
+          }
           hooks.setStatus(null);
           return;
         }
@@ -289,7 +404,16 @@ class Agent {
           ToolResult result;
           if (tool == null) {
             result = ToolResult.error('Unknown tool: ${call.name}');
+          } else if (screenToolNames.contains(call.name) &&
+              call.name != 'start_screen_control' &&
+              !ctx.screenSession) {
+            result = ToolResult.error(
+                'Screen control is not started. Call start_screen_control first.');
           } else {
+            if (screenToolNames.contains(call.name)) {
+              Device.showControlIndicator(_humanToolLabel(call.name))
+                  .ignore();
+            }
             Map<String, dynamic> args;
             try {
               final decoded = call.arguments.trim().isEmpty
@@ -324,9 +448,13 @@ class Agent {
             } catch (e) {
               result = ToolResult.error('$e');
             }
-            if (!result.isError) {
+            // Refused steps return ok('Cancelled…') — never record those: a
+            // replay would execute an action the user explicitly declined.
+            if (!result.isError &&
+                !result.content.startsWith('Cancelled by the user')) {
               executed.add({'tool': call.name, 'args': args});
             }
+            lastToolError = result.isError;
           }
 
           final text = result.content.length > 9000
@@ -347,20 +475,26 @@ class Agent {
           // oscillation, and screens that stop changing. Nudge a few times,
           // then stop rather than burn steps and tokens.
           final signature = '${call.name}:${call.arguments.trim()}';
-          final digest = _digest(text);
+          // Snapshot headers embed an ever-incrementing id: strip it or the
+          // digest never matches and unchanged-screen detection is blind.
+          final digestText = call.name == 'ui_snapshot'
+              ? text.replaceAll(RegExp(r'screen n\d+'), 'screen')
+              : text;
+          final digest = _digest(digestText);
           final previous = resultDigests[signature];
           final sameResult = previous != null && previous == digest;
           resultDigests[signature] = digest;
           callCounts[signature] = (callCounts[signature] ?? 0) + 1;
           final seen = callCounts[signature]!;
+          if (seen == 1) nudges = 0;
           stalledResults[signature] =
               sameResult ? (stalledResults[signature] ?? 0) + 1 : 0;
           recentCalls.add(signature);
           if (recentCalls.length > 12) recentCalls.removeAt(0);
 
-          if (call.name == 'screen_ui' ||
-              call.name == 'ui_snapshot' ||
-              call.name == 'screenshot') {
+          // Screenshots excluded: their result text is a constant placeholder,
+          // so digest-equality says nothing about the pixels changing.
+          if (call.name == 'screen_ui' || call.name == 'ui_snapshot') {
             unchangedScreens =
                 previousScreenDigest == digest ? unchangedScreens + 1 : 0;
             previousScreenDigest = digest;
@@ -453,7 +587,9 @@ class Agent {
         }
 
         for (final note in batchNotes) {
-          wire.add({'role': 'system', 'content': note});
+          // User role, not system: some providers reject system messages
+          // anywhere but the head, exactly when a nudge fires.
+          wire.add({'role': 'user', 'content': note});
         }
 
         if (hooks.isCancelled()) return;

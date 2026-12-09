@@ -145,7 +145,8 @@ object WebAgent {
     private fun ensure(context: Context): WebView {
         var created: WebView? = null
         runOnMain { created = webView(context) }
-        return created!!
+        return created
+            ?: throw IllegalStateException("WebView creation timed out.")
     }
 
     fun open(context: Context, url: String): Map<String, Any?> {
@@ -160,6 +161,10 @@ object WebAgent {
 
     fun close(context: Context): Map<String, Any?> {
         runOnMain {
+            // Release anyone waiting on the load (snapshot waits up to 12s)
+            // instead of leaving them parked on a destroyed view.
+            pageLoad?.complete(false)
+            pageLoad = null
             webView?.let {
                 it.stopLoading()
                 it.loadUrl("about:blank")

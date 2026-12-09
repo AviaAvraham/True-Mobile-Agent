@@ -18,7 +18,7 @@ Flutter/Dart UI and agent core, Kotlin for the platform bridge.
 | Media | `list_media`, `view_image` (sends the pixels to a vision model), `screenshot` |
 | Web | `fetch_url` (text), `web_open` / `web_snapshot` / `web_click` / `web_type` / `web_eval` / `web_close` (agent-owned hidden WebView, own cookies), `open_url` (the user's browser as a Custom Tab) |
 | Screen | `screen_ui` (accessibility tree with exact bounds), `tap`, `long_press`, `swipe`, `type_text`, `press`, `open_app`, `list_apps` |
-| System | `clipboard`, `device_info`, `wait`, `run_command` (Termux, headless), `remember` / `forget` (durable memory), `add_routine` / `list_routines` / `remove_routine`, `save_macro` / `run_macro` / `list_macros` / `delete_macro`, `configure_agent` (prompt, model, accent), `build_apk` + `install_apk` |
+| System | `clipboard`, `device_info`, `wait`, `run_command` (Termux, headless), `remember` / `forget` (durable memory), `add_routine` / `list_routines` / `remove_routine`, `save_macro` / `run_macro` / `list_macros` / `delete_macro`, `configure_agent` (prompt, model, accent), `build_apk` + `install_apk`, `check_updates` / `install_update`, `refresh_pack` / `pack_status` |
 
 Destructive tools (delete, overwrite, move) ask you first unless you turn that off in Settings.
 
@@ -116,9 +116,13 @@ Same file can be written by hand or by adb:
 { "systemPrompt": "Always answer in Hebrew.", "maxSteps": 12 }
 ```
 
-Settings survive. **Code does not.** The APK holds AOT-compiled Dart, so the agent cannot edit its
-own UI or tools and see the change live; that needs a rebuild and an install. What it *can* change
-about its appearance is the accent colour, which is read from the same file:
+Settings survive. **Compiled code does not.** The APK holds AOT-compiled Dart, so the agent cannot
+edit its own UI or tools and see the change live; that needs a rebuild and an install. One thing does
+update without one:
+
+- `configure_agent` writes prompt, model, step limit and accent, applied from the next message.
+
+What it *can* change about its appearance through `configure_agent` is the accent colour:
 
 ```json
 { "accent": "#6EE7A0" }
@@ -160,7 +164,8 @@ With it the agent gets `python3`, `pip`, `git`, `clang`, `ffmpeg`, `sqlite3`, `a
 `apksigner`. Without it, the tool answers with instructions and the agent falls back to JavaScript
 (`web_eval`) when the job allows. Building APKs on the phone is deliberately limited to
 framework-only projects; `aapt2`/`zipalign` are absent, so AndroidX and Gradle builds stay on a
-desktop. Installation always needs a user tap.
+desktop. `install_apk` always needs a user tap; `install_update` is the signature-checked path, and
+only a rooted phone installs without the system dialog.
 
 ## How it is put together
 

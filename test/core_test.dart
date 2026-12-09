@@ -243,9 +243,12 @@ void main() {
       expect(resolvePath('/sdcard/Download', root), '$root/Download');
     });
 
-    test('keeps absolute paths and resolves relative ones', () {
-      expect(resolvePath('/system/build.prop', root), '/system/build.prop');
+    test('keeps absolute paths inside the root, refuses outside ones', () {
+      expect(resolvePath('/storage/emulated/0/DCIM/x.jpg', root),
+          '$root/DCIM/x.jpg');
       expect(resolvePath('notes.txt', root), '$root/notes.txt');
+      expect(() => resolvePath('/system/build.prop', root),
+          throwsFormatException);
     });
   });
 
@@ -284,10 +287,11 @@ void main() {
   group('path safety', () {
     const root = '/storage/emulated/0';
 
-    test('refuses to climb above the filesystem root', () {
+    test('refuses to climb out of the storage root', () {
       expect(() => resolvePath('/../..', root), throwsFormatException);
-      // Inside the root, ".." is resolved, never returned as a raw segment.
-      expect(resolvePath('~/../../', root), '/storage');
+      // ".." that stays inside the root resolves; climbing out throws.
+      expect(resolvePath('~/DCIM/..', root), root);
+      expect(() => resolvePath('~/../../', root), throwsFormatException);
     });
 
     test('normalises dot segments inside the root', () {

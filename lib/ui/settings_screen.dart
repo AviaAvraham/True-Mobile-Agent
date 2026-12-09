@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../core/bridge.dart';
 import '../core/llm.dart';
 import '../core/mcp.dart';
+import '../core/mcp_oauth.dart';
 import '../core/models.dart';
 import '../core/perm_flow.dart';
 import '../core/settings.dart';
@@ -45,6 +46,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   bool _revealKey = false;
   bool _testing = false;
   bool _memoryDirty = false;
+  Timer? _saveTimer;
   bool _loopRunning = false;
   String _loopResult = '';
 
@@ -52,6 +54,11 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// Settings page or its runtime dialog and this screen sees them come
   /// back on resume.
   PermKind? _pendingGrant;
+
+  /// Settings category page: 0 = category list, otherwise the page whose
+  /// cards were moved under [_categoryTitle]. Cards themselves are unchanged;
+  /// the build just offers them per page so each screen stays short.
+  int _page = 0;
 
   @override
   void initState() {
@@ -70,12 +77,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _maxSteps = TextEditingController(text: settings.maxSteps.toString());
     _systemPrompt = TextEditingController(text: settings.systemPrompt);
     _memory = TextEditingController(text: _app.memory);
-    _provider = settings.provider;
-    _stream = settings.stream;
-    _allowWrites = settings.allowWrites;
-    _confirmDestructive = settings.confirmDestructive;
-    _permissionMode = settings.permissionMode;
-    _showUsage = settings.showToolDetails;
+    _seedControllers(settings);
     // Shown: read the real state rather than trusting the boot snapshot.
     // A grant that landed outside this screen (system Settings, adb) is
     // on the rows at first paint.
@@ -88,8 +90,27 @@ class _SettingsScreenState extends State<SettingsScreen>
     routeObserver.subscribe(this, ModalRoute.of(context) as PageRoute);
   }
 
+  /// Seeds every controller/field from [s] (initState + restore-defaults).
+  void _seedControllers(Settings s) {
+    _baseUrl.text = s.baseUrl;
+    _apiKey.text = s.apiKey;
+    _model.text = s.model;
+    _fallback.text = s.fallbackModels.join(', ');
+    _temperature.text = s.temperature?.toString() ?? '';
+    _maxTokens.text = s.maxTokens?.toString() ?? '';
+    _maxSteps.text = s.maxSteps.toString();
+    _systemPrompt.text = s.systemPrompt;
+    _provider = s.provider;
+    _stream = s.stream;
+    _allowWrites = s.allowWrites;
+    _confirmDestructive = s.confirmDestructive;
+    _permissionMode = s.permissionMode;
+    _showUsage = s.showToolDetails;
+  }
+
   @override
   void dispose() {
+    _saveTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     routeObserver.unsubscribe(this);
     _app.permDialogHook = null;
@@ -130,7 +151,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       clearTemperature: temperature == null,
       maxTokens: maxTokens,
       clearMaxTokens: maxTokens == null,
-      maxSteps: (maxSteps ?? 24).clamp(1, 80),
+      maxSteps: (maxSteps ?? _app.settings.maxSteps).clamp(0, 80),
       stream: _stream,
       allowWrites: _allowWrites,
       confirmDestructive: _confirmDestructive,
@@ -144,12 +165,66 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Future<void> _save() async {
-    await _app.updateSettings(_collect());
+  /// Autosave: every change persists without a Save button. Switches/chips
+  /// persist immediately; text fields debounce so a burst of keystrokes is
+  /// one write. Memory keeps its own card Save (it is not a Settings field).
+  void _persistNow() {
+    unawaited(_app.updateSettings(_collect()));
+  }
+
+  void _scheduleAutosave() {
+    _saveTimer?.cancel();
+    _saveTimer = Timer(const Duration(milliseconds: 600), _persistNow);
+  }
+
+  void _flushAutosave() {
+    if (_saveTimer?.isActive ?? false) {
+      _saveTimer?.cancel();
+      _persistNow();
+    }
+  }
+
+  /// Reset Settings fields to defaults. API keys, memory, MCP servers,
+  /// permissions and chats are deliberately untouched.
+  Future<void> _restoreDefaults() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: kPanel,
+        title: const Text('Restore default settings?',
+            style: TextStyle(fontSize: 16, color: kText)),
+        content: const Text(
+          'Provider, model, behaviour, permission mode, step limits and the '
+          'extra system prompt go back to defaults.\n\n'
+          'Kept: your API keys, memory, MCP servers, permissions and chats.',
+          style: TextStyle(fontSize: 13, color: kDim, height: 1.45),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(false),
+            style: TextButton.styleFrom(foregroundColor: kDim),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialog).pop(true),
+            style: FilledButton.styleFrom(
+              backgroundColor: kDanger,
+              foregroundColor: Colors.white,
+            ),
+            child: const Text('Restore defaults'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    _saveTimer?.cancel();
+    final defaults = Settings().copyWith(keys: _app.settings.keys);
+    await _app.updateSettings(defaults);
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text('Saved')));
-    Navigator.of(context).maybePop();
+    setState(() => _seedControllers(defaults));
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Settings restored to defaults')),
+    );
   }
 
   // ---- permission grants ---------------------------------------------------
@@ -383,12 +458,18 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   void _selectProvider(ProviderPreset preset) {
+    if (preset.id == _provider) return;
+    // Persist the fields as typed for the provider being left first, so
+    // switching chips never destroys an unsaved key.
+    final collected = _collect();
+    unawaited(_app.updateSettings(collected));
     setState(() {
       _provider = preset.id;
       if (preset.baseUrl.isNotEmpty) _baseUrl.text = preset.baseUrl;
       if (preset.model != null) _model.text = preset.model!;
-      _apiKey.text = _app.settings.keys[preset.id] ?? '';
+      _apiKey.text = collected.keys[preset.id] ?? '';
     });
+    _persistNow();
   }
 
   Future<void> _test() async {
@@ -460,6 +541,8 @@ class _SettingsScreenState extends State<SettingsScreen>
   // ---- tools & MCP servers -------------------------------------------------
 
   final Set<String> _mcpBusy = {};
+  bool _googleConnecting = false;
+  bool _googleExpanded = false;
 
   Future<void> _storeMcp(McpServerConfig next) async {
     final exists = _app.mcpServers.any((s) => s.id == next.id);
@@ -471,37 +554,248 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   /// Discover a server's tools and cache them; the agent offers exactly the
   /// cached list until the next successful connect.
-  Future<void> _mcpConnect(McpServerConfig server) async {
-    if (_mcpBusy.contains(server.id)) return;
+  Future<bool> _mcpConnect(McpServerConfig server,
+      {bool silent = false}) async {
+    if (_mcpBusy.contains(server.id)) return false;
     setState(() => _mcpBusy.add(server.id));
     try {
-      final tools = await McpClient(server).discover();
-      await _storeMcp(server.copyWith(tools: tools, lastError: ''));
-      if (!mounted) return;
-      _snack('${server.name} connected · ${tools.length} tools');
+      final tools =
+          await McpClient(server, onTokenRefreshed: _storeMcp).discover();
+      // Re-read: discover() may have refreshed tokens (persisted via the
+      // callback) — writing back the stale snapshot would revert them.
+      final fresh = _app.mcpServers
+          .firstWhere((s) => s.id == server.id, orElse: () => server);
+      await _storeMcp(fresh.copyWith(tools: tools, lastError: ''));
+      if (!silent && mounted) {
+        _snack('${server.name} connected · ${tools.length} tools');
+      }
+      return true;
     } catch (e) {
       final message = e is McpException ? e.message : '$e';
-      await _storeMcp(server.copyWith(lastError: message));
-      if (!mounted) return;
-      _snack('${server.name}: $message');
+      final fresh = _app.mcpServers
+          .firstWhere((s) => s.id == server.id, orElse: () => server);
+      await _storeMcp(fresh.copyWith(lastError: message));
+      if (!silent && mounted) {
+        _snack('${server.name}: $message');
+      }
+      return false;
     } finally {
       if (mounted) setState(() => _mcpBusy.remove(server.id));
     }
   }
 
-  Future<void> _mcpAddPreset(McpPreset preset) async {
-    if (_app.mcpServers.any((s) => s.endpoint == preset.endpoint)) {
-      _snack('${preset.name} is already added');
+  /// Unified Google connect: one OAuth sign-in for the chosen presets'
+  /// scopes (reused when an existing grant already covers them), then
+  /// silent tool discovery. Presets Google did not grant stay disabled;
+  /// unchosen baseline servers are disabled, not deleted.
+  Future<void> _connectGoogle({bool force = false}) async {
+    if (_googleConnecting) {
       return;
     }
-    final config = McpServerConfig(
-      id: mcpSlug(preset.name),
-      name: preset.name,
-      endpoint: preset.endpoint,
+    setState(() => _googleConnecting = true);
+    try {
+      final endpoints = {for (final p in baselineMcpServers) p.endpoint};
+      final scopes = baselineScopesFor(endpoints);
+      final donor =
+          force ? null : reusableGoogleConfig(_app.mcpServers, scopes);
+      var clientId = donor?.clientId ?? '';
+      var clientSecret = donor?.clientSecret ?? '';
+      var refreshToken = donor?.refreshToken ?? '';
+      var accessToken = donor?.token ?? '';
+      var accessExpiryMs = donor?.accessExpiryMs ?? 0;
+      var effectiveEndpoints = endpoints;
+      if (donor == null) {
+        for (final s in _app.mcpServers) {
+          if (s.isGoogle && s.clientId.isNotEmpty) {
+            clientId = s.clientId;
+            clientSecret = s.clientSecret;
+            break;
+          }
+        }
+        if (clientId.isEmpty) {
+          clientId = kDefaultGoogleOAuthClientId;
+        }
+        // Bundled Android client is secretless; manual Desktop clients
+        // must supply their secret.
+        var androidRedirect = clientId == kDefaultGoogleOAuthClientId;
+        if (androidRedirect) {
+          clientSecret = '';
+        } else if (clientSecret.isEmpty) {
+          clientSecret = kDefaultGoogleOAuthClientSecret;
+        }
+        if (clientId.isEmpty || (!androidRedirect && clientSecret.isEmpty)) {
+          final creds = await _askClientIdDialog(
+            'Google',
+            initialId: clientId,
+            initialSecret: clientSecret,
+          );
+          if (creds == null || !mounted) {
+            return;
+          }
+          clientId = creds.id;
+          androidRedirect = clientId == kDefaultGoogleOAuthClientId;
+          clientSecret = androidRedirect ? '' : creds.secret;
+        }
+        if (clientId.isEmpty ||
+            (!androidRedirect && clientSecret.isEmpty) ||
+            !mounted) {
+          return;
+        }
+        try {
+          final tokens = await McpOAuth().signIn(
+            clientId: clientId,
+            clientSecret: clientSecret,
+            androidRedirect: androidRedirect,
+            scopes: scopes,
+            open: (url) => Device.openUrl(url, partial: false),
+          );
+          accessToken = tokens.accessToken;
+          accessExpiryMs = tokens.expiryMs;
+          if (tokens.refreshToken.isNotEmpty) {
+            refreshToken = tokens.refreshToken;
+          }
+          if (tokens.scopes.isNotEmpty) {
+            final granted = tokens.scopes.toSet();
+            effectiveEndpoints = {
+              for (final p in baselineMcpServers)
+                if (granted.containsAll(p.scopes)) p.endpoint,
+            };
+            if (effectiveEndpoints.isEmpty) {
+              if (!mounted) {
+                return;
+              }
+              _snack('Google granted no usable access — nothing connected');
+              return;
+            }
+          }
+        } catch (e) {
+          if (!mounted) {
+            return;
+          }
+          _snack(
+              'Google sign-in failed: ${e is McpException ? e.message : e}');
+          return;
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      await _app.saveMcpServers(applyGoogleConnection(
+        _app.mcpServers,
+        effectiveEndpoints,
+        token: accessToken,
+        refreshToken: refreshToken,
+        clientId: clientId,
+        clientSecret: clientSecret,
+        accessExpiryMs: accessExpiryMs,
+      ));
+      if (!mounted) {
+        return;
+      }
+      var failures = 0;
+      for (final preset in baselineMcpServers) {
+        if (!effectiveEndpoints.contains(preset.endpoint)) {
+          continue;
+        }
+        final cfg = _app.mcpServers
+            .firstWhere((s) => s.endpoint == preset.endpoint);
+        if (!await _mcpConnect(cfg, silent: true)) {
+          failures++;
+        }
+        if (!mounted) {
+          return;
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      final toolTotal = [
+        for (final s in _app.mcpServers)
+          if (effectiveEndpoints.contains(s.endpoint)) s.tools.length,
+      ].fold<int>(0, (a, b) => a + b);
+      _snack(failures == 0
+          ? 'Google connected · ${effectiveEndpoints.length} services, $toolTotal tools'
+          : 'Google connected with errors · $failures service(s) failed — see list');
+    } finally {
+      if (mounted) {
+        setState(() => _googleConnecting = false);
+      }
+    }
+  }
+
+  McpPreset? _baselinePresetFor(McpServerConfig s) {
+    final ep = s.endpoint.endsWith('/mcp/v1self')
+        ? '${s.endpoint.substring(0, s.endpoint.length - 6)}v1'
+        : s.endpoint;
+    for (final p in baselineMcpServers) {
+      if (p.endpoint == ep) {
+        return p;
+      }
+    }
+    return null;
+  }
+
+  bool _isBaselineGoogle(McpServerConfig s) => _baselinePresetFor(s) != null;
+
+  /// One collapsed entry for all baseline Google servers (Google itself
+  /// has no single endpoint — one per product — but the agent already
+  /// sees their merged tools).
+  Widget _googleGroupTile(List<McpServerConfig> servers) {
+    final google = [for (final s in servers) if (_isBaselineGoogle(s)) s];
+    if (google.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    var tools = 0;
+    var anyOn = false;
+    for (final s in google) {
+      tools += s.tools.length;
+      if (s.enabled && s.tools.isNotEmpty) {
+        anyOn = true;
+      }
+    }
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: Column(
+        children: [
+          InkWell(
+            onTap: () => setState(() => _googleExpanded = !_googleExpanded),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Row(
+                children: [
+                  Icon(
+                    anyOn ? Icons.check_circle : Icons.radio_button_unchecked,
+                    size: 16,
+                    color: anyOn ? kOk : kDim,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('Google Workspace',
+                            style:
+                                TextStyle(fontSize: 14, color: kText)),
+                        Text('${google.length} services · $tools tools',
+                            style: const TextStyle(
+                                fontSize: 11.5, color: kDim)),
+                      ],
+                    ),
+                  ),
+                  Icon(
+                      _googleExpanded
+                          ? Icons.expand_less
+                          : Icons.expand_more,
+                      color: kDim),
+                ],
+              ),
+            ),
+          ),
+          if (_googleExpanded)
+            for (final s in google) _mcpServerTile(s),
+        ],
+      ),
     );
-    await _storeMcp(config);
-    if (!mounted) return;
-    await _mcpConnect(config);
   }
 
   Future<void> _mcpRemove(McpServerConfig server) async {
@@ -512,12 +806,186 @@ class _SettingsScreenState extends State<SettingsScreen>
     _snack('${server.name} removed');
   }
 
+  /// Fallback Google setup (no bundled creds): the user creates a
+  /// Desktop-app OAuth client in their own Google Cloud project and pastes
+  /// ID + secret here. Stored only on this phone (encrypted at rest).
+  Future<({String id, String secret})?> _askClientIdDialog(
+    String serverName, {
+    String initialId = '',
+    String initialSecret = '',
+  }) async {
+    final controller = TextEditingController(text: initialId);
+    final secretController = TextEditingController(text: initialSecret);
+    final creds = await showDialog<({String id, String secret})>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        backgroundColor: kPanel,
+        title: Text(
+          'Sign in to $serverName',
+          style: const TextStyle(fontSize: 16, color: kText),
+        ),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'One-time setup (about 2 minutes, one page):\n'
+              '1. Open console.cloud.google.com → Personal mode onboarding.\n'
+              '2. Create or pick a project, Application type: Desktop app.\n'
+              '3. Agree to the policy — Google enables the APIs and creates the client for you.\n'
+              '4. Paste Client ID and Client Secret here, then Continue.',
+              style: TextStyle(fontSize: 12.5, color: kDim, height: 1.45),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: controller,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                labelText: 'OAuth Client ID',
+                hintText: '…apps.googleusercontent.com',
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: secretController,
+              autocorrect: false,
+              enableSuggestions: false,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'OAuth Client Secret',
+                hintText: 'GOCSPX-…',
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialog).pop(),
+            style: TextButton.styleFrom(foregroundColor: kDim),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final value = controller.text.trim();
+              if (value.isEmpty) {
+                ScaffoldMessenger.of(dialog).showSnackBar(
+                  const SnackBar(content: Text('Paste the Client ID first')),
+                );
+                return;
+              }
+              Navigator.of(dialog).pop(
+                (id: value, secret: secretController.text.trim()),
+              );
+            },
+            style: FilledButton.styleFrom(
+              backgroundColor: kAccent,
+              foregroundColor: const Color(0xFF170C03),
+            ),
+            child: const Text('Continue to sign-in'),
+          ),
+        ],
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 400), () {
+      controller.dispose();
+      secretController.dispose();
+    });
+    return creds;
+  }
+
+  /// Browser OAuth sign-in for a Google MCP server: consent in a Custom
+  /// Tab, tokens stored on the config, refreshed transparently afterwards.
+  Future<void> _mcpSignIn(McpServerConfig server) async {
+    var cfg = server;
+    // Bundled Android client is secretless; manual Desktop clients need one.
+    if (cfg.clientId.isEmpty ||
+        (cfg.clientId != kDefaultGoogleOAuthClientId &&
+            cfg.clientSecret.isEmpty)) {
+      var id = cfg.clientId.isNotEmpty
+          ? cfg.clientId
+          : kDefaultGoogleOAuthClientId;
+      var secret = id == kDefaultGoogleOAuthClientId
+          ? ''
+          : (cfg.clientSecret.isNotEmpty
+              ? cfg.clientSecret
+              : kDefaultGoogleOAuthClientSecret);
+      if (id.isEmpty ||
+          (id != kDefaultGoogleOAuthClientId && secret.isEmpty)) {
+        final creds = await _askClientIdDialog(
+          cfg.name,
+          initialId: id,
+          initialSecret: secret,
+        );
+        if (creds == null || !mounted) return;
+        id = creds.id;
+        secret =
+            id == kDefaultGoogleOAuthClientId ? '' : creds.secret;
+      }
+      if (id.isEmpty ||
+          (id != kDefaultGoogleOAuthClientId && secret.isEmpty) ||
+          !mounted) {
+        return;
+      }
+      cfg = cfg.copyWith(clientId: id, clientSecret: secret);
+      await _storeMcp(cfg);
+      if (!mounted) return;
+    }
+    if (_mcpBusy.contains(cfg.id)) return;
+    setState(() => _mcpBusy.add(cfg.id));
+    var signedIn = false;
+    try {
+      final tokens = await McpOAuth().signIn(
+        clientId: cfg.clientId,
+        clientSecret: cfg.clientId == kDefaultGoogleOAuthClientId
+            ? ''
+            : cfg.clientSecret,
+        androidRedirect: cfg.clientId == kDefaultGoogleOAuthClientId,
+        scopes:
+            cfg.scopes.isNotEmpty ? cfg.scopes : _scopesForEndpoint(cfg.endpoint),
+        open: (url) => Device.openUrl(url, partial: false),
+      );
+      cfg = cfg.copyWith(
+        token: tokens.accessToken,
+        refreshToken: tokens.refreshToken.isNotEmpty
+            ? tokens.refreshToken
+            : cfg.refreshToken,
+        accessExpiryMs: tokens.expiryMs,
+        lastError: '',
+      );
+      await _storeMcp(cfg);
+      signedIn = true;
+      if (!mounted) return;
+      _snack('${cfg.name} signed in');
+    } catch (e) {
+      if (!mounted) return;
+      _snack('${cfg.name}: ${e is McpException ? e.message : e}');
+    } finally {
+      if (mounted) setState(() => _mcpBusy.remove(cfg.id));
+    }
+    if (!mounted || !signedIn) return;
+    await _mcpConnect(cfg);
+  }
+
   /// Add (existing == null) or edit a custom MCP server: name, endpoint and
   /// an optional bearer token (PAT / access token).
   Future<void> _showMcpDialog([McpServerConfig? existing]) async {
     final nameC = TextEditingController(text: existing?.name ?? '');
     final urlC = TextEditingController(text: existing?.endpoint ?? '');
     final tokenC = TextEditingController(text: existing?.token ?? '');
+    final initialClientId = (existing?.clientId.isNotEmpty ?? false)
+        ? existing!.clientId
+        : (existing?.isGoogle ?? false)
+            ? kDefaultGoogleOAuthClientId
+            : '';
+    final clientC = TextEditingController(text: initialClientId);
+    final initialClientSecret =
+        (existing?.clientSecret.isNotEmpty ?? false)
+            ? existing!.clientSecret
+            : (existing?.isGoogle ?? false)
+                ? kDefaultGoogleOAuthClientSecret
+                : '';
+    final secretC = TextEditingController(text: initialClientSecret);
     final saved = await showDialog<McpServerConfig>(
       context: context,
       builder: (dialog) => AlertDialog(
@@ -526,7 +994,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           existing == null ? 'Add MCP server' : 'Edit MCP server',
           style: const TextStyle(fontSize: 16, color: kText),
         ),
-        content: Column(
+        content: SingleChildScrollView(
+          child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             TextField(
@@ -555,7 +1024,27 @@ class _SettingsScreenState extends State<SettingsScreen>
                 hintText: 'Bearer token or API key',
               ),
             ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: clientC,
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: const InputDecoration(
+                labelText: 'OAuth Client ID (Google servers)',
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: secretC,
+              autocorrect: false,
+              enableSuggestions: false,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'OAuth Client Secret (Google servers)',
+              ),
+            ),
           ],
+          ),
         ),
         actions: [
           TextButton(
@@ -566,18 +1055,40 @@ class _SettingsScreenState extends State<SettingsScreen>
           FilledButton(
             onPressed: () {
               final endpoint = urlC.text.trim();
+              if (!_mcpEndpointOk(endpoint)) {
+                ScaffoldMessenger.of(dialog).showSnackBar(
+                  const SnackBar(
+                    content: Text(
+                        'Use an https endpoint (http only for loopback/LAN)'),
+                  ),
+                );
+                return;
+              }
               final host = Uri.tryParse(endpoint)?.host ?? '';
-              Navigator.of(dialog).pop(McpServerConfig(
-                id: existing?.id ??
-                    'custom-${DateTime.now().microsecondsSinceEpoch}',
-                name: nameC.text.trim().isNotEmpty
-                    ? nameC.text.trim()
-                    : (host.isNotEmpty ? host : 'MCP server'),
-                endpoint: endpoint,
-                token: tokenC.text.trim(),
-                enabled: existing?.enabled ?? true,
-                tools: existing?.tools ?? const [],
-              ));
+              final name = nameC.text.trim().isNotEmpty
+                  ? nameC.text.trim()
+                  : (host.isNotEmpty ? host : 'MCP server');
+              final built = existing == null
+                  ? McpServerConfig(
+                      id: 'custom-${DateTime.now().microsecondsSinceEpoch}',
+                      name: name,
+                      endpoint: endpoint,
+                      token: tokenC.text.trim(),
+                      clientId: clientC.text.trim(),
+                      clientSecret: secretC.text.trim(),
+                    )
+                  : existing.copyWith(
+                      name: name,
+                      endpoint: endpoint,
+                      token: tokenC.text.trim(),
+                      clientId: clientC.text.trim().isNotEmpty
+                          ? clientC.text.trim()
+                          : existing.clientId,
+                      clientSecret: secretC.text.trim().isNotEmpty
+                          ? secretC.text.trim()
+                          : existing.clientSecret,
+                    );
+              Navigator.of(dialog).pop(built);
             },
             style: FilledButton.styleFrom(
               backgroundColor: kAccent,
@@ -588,15 +1099,18 @@ class _SettingsScreenState extends State<SettingsScreen>
         ],
       ),
     );
-    nameC.dispose();
-    urlC.dispose();
-    tokenC.dispose();
+    // The dialog route is still animating out when the future completes;
+    // disposing now throws used-after-dispose in the exiting subtree.
+    Future.delayed(const Duration(milliseconds: 400), () {
+      nameC.dispose();
+      urlC.dispose();
+      tokenC.dispose();
+      clientC.dispose();
+      secretC.dispose();
+    });
     if (saved == null || !mounted) return;
-    final uri = Uri.tryParse(saved.endpoint);
-    if (uri == null ||
-        (uri.scheme != 'https' && uri.scheme != 'http') ||
-        uri.host.isEmpty) {
-      _snack('Not a valid endpoint URL');
+    if (!_mcpEndpointOk(saved.endpoint)) {
+      _snack('Use an https endpoint (http only for loopback/LAN)');
       return;
     }
     await _storeMcp(saved);
@@ -642,14 +1156,18 @@ class _SettingsScreenState extends State<SettingsScreen>
                 const SizedBox(height: 4),
                 const Text(
                   '1. Install Termux from F-Droid and open it once.\n'
-                  '2. In Termux, allow external apps:\n'
-                  '3. The first shell command asks Android for the Run commands permission.',
+                  '2. In Termux, allow external apps:',
                   style: TextStyle(fontSize: 12.5, color: kText, height: 1.45),
                 ),
                 const SizedBox(height: 6),
                 const _AdbLine(
                   command:
                       'echo "allow-external-apps=true" >> ~/.termux/termux.properties',
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  '3. The first shell command asks Android for the Run commands permission.',
+                  style: TextStyle(fontSize: 12.5, color: kText, height: 1.45),
                 ),
               ],
               if (installed) ...[
@@ -730,6 +1248,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
     if (picked != null && picked.isNotEmpty) {
       setState(() => _model.text = picked);
+      _persistNow();
     }
   }
 
@@ -742,24 +1261,82 @@ class _SettingsScreenState extends State<SettingsScreen>
       _memory.text = app.memory;
     }
 
-    return Scaffold(
+    final grantedCount = [
+      app.allFiles,
+      app.screenControl,
+      app.mediaAccess,
+      app.calendarAccess,
+      app.notificationsAllowed,
+    ].where((e) => e).length;
+    final mcpOn = app.mcpServers.where((s) => s.enabled).length;
+
+    return PopScope(
+      // Category pages are state, not routes: system back returns to the
+      // category list instead of leaving Settings.
+      canPop: _page == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          setState(() => _page = 0);
+        } else {
+          _flushAutosave();
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
-        title: Text('Settings'),
+        title: Text(_page == 0 ? 'Settings' : _categoryTitle(_page)),
         leading: IconButton(
           icon: Icon(Icons.arrow_back),
-          onPressed: () => Navigator.of(context).maybePop(),
+          onPressed: () => _page == 0
+              ? Navigator.of(context).maybePop()
+              : setState(() => _page = 0),
         ),
-        actions: [
-          TextButton(
-            onPressed: _save,
-            child: Text('Save', style: TextStyle(color: kAccent, fontSize: 15)),
-          ),
-          SizedBox(width: 4),
-        ],
       ),
       body: ListView(
+        // A fresh scroll position per category: the root list must not
+        // inherit a subpage's offset (or the reverse).
+        key: ValueKey(_page),
         padding: EdgeInsets.fromLTRB(14, 8, 14, 32),
         children: [
+          if (_page == 0) ...[
+            _categoryTile(
+              icon: Icons.smart_toy_outlined,
+              title: 'Model',
+              subtitle: 'Provider, API key and model',
+              color: const Color(0xFFF59E0B),
+              onTap: () => _openCategory(1),
+            ),
+            _categoryTile(
+              icon: Icons.tune,
+              title: 'Behaviour',
+              subtitle: 'Responses, writes, permission mode, prompt and memory',
+              color: const Color(0xFF2DD4BF),
+              onTap: () => _openCategory(2),
+            ),
+            _categoryTile(
+              icon: Icons.shield_outlined,
+              title: 'Phone access',
+              subtitle: 'Permissions and on-device tools',
+              color: const Color(0xFF4ADE80),
+              status: '$grantedCount/5 granted',
+              onTap: () => _openCategory(3),
+            ),
+            _categoryTile(
+              icon: Icons.hub_outlined,
+              title: 'Connections',
+              subtitle: 'MCP servers',
+              color: const Color(0xFFA78BFA),
+              status: app.mcpServers.isEmpty ? 'none' : '$mcpOn on',
+              onTap: () => _openCategory(4),
+            ),
+            _categoryTile(
+              icon: Icons.info_outline,
+              title: 'About',
+              subtitle: 'Diagnostics and build info',
+              color: const Color(0xFF60A5FA),
+              onTap: () => _openCategory(5),
+            ),
+          ],
+          if (_page == 1)
           SectionCard(
             title: 'Provider',
             trailing: Row(
@@ -815,9 +1392,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                       ),
                       selected: _provider == preset.id,
                       selectedColor: kAccent,
+                      checkmarkColor: const Color(0xFF170C03),
                       backgroundColor: kPanelHi,
                       side: BorderSide(color: kLine),
-                      onSelected: (_) => _selectProvider(preset),
+                      // Re-tapping the selected chip fires onSelected(false);
+                      // ignoring it keeps unsaved field edits intact.
+                      onSelected: (selected) {
+                        if (selected) _selectProvider(preset);
+                      },
                     ),
                 ],
               ),
@@ -829,6 +1411,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               SizedBox(height: 10),
               TextField(
                 controller: _baseUrl,
+                onChanged: (_) => _scheduleAutosave(),
                 keyboardType: TextInputType.url,
                 autocorrect: false,
                 decoration: InputDecoration(
@@ -842,7 +1425,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                 obscureText: !_revealKey,
                 autocorrect: false,
                 enableSuggestions: false,
-                onChanged: (_) => setState(() {}),
+                onChanged: (_) {
+                  setState(() {});
+                  _scheduleAutosave();
+                },
                 decoration: InputDecoration(
                   labelText: usingBuiltInKey
                       ? 'API key (from secrets.dart)'
@@ -872,6 +1458,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               SizedBox(height: 10),
               TextField(
                 controller: _model,
+                onChanged: (_) => _scheduleAutosave(),
                 autocorrect: false,
                 decoration: InputDecoration(
                   labelText: 'Model',
@@ -886,6 +1473,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               SizedBox(height: 10),
               TextField(
                 controller: _fallback,
+                onChanged: (_) => _scheduleAutosave(),
                 autocorrect: false,
                 decoration: InputDecoration(
                   labelText: 'Fallback models',
@@ -898,6 +1486,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   Expanded(
                     child: TextField(
                       controller: _temperature,
+                      onChanged: (_) => _scheduleAutosave(),
                       keyboardType:
                           TextInputType.numberWithOptions(decimal: true),
                       decoration: InputDecoration(
@@ -908,6 +1497,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                   Expanded(
                     child: TextField(
                       controller: _maxTokens,
+                      onChanged: (_) => _scheduleAutosave(),
                       keyboardType: TextInputType.number,
                       decoration: InputDecoration(
                           labelText: 'Max tokens', hintText: 'default'),
@@ -917,18 +1507,27 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 2)
           SectionCard(
             title: 'Behaviour',
             children: [
               _switchRow('Stream responses', 'Show words as they arrive',
-                  _stream, (v) => setState(() => _stream = v)),
+                  _stream, (v) {
+                setState(() => _stream = v);
+                _persistNow();
+              }),
               _switchRow('Allow writes', 'Create, edit and delete files',
-                  _allowWrites, (v) => setState(() => _allowWrites = v)),
+                  _allowWrites, (v) {
+                setState(() => _allowWrites = v);
+                _persistNow();
+              }),
               _switchRow(
                   'Confirm destructive actions',
                   'Ask before delete or overwrite (off = act without asking)',
-                  _confirmDestructive,
-                  (v) => setState(() => _confirmDestructive = v)),
+                  _confirmDestructive, (v) {
+                setState(() => _confirmDestructive = v);
+                _persistNow();
+              }),
               const SizedBox(height: 4),
               Align(
                 alignment: AlignmentDirectional.centerStart,
@@ -953,7 +1552,15 @@ class _SettingsScreenState extends State<SettingsScreen>
                       labelStyle: TextStyle(
                         color: _permissionMode == mode ? kAccent : kText,
                       ),
-                      onSelected: (_) => setState(() => _permissionMode = mode),
+                      onSelected: (_) {
+                        setState(() => _permissionMode = mode);
+                        // Applies immediately, like the composer chip:
+                        // backing out of Settings without Save must not
+                        // silently discard a mode change.
+                        unawaited(_app.updateSettings(
+                          _app.settings.copyWith(permissionMode: mode),
+                        ));
+                      },
                     ),
                 ],
               ),
@@ -963,10 +1570,14 @@ class _SettingsScreenState extends State<SettingsScreen>
                 style: TextStyle(fontSize: 11.5, color: kDim, height: 1.4),
               ),
               _switchRow('Show token usage', 'Under each answer', _showUsage,
-                  (v) => setState(() => _showUsage = v)),
+                  (v) {
+                setState(() => _showUsage = v);
+                _persistNow();
+              }),
               SizedBox(height: 6),
               TextField(
                 controller: _maxSteps,
+                onChanged: (_) => _scheduleAutosave(),
                 keyboardType: TextInputType.number,
                 decoration: InputDecoration(
                   labelText: 'Max steps per message',
@@ -976,6 +1587,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 3)
           SectionCard(
             title: 'Permissions',
             trailing: TextButton(
@@ -1026,6 +1638,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 3)
           SectionCard(
             title: 'Tools',
             trailing: TextButton(
@@ -1062,6 +1675,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 4)
           SectionCard(
             title: 'MCP servers',
             trailing: TextButton(
@@ -1085,37 +1699,47 @@ class _SettingsScreenState extends State<SettingsScreen>
                   'No servers connected yet.',
                   style: TextStyle(fontSize: 12.5, color: kDim),
                 ),
-              for (final server in app.mcpServers) _mcpServerTile(server),
+              for (final server in app.mcpServers)
+                if (!_isBaselineGoogle(server)) _mcpServerTile(server),
+              _googleGroupTile(app.mcpServers),
               Text(
-                'BASELINE',
+                'GOOGLE',
                 style: kMono.copyWith(
                     fontSize: 10.5, color: kDim, letterSpacing: 1.1),
               ),
               const SizedBox(height: 6),
-              for (final preset in baselineMcpServers)
-                if (!app.mcpServers
-                    .any((s) => s.endpoint == preset.endpoint))
-                  PermRow(
-                    label: preset.name,
-                    ok: false,
-                    actionLabel: 'add',
-                    onAction: () => _mcpAddPreset(preset),
-                    detail: preset.blurb,
-                  ),
+              PermRow(
+                label: 'Google Workspace',
+                ok: app.mcpServers
+                    .any((s) => _isBaselineGoogle(s) && s.refreshToken.isNotEmpty),
+                actionLabel: _googleConnecting
+                    ? 'Working…'
+                    : app.mcpServers.any(_isBaselineGoogle)
+                        ? 'Reconnect'
+                        : 'Connect',
+                onAction: _googleConnecting
+                    ? () {}
+                    : () => _connectGoogle(
+                          force: app.mcpServers.any(_isBaselineGoogle),
+                        ),
+                detail: 'One sign-in for Gmail, Calendar, Drive, Docs, '
+                    'Sheets, Slides, Chat and Tasks. Google shows every '
+                    'permission before you approve — untick there whatever '
+                    'you don\'t want. Tokens refresh automatically.',
+              ),
               Text(
-                'Google servers need OAuth sign-in, which is not wired yet: '
-                'adding one shows its connect result, and a pasted access '
-                'token (Edit) works meanwhile. Custom servers take a token '
-                'or API key.',
+                'Custom servers take a token or API key via Add custom.',
                 style: TextStyle(fontSize: 11.5, color: kDim, height: 1.45),
               ),
             ],
           ),
+          if (_page == 2)
           SectionCard(
             title: 'System prompt',
             children: [
               TextField(
                 controller: _systemPrompt,
+                onChanged: (_) => _scheduleAutosave(),
                 minLines: 3,
                 maxLines: 8,
                 style: kMono.copyWith(color: kText, fontSize: 12.5),
@@ -1126,6 +1750,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 2)
           SectionCard(
             title: 'Memory',
             trailing: TextButton(
@@ -1164,6 +1789,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 5)
           SectionCard(
             title: 'Screen loop',
             children: [
@@ -1195,6 +1821,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
             ],
           ),
+          if (_page == 5)
           SectionCard(
             title: 'About',
             children: [
@@ -1234,6 +1861,19 @@ class _SettingsScreenState extends State<SettingsScreen>
                         style: TextStyle(fontSize: 12)),
                   ),
                 ),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: TextButton(
+                  onPressed: _restoreDefaults,
+                  style: TextButton.styleFrom(
+                    foregroundColor: kDanger,
+                    padding: EdgeInsets.zero,
+                    minimumSize: Size(0, 30),
+                  ),
+                  child: Text('Restore default settings',
+                      style: TextStyle(fontSize: 12)),
+                ),
+              ),
               SizedBox(height: 4),
               Text(
                 'Keys and chats stay on this device. Everything the model sees is what you or the tools send to the provider you configured.',
@@ -1242,6 +1882,93 @@ class _SettingsScreenState extends State<SettingsScreen>
             ],
           ),
         ],
+      ),
+      ),
+    );
+  }
+
+  String _categoryTitle(int page) => switch (page) {
+        1 => 'Model',
+        2 => 'Behaviour',
+        3 => 'Phone access',
+        4 => 'Connections',
+        _ => 'About',
+      };
+
+  void _openCategory(int page) {
+    setState(() => _page = page);
+    // The access page owes a fresh read: grants may have landed elsewhere.
+    if (page == 3) unawaited(_app.refreshPermissions());
+  }
+
+  Widget _categoryTile({
+    required IconData icon,
+    required String title,
+    required String subtitle,
+    String? status,
+    Color? color,
+    required VoidCallback onTap,
+  }) {
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      decoration: BoxDecoration(
+        color: kPanel,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: kLine),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), blurRadius: 14, offset: Offset(0, 5)),
+        ],
+      ),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(18),
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: (color ?? kAccent).withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(icon, size: 20, color: color ?? kAccent),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      title,
+                      style: const TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w600,
+                        color: kText,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: kDim,
+                        height: 1.35,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (status != null) ...[
+                const SizedBox(width: 10),
+                Text(status, style: kMono.copyWith(fontSize: 11)),
+              ],
+              const SizedBox(width: 4),
+              const Icon(Icons.chevron_right, size: 18, color: kDim),
+            ],
+          ),
+        ),
       ),
     );
   }
@@ -1281,8 +2008,11 @@ class _SettingsScreenState extends State<SettingsScreen>
               ),
               Switch.adaptive(
                 value: server.enabled,
-                activeColor: kAccent,
-                onChanged: (v) {
+                // Disabled while connecting: a toggle mid-flight would be
+                // overwritten when discovery finishes with the old config.
+                onChanged: busy
+                    ? null
+                    : (v) {
                   unawaited(_app.saveMcpServers([
                     for (final s in _app.mcpServers)
                       s.id == server.id ? s.copyWith(enabled: v) : s,
@@ -1303,6 +2033,19 @@ class _SettingsScreenState extends State<SettingsScreen>
           Wrap(
             spacing: 8,
             children: [
+              if (server.isGoogle && server.refreshToken.isEmpty)
+                TextButton(
+                  onPressed: busy ? null : () => _mcpSignIn(server),
+                  style: TextButton.styleFrom(
+                    foregroundColor: kAccent,
+                    padding: EdgeInsets.zero,
+                    minimumSize: const Size(0, 32),
+                  ),
+                  child: Text(
+                    busy ? 'Working…' : 'Sign in',
+                    style: const TextStyle(fontSize: 12.5),
+                  ),
+                ),
               TextButton(
                 onPressed: busy ? null : () => _mcpConnect(server),
                 style: TextButton.styleFrom(
@@ -1355,7 +2098,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       subtitle: Text(subtitle, style: TextStyle(fontSize: 11.5, color: kDim)),
       value: value,
       onChanged: onChanged,
-      activeColor: kAccent,
     );
   }
 }
@@ -1441,6 +2183,10 @@ class _ModelPickerState extends State<_ModelPicker> {
                     );
                   }
                   final models = (snapshot.data ?? <ModelInfo>[])
+                      // Chat-capable only: embedding/decision models from
+                      // /models cannot answer completions (composer sheet
+                      // applies the same filter).
+                      .where((model) => model.chat)
                       .where((model) =>
                           _query.isEmpty ||
                           model.id.toLowerCase().contains(_query) ||
@@ -1478,6 +2224,52 @@ class _ModelPickerState extends State<_ModelPicker> {
       ),
     );
   }
+}
+
+/// OAuth scopes for a Google MCP endpoint not added from a preset.
+List<String> _scopesForEndpoint(String endpoint) {
+  for (final preset in baselineMcpServers) {
+    if (preset.endpoint == endpoint) return preset.scopes;
+  }
+  if (endpoint.contains('gmail')) {
+    return const ['https://www.googleapis.com/auth/gmail.modify'];
+  }
+  if (endpoint.contains('drive')) {
+    return const ['https://www.googleapis.com/auth/drive'];
+  }
+  if (endpoint.contains('docs')) {
+    return const ['https://www.googleapis.com/auth/documents'];
+  }
+  if (endpoint.contains('sheets')) {
+    return const ['https://www.googleapis.com/auth/spreadsheets'];
+  }
+  if (endpoint.contains('slides')) {
+    return const ['https://www.googleapis.com/auth/presentations'];
+  }
+  if (endpoint.contains('chat')) {
+    return const [
+      'https://www.googleapis.com/auth/chat.spaces.readonly',
+      'https://www.googleapis.com/auth/chat.messages.create',
+    ];
+  }
+  if (endpoint.contains('tasks')) {
+    return const ['https://www.googleapis.com/auth/tasks'];
+  }
+  return const ['https://www.googleapis.com/auth/calendar'];
+}
+
+/// https anywhere; http only on loopback/LAN (bearer tokens travel in-band).
+bool _mcpEndpointOk(String raw) {
+  final uri = Uri.tryParse(raw);
+  if (uri == null || uri.host.isEmpty) return false;
+  if (uri.scheme == 'https') return true;
+  if (uri.scheme != 'http') return false;
+  return uri.host == 'localhost' ||
+      uri.host == '127.0.0.1' ||
+      uri.host == '::1' ||
+      uri.host.startsWith('192.168.') ||
+      uri.host.startsWith('10.') ||
+      RegExp(r'^172\.(1[6-9]|2\d|3[01])\.').hasMatch(uri.host);
 }
 
 /// The explain sheet's copyable adb line. The confirmation is inline — a

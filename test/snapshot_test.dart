@@ -446,7 +446,7 @@ void main() {
             (e) => e.toString(), 'text', contains('exactly one action'))),
       );
       expect(
-        () => parseUiSteps('[{"op":"tap"},{"op":"fly"}]'),
+        () => parseUiSteps('[{"op":"tap","x":10,"y":20},{"op":"fly"}]'),
         throwsA(isA<StepError>().having((e) => e.index, 'index', 2)),
       );
       expect(
@@ -461,6 +461,44 @@ void main() {
       );
       expect(() => parseUiSteps('[]'), throwsFormatException);
       expect(() => parseUiSteps('{"op":"tap"}'), throwsFormatException);
+    });
+
+    test('legacy ops validate their arguments before anything runs', () {
+      StepError errorAt(String raw) {
+        try {
+          parseUiSteps(raw);
+        } on StepError catch (e) {
+          return e;
+        }
+        fail('expected StepError for $raw');
+      }
+
+      // Label steps need non-empty text.
+      expect(errorAt('[{"op":"tapText"}]').index, 1);
+      expect(errorAt('[{"op":"scrollTo","text":"  "}]').toString(),
+          contains('needs a non-empty "text"'));
+      expect(errorAt('[{"op":"waitFor"}]').index, 1);
+      expect(errorAt('[{"op":"find","text":3}]').index, 1);
+      // Coordinate steps need numbers (the runners cast unconditionally).
+      expect(errorAt('[{"op":"tap","x":10}]').toString(),
+          contains('numeric "y"'));
+      expect(errorAt('[{"op":"swipe","x1":0,"y1":0,"x2":9}]').toString(),
+          contains('numeric "y2"'));
+      // openApp needs a target; type needs its string.
+      expect(errorAt('[{"op":"openApp"}]').toString(), contains('"query"'));
+      expect(errorAt('[{"op":"type","text":7}]').index, 1);
+      // A bad later step fails the whole batch at its own index.
+      expect(
+        errorAt('[{"op":"sleep","ms":10},{"op":"tapText"}]').index,
+        2,
+      );
+      // Valid forms still parse.
+      final ok = parseUiSteps(jsonEncode([
+        {'op': 'openApp', 'app': 'Settings'},
+        {'op': 'press'},
+        {'op': 'sleep'},
+      ]));
+      expect(ok, hasLength(3));
     });
   });
 

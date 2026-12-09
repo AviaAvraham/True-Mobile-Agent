@@ -126,6 +126,12 @@ class _UsageScreenState extends State<UsageScreen> {
         padding: const EdgeInsets.fromLTRB(14, 8, 14, 24),
         children: [
           if (_usage == null) ...[
+            // Device totals are provider-independent: show them even when
+            // the quota fetch is unavailable or the provider is unsupported.
+            if (_device != null && _device!.turns > 0) ...[
+              _DeviceCard(usage: _device!),
+              const SizedBox(height: 14),
+            ],
             if (_error == null || _fetching) _loading() else _unavailable(),
           ] else ...[
             if (_device != null && _device!.turns > 0) ...[

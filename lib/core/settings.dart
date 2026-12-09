@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'bridge.dart';
 import 'secrets.dart';
 
 /// How much the agent may do without asking.
@@ -350,6 +351,35 @@ class Settings {
   }
 }
 
+/// At-rest encryption for preference blobs that carry secrets (provider keys
+/// in Settings, OAuth tokens in the MCP store). The blob is encrypted with an
+/// Android-Keystore AES-GCM key on device; the `enc1:` prefix marks the
+/// format so legacy plaintext blobs still load (and migrate on next save).
+/// Where the native side is unavailable (host tests) the plaintext is stored
+/// as-is — same format as before, never a crash.
+const _encPrefix = 'enc1:';
+
+Future<String> encryptAtRest(String plain) async {
+  try {
+    return '$_encPrefix${await Device.secureEncrypt(plain)}';
+  } catch (_) {
+    return plain;
+  }
+}
+
+/// Inverse of [encryptAtRest]; null when an encrypted blob cannot be read
+/// (key lost) so callers fall back to defaults instead of garbage.
+Future<String?> decryptAtRest(String stored) async {
+  if (!stored.startsWith(_encPrefix)) return stored;
+  try {
+    final plain =
+        await Device.secureDecrypt(stored.substring(_encPrefix.length));
+    return plain.isEmpty ? null : plain;
+  } catch (_) {
+    return null;
+  }
+}
+
 class SettingsStore {
   // v2 splits provider from base URL and adds per-provider keys. Bumping the
   // key drops pre-release settings that predate provider selection.
@@ -359,9 +389,11 @@ class SettingsStore {
     final prefs = await SharedPreferences.getInstance();
     final raw = prefs.getString(_key);
     if (raw == null || raw.isEmpty) return Settings();
+    final plain = await decryptAtRest(raw);
+    if (plain == null || plain.isEmpty) return Settings();
     try {
       return Settings.fromJson(
-          Map<String, dynamic>.from(jsonDecode(raw) as Map));
+          Map<String, dynamic>.from(jsonDecode(plain) as Map));
     } catch (_) {
       return Settings();
     }
@@ -369,6 +401,7 @@ class SettingsStore {
 
   Future<void> save(Settings settings) async {
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_key, jsonEncode(settings.toJson()));
+    await prefs.setString(
+        _key, await encryptAtRest(jsonEncode(settings.toJson())));
   }
 }

@@ -23,17 +23,26 @@ import android.os.Handler
 import android.os.Looper
 import android.os.StatFs
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import android.provider.Settings
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Base64
 import android.util.DisplayMetrics
 import android.util.Log
 import android.widget.Toast
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
+import java.security.KeyStore
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 object DeviceBridge {
 
@@ -54,6 +63,12 @@ object DeviceBridge {
         "uiSteps",
         "uiCapture",
         "uiAct",
+        // These can poll/sleep waiting for an accessibility rebind; never
+        // run them on the platform thread.
+        "uiHash",
+        "typeText",
+        "press",
+        "fixAccessibility",
         "uiTapText",
         // Calendar queries touch the provider and can be slow.
         "calendar",
@@ -77,9 +92,8 @@ object DeviceBridge {
         "pickFile",
         // Waits for the location permission answer and for a single fix.
         "currentLocation",
-        // Shizuku shell calls wait on the process; the bind wait after a
-        // screen-control grant can take seconds more.
-        "grantPermission",
+        // PackageManager scan on the query path; never on the platform thread.
+        "openApp",
     )
 
     fun isBlocking(method: String): Boolean = method in blockingMethods
@@ -114,13 +128,12 @@ object DeviceBridge {
         val ctx: Context = activity.applicationContext
         return when (method) {
             "capabilities" -> capabilities()
+            "takeOAuthRedirect" -> MainActivity.consumePendingOAuthRedirect()
             "allFiles" -> hasAllFiles()
             "requestAllFiles" -> {
                 openAllFilesSettings(activity)
                 true
             }
-
-            "grantPermission" -> grantPermission(activity, strArg(args, "name"))
 
             "accessibilityEnabled" -> isAccessibilityEnabled(ctx)
 
@@ -199,7 +212,10 @@ object DeviceBridge {
 
             "uiSteps" -> accessibility(ctx).runSteps(strArg(args, "steps", "[]"))
 
-            "uiCapture" -> accessibility(ctx).captureUi(intArg(args, "maxNodes", 600))
+            "uiCapture" -> accessibility(ctx).captureUi(
+                intArg(args, "maxNodes", 600),
+                strArg(args, "changedFrom", ""),
+            )
 
             "uiAct" -> accessibility(ctx).actOnUi(
                 strArg(args, "action"),
@@ -272,9 +288,24 @@ object DeviceBridge {
             }
 
             "showIndicator" -> {
-                A11yService.instance?.showIndicator(strArg(args, "text", "Mobile Agent is working"))
-                true
+                val svc = A11yService.instance
+                svc?.showIndicator(strArg(args, "text", "Mobile Agent is working"))
+                svc != null
             }
+
+            "startControl" -> A11yService.requestControlSession()
+
+            "stopControl" -> {
+                val hadRequest = A11yService.clearControlSessionRequest()
+                val svc = A11yService.instance
+                svc?.stopControlSession()
+                hadRequest || svc != null
+            }
+
+            // Keystore-backed at-rest encryption for secret-bearing prefs
+            // (provider keys, MCP tokens). AES-GCM, IV prepended, base64 out.
+            "secureEncrypt" -> secureEncrypt(strArg(args, "text"))
+            "secureDecrypt" -> secureDecrypt(strArg(args, "text"))
 
             "runCommand" -> TermuxBridge.run(
                 ctx,
@@ -288,7 +319,11 @@ object DeviceBridge {
             "takePrompt" -> PromptReceiver.take(ctx)
 
             "notifyConfirm" -> {
-                ConfirmNotifier.notify(ctx, strArg(args, "title", "Confirm"), strArg(args, "body"))
+                // Foreground: the in-app dialog already shows this ask;
+                // the shade duplicate only helps when backgrounded.
+                if (!MainActivity.isInForeground) {
+                    ConfirmNotifier.notify(ctx, strArg(args, "title", "Confirm"), strArg(args, "body"))
+                }
                 true
             }
 
@@ -354,25 +389,74 @@ object DeviceBridge {
      * appears as a bottom sheet over the app, the way the Google app does it,
      * so the user can peek at the page and drop back into the chat.
      */
+    // ---- at-rest encryption (Keystore AES-GCM) ------------------------------
+
+    private fun prefsKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (ks.getEntry("mobileagent_prefs_v1", null) as? KeyStore.SecretKeyEntry)
+            ?.let { return it.secretKey }
+        val gen = KeyGenerator.getInstance(
+            KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore",
+        )
+        gen.init(
+            KeyGenParameterSpec.Builder(
+                "mobileagent_prefs_v1",
+                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+            )
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setKeySize(256)
+                .build(),
+        )
+        return gen.generateKey()
+    }
+
+    private fun secureEncrypt(text: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, prefsKey())
+        val ct = cipher.doFinal(text.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(cipher.iv + ct, Base64.NO_WRAP)
+    }
+
+    private fun secureDecrypt(b64: String): String {
+        val raw = Base64.decode(b64, Base64.NO_WRAP)
+        require(raw.size > 12) { "ciphertext too short" }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(
+            Cipher.DECRYPT_MODE, prefsKey(),
+            GCMParameterSpec(128, raw.copyOfRange(0, 12)),
+        )
+        return String(cipher.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
+    }
+
     /**
      * Opens the system document picker and copies the chosen file into the app
      * cache, so Dart gets a real path it can read or encode. The bridge call
      * blocks; the result arrives through [deliverPick] on the UI thread.
      */
     private const val PICK_REQUEST = 4711
+    private val pickStateLock = Any()
+    private val pickInFlight =
+        java.util.concurrent.atomic.AtomicBoolean(false)
     private var pickLatch: CountDownLatch? = null
     private var pickUri: Uri? = null
 
     fun deliverPick(requestCode: Int, uri: Uri?) {
         if (requestCode != PICK_REQUEST) return
-        pickUri = uri
+        synchronized(pickStateLock) { pickUri = uri }
         pickLatch?.countDown()
     }
 
     private fun pickFile(activity: Activity): Map<String, Any?>? {
+        // One pick at a time: a second call must not clobber the latch/uri
+        // the first call is waiting on (it would strand that bridge thread
+        // for the full timeout).
+        if (!pickInFlight.compareAndSet(false, true)) return null
         val latch = CountDownLatch(1)
-        pickLatch = latch
-        pickUri = null
+        synchronized(pickStateLock) {
+            pickLatch = latch
+            pickUri = null
+        }
         try {
             activity.runOnUiThread {
                 try {
@@ -383,35 +467,117 @@ object DeviceBridge {
                     }
                     activity.startActivityForResult(intent, PICK_REQUEST)
                 } catch (_: Throwable) {
-                    pickUri = null
+                    synchronized(pickStateLock) { pickUri = null }
                     latch.countDown()
                 }
             }
             if (!latch.await(5, TimeUnit.MINUTES)) return null
-            val uri = pickUri ?: return null
+            val uri = synchronized(pickStateLock) { pickUri } ?: return null
             val resolver = activity.contentResolver
             val mime = resolver.getType(uri) ?: "application/octet-stream"
             val ext = android.webkit.MimeTypeMap.getSingleton()
                 .getExtensionFromMimeType(mime) ?: "bin"
-            val dir = File(activity.cacheDir, "picked").apply { mkdirs() }
             val fallbackName = "pick-${System.currentTimeMillis()}.$ext"
-            val target = File(dir, fallbackName)
+            val displayName = queryDisplayName(resolver, uri, fallbackName)
             val input = resolver.openInputStream(uri) ?: return null
-            input.use { source ->
-                target.outputStream().use { sink -> source.copyTo(sink) }
-            }
+            val target = copyPickedFile(activity, input, displayName, fallbackName)
+                ?: return null
             return mapOf(
                 "path" to target.absolutePath,
                 "mime" to mime,
                 "size" to target.length(),
-                "name" to fallbackName,
+                "name" to target.name,
             )
         } catch (_: Throwable) {
             return null
         } finally {
-            pickLatch = null
-            pickUri = null
+            synchronized(pickStateLock) {
+                if (pickLatch === latch) {
+                    pickLatch = null
+                    pickUri = null
+                }
+            }
+            pickInFlight.set(false)
         }
+    }
+
+    private fun queryDisplayName(
+        resolver: android.content.ContentResolver,
+        uri: Uri,
+        fallback: String,
+    ): String {
+        try {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val name = cursor.getString(0)?.trim()
+                            ?.replace('/', '_')?.replace('\\', '_')
+                        if (!name.isNullOrEmpty()) return name
+                    }
+                }
+        } catch (_: Throwable) {
+        }
+        return fallback
+    }
+
+    /**
+     * Copies the picked stream into shared storage when possible: the agent's
+     * file tools are confined to the storage root, so a cache copy would be
+     * unreadable to them (image attachments, read from here directly, are the
+     * exception). Without All-files access the copy fails and the cache copy
+     * stands.
+     */
+    private fun copyPickedFile(
+        activity: Activity,
+        input: java.io.InputStream,
+        displayName: String,
+        fallbackName: String,
+    ): File? {
+        val shared = File(
+            Environment.getExternalStorageDirectory(),
+            "Download/MobileAgentPicks",
+        )
+        val cache = File(activity.cacheDir, "picked").apply { mkdirs() }
+        fun attempt(dir: File): File? {
+            return try {
+                dir.mkdirs()
+                var target = File(dir, displayName)
+                if (target.exists()) target = File(dir, fallbackName)
+                input.use { source ->
+                    target.outputStream().use { sink -> source.copyTo(sink) }
+                }
+                target
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        // The stream can only be consumed once, so probe writability first
+        // and make exactly one attempt: shared storage when writable,
+        // cache otherwise.
+        val sharedUsable = try {
+            shared.mkdirs() && shared.canWrite()
+        } catch (_: Throwable) {
+            false
+        }
+        return if (sharedUsable) attempt(shared)
+        else attemptCache(input, cache, displayName, fallbackName)
+    }
+
+    private fun attemptCache(
+        input: java.io.InputStream,
+        dir: File,
+        displayName: String,
+        fallbackName: String,
+    ): File? = try {
+        dir.mkdirs()
+        var target = File(dir, displayName)
+        if (target.exists()) target = File(dir, fallbackName)
+        input.use { source ->
+            target.outputStream().use { sink -> source.copyTo(sink) }
+        }
+        target
+    } catch (_: Throwable) {
+        null
     }
 
     private fun openUrl(activity: Activity, url: String, partial: Boolean) {
@@ -509,170 +675,6 @@ object DeviceBridge {
         }
     }
 
-    // ---- in-app permission grants -------------------------------------------
-    //
-    // MIUI's All files page is worse than a dead end: from a revoked state it
-    // renders its toggle as on, and tapping it writes a UID-level deny while
-    // the package op stays untouched (verified on MIUI 13) — the app keeps
-    // reporting the permission as missing and the user has no page that
-    // accepts a grant. The honest in-app path runs appops / pm grant /
-    // settings put with the shell identity Shizuku provides, the same
-    // identity `adb shell appops set …` uses. Each grant re-reads the real
-    // state afterwards and reports it; the Dart side decides what to do when
-    // this is unavailable.
-
-    private fun grantPermission(activity: Activity, name: String): Map<String, Any?> =
-        when (name) {
-            "allFiles" -> grantAllFiles(activity)
-            "screenControl" -> grantScreenControl(activity)
-            "media" -> grantRuntimePerms(activity, mediaPerms())
-            "notifications" ->
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    grantRuntimePerms(
-                        activity,
-                        arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
-                    )
-                } else {
-                    mapOf("granted" to true, "mode" to "already")
-                }
-
-            "calendar" ->
-                grantRuntimePerms(
-                    activity,
-                    arrayOf(android.Manifest.permission.READ_CALENDAR),
-                )
-
-            else -> throw IllegalArgumentException("Unknown permission: $name")
-        }
-
-    private fun mediaPerms(): Array<String> =
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            arrayOf(
-                android.Manifest.permission.READ_MEDIA_IMAGES,
-                android.Manifest.permission.READ_MEDIA_VIDEO,
-                android.Manifest.permission.READ_MEDIA_AUDIO,
-            )
-        } else {
-            arrayOf(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-        }
-
-    private fun grantAllFiles(activity: Activity): Map<String, Any?> {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || hasAllFiles()) {
-            return mapOf("granted" to hasAllFiles(), "mode" to "already")
-        }
-        if (!ShizukuInstall.ready()) {
-            return mapOf(
-                "granted" to false,
-                "mode" to "needs-shizuku",
-                "detail" to "MIUI's own page refuses this toggle; " +
-                    "the grant needs Shizuku or adb.",
-            )
-        }
-        val pkg = activity.packageName
-        // The MIUI page may have left a UID-level deny behind, and the uid
-        // mode wins over the package op — clear it, then set the package op.
-        val shell = ShizukuInstall.shell(
-            activity,
-            "appops set --uid $pkg MANAGE_EXTERNAL_STORAGE default; " +
-                "appops set $pkg MANAGE_EXTERNAL_STORAGE allow",
-        )
-        return mapOf(
-            "granted" to (shell["ok"] == true && hasAllFiles()),
-            "mode" to "shizuku",
-            "detail" to (shell["error"] as? String ?: shell["output"] as? String ?: ""),
-        )
-    }
-
-    private fun grantRuntimePerms(
-        activity: Activity,
-        perms: Array<String>,
-    ): Map<String, Any?> {
-        val missing = perms.filter {
-            activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isEmpty()) {
-            return mapOf("granted" to true, "mode" to "already")
-        }
-        if (!ShizukuInstall.ready()) {
-            return mapOf(
-                "granted" to false,
-                "mode" to "needs-shizuku",
-                "detail" to "Granting without the system dialog needs Shizuku or adb.",
-            )
-        }
-        val pkg = activity.packageName
-        val lines = StringBuilder()
-        var shellOk = true
-        for (perm in missing) {
-            val shell = ShizukuInstall.shell(activity, "pm grant $pkg $perm")
-            if (shell["ok"] != true) shellOk = false
-            val line = (shell["error"] as? String) ?: (shell["output"] as? String) ?: ""
-            if (line.isNotEmpty()) {
-                lines.append(line).append('\n')
-            }
-        }
-        val granted = perms.none {
-            activity.checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
-        }
-        return mapOf(
-            "granted" to granted,
-            "mode" to "shizuku",
-            "detail" to (if (shellOk) "" else lines.toString().trim()),
-        )
-    }
-
-    private fun grantScreenControl(activity: Activity): Map<String, Any?> {
-        val ctx: Context = activity.applicationContext
-        if (A11yService.instance != null) {
-            return mapOf("granted" to true, "mode" to "already")
-        }
-        // Direct write first: tools/grant-permissions.ps1 gives the app
-        // WRITE_SECURE_SETTINGS, and toggling the secure setting rebinds us.
-        if (fixAccessibility(ctx) && awaitBind(ctx, 4_000)) {
-            return mapOf("granted" to true, "mode" to "secure-settings")
-        }
-        if (!ShizukuInstall.ready()) {
-            return mapOf(
-                "granted" to false,
-                "mode" to "needs-shizuku",
-                "detail" to "Screen control needs the secure-settings write (adb) or Shizuku.",
-            )
-        }
-        val component = "${ctx.packageName}/${A11yService::class.java.name}"
-        val current = Settings.Secure.getString(
-            ctx.contentResolver,
-            Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-        ).orEmpty()
-        val merged = current.split(':')
-            .filter { it.isNotEmpty() && !it.equals(component, ignoreCase = true) } +
-            component
-        val shell = ShizukuInstall.shell(
-            activity,
-            "settings put secure enabled_accessibility_services " +
-                "'${merged.joinToString(":")}' ; " +
-                "settings put secure accessibility_enabled 1",
-        )
-        return mapOf(
-            "granted" to (shell["ok"] == true && awaitBind(ctx, 4_000)),
-            "mode" to "shizuku",
-            "detail" to (shell["error"] as? String ?: shell["output"] as? String ?: ""),
-        )
-    }
-
-    /** Waits, bounded, for the system to bind the accessibility service. */
-    private fun awaitBind(ctx: Context, timeoutMs: Long): Boolean {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (System.currentTimeMillis() < deadline) {
-            if (A11yService.instance != null) return true
-            try {
-                Thread.sleep(100)
-            } catch (_: InterruptedException) {
-                return false
-            }
-        }
-        return A11yService.instance != null
-    }
-
     private fun isAccessibilityEnabled(ctx: Context): Boolean {
         val expected = "${ctx.packageName}/${A11yService::class.java.name}"
         val enabled = Settings.Secure.getString(
@@ -690,38 +692,66 @@ object DeviceBridge {
     private fun fixAccessibility(ctx: Context): Boolean {
         val resolver = ctx.contentResolver
         val component = "${ctx.packageName}/${A11yService::class.java.name}"
-        return try {
+        var others: List<String> = emptyList()
+        var removed = false
+        var ok = false
+        try {
             val current = Settings.Secure.getString(
                 resolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
             ).orEmpty()
             // Never drop another service: keep every entry that is not ours.
-            val others = current.split(':').filter {
+            others = current.split(':').filter {
                 it.isNotEmpty() && !it.equals(component, ignoreCase = true)
             }
-            Settings.Secure.putString(
+            val removedOk = Settings.Secure.putString(
                 resolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
                 others.joinToString(":"),
             )
+            // putString fails silently (returns false) without
+            // WRITE_SECURE_SETTINGS; nothing changed, nothing to restore.
+            if (!removedOk) return false
+            removed = true
             Thread.sleep(300)
-            // putString fails silently (returns false) without WRITE_SECURE_SETTINGS;
-            // a grant that did not happen must not be reported as if it had.
-            val written = Settings.Secure.putString(
-                resolver,
-                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
-                (others + component).joinToString(":"),
-            )
-            val flagged = Settings.Secure.putInt(
+            ok = Settings.Secure.putInt(
                 resolver,
                 Settings.Secure.ACCESSIBILITY_ENABLED,
                 1,
             )
-            written && flagged
         } catch (t: Throwable) {
             android.util.Log.e("MobileAgent", "fixAccessibility failed: ${t.message}")
-            false
+            ok = false
         }
+        if (removed) {
+            // Restore path runs on every outcome past the removal (exceptions
+            // included): leaving the service out of the list is the failure
+            // this method exists to repair. A process death mid-window is
+            // the one case no in-process path can cover.
+            try {
+                Settings.Secure.putString(
+                    resolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                    (others + component).joinToString(":"),
+                )
+                Settings.Secure.putInt(
+                    resolver,
+                    Settings.Secure.ACCESSIBILITY_ENABLED,
+                    1,
+                )
+                val after = Settings.Secure.getString(
+                    resolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                ).orEmpty()
+                ok = ok && after.split(':').any {
+                    it.equals(component, ignoreCase = true)
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e("MobileAgent", "fixAccessibility restore failed: ${t.message}")
+                ok = false
+            }
+        }
+        return ok
     }
 
     private fun requestNotifications(activity: Activity) {        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -787,7 +817,10 @@ object DeviceBridge {
      */
     private fun currentLocation(activity: Activity): Map<String, Any?> {
         if (!locationGranted(activity)) {
-            requestLocation(activity)
+            // requestPermissions mutates Activity state owned by the main
+            // thread; this call runs on a bridge thread, so post it and let
+            // the poll below observe the answer.
+            activity.runOnUiThread { requestLocation(activity) }
             val deadline = System.currentTimeMillis() + 20_000
             while (!locationGranted(activity) && System.currentTimeMillis() < deadline) {
                 Thread.sleep(200)
@@ -1205,6 +1238,9 @@ object DeviceBridge {
         } catch (_: Throwable) {
             false
         }
+        val termuxReady = termux &&
+            activity.checkSelfPermission("com.termux.permission.RUN_COMMAND") ==
+                PackageManager.PERMISSION_GRANTED
         val shizuku = try {
             activity.packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
             true
@@ -1243,8 +1279,12 @@ object DeviceBridge {
             "media" to mediaOk,
             "notifications" to notificationsOk,
             "termux" to termux,
+            "termuxReady" to termuxReady,
             "shizuku" to shizuku,
             "root" to su,
+            "versionName" to runCatching {
+                activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+            }.getOrNull(),
         )
     }
 

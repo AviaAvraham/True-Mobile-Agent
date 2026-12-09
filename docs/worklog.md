@@ -595,3 +595,223 @@ Remaining:
    types into the composer and taps send.
 2. [ ] **Timing measurement**: median of 5 runs.
 3. [ ] **Logcat check** for the accessibility states.
+
+## Self-updates: APK channel + behaviour packs (2026-12-05)
+
+Status: `[~]`. Built, unit-tested and release-built; the install path itself needs a phone, and
+none was connected for this block.
+
+Two channels:
+
+1. **APK channel.** `lib/core/updater.dart` fetches a JSON manifest (flat or `channels`
+   stable/beta), downloads the APK, checks SHA-256 and hands it to Kotlin. `AppUpdater.kt` refuses
+   a different package name, a different signing certificate (SHA-256 of the signer, API 26+ path
+   handled) and a downgrade, then installs through PackageInstaller or, when `silent` is set and
+   `su` exists, `su -c pm install -r`. `MY_PACKAGE_REPLACED` relaunches and posts a notification as
+   the background-start fallback. The update URL lives in SharedPreferences
+   (`mobile_agent.update.v1`), never in `agent-config.json`, so the model cannot repoint its own
+   feed.
+2. **Behaviour packs.** `lib/core/packs.dart` fetches JSON from the user's pack URL, caches it at
+   `<app support>/agent-pack.json` and applies prompt text, `pack_`-prefixed recipe tools (steps
+   over built-in tools only, no recipe recursion), macros and four safe settings. Writes, delete
+   confirmation and the permission mode are filtered out at parse time and again when applied.
+
+Verification: `flutter analyze` clean, 283 host tests pass (was 279; added 4 network tests against
+a loopback `HttpServer` covering manifest fetch, download reuse, corrupt-download deletion and
+public-http refusal). `flutter build apk --debug` and `--release` both succeed. APK inspection:
+`com.mobileagent` v1/1.0.0, minSdk 26, receivers `UpdateStatusReceiver` and
+`PackageReplacedReceiver` present, release APK signed with the debug certificate
+(`aa5a77db…`), matching the debug build, so a debug install can receive the release APK.
+
+Release R8 initially failed on `com.google.android.play.core.splitcompat.SplitCompatApplication`;
+`android/app/proguard-rules.pro` now carries `-dontwarn com.google.android.play.core.**` (the app
+ships no Play split installs).
+
+Builds copied to `dist/mobile-agent-debug.apk` and `dist/mobile-agent-release.apk`. Docs:
+`docs/self-update.md` (manifest formats, build/sign steps, install paths, security model, pack
+schema, local http test recipe).
+
+Remaining:
+
+1. [ ] Install build 1, serve build 2 from a LAN `http.server`, and run Check now → Install on the
+   Poco (`9472d335`). No device was attached here.
+2. [ ] Root silent path and the post-replace relaunch: needs a rooted phone; the fallback
+   notification is the only evidence path on stock MIUI.
+3. [ ] After any reinstall on MIUI, re-run `tools/grant-permissions.ps1 -Serial <device>`.
+
+## Integration test — screen refs, no model calls (2026-12-07)
+
+Goal: verify screen control without prompting the agent. `integration_test/screen_refs_test.dart`
+calls the bridge and the real `ui_snapshot` / `ui_do` tool runners directly (`buildTools()` +
+`ToolContext`), on-device via `IntegrationTestWidgetsFlutterBinding`. Zero model calls.
+
+Run it (debug build required for `run-as`):
+
+1. Backup the app data first — the harness **replaces and then uninstalls** `com.mobileagent`
+   when the run ends, which deletes threads and settings:
+   `adb -s <serial> shell "run-as com.mobileagent tar cf - files" > app-files.tar`
+2. `flutter test integration_test -d <serial>`
+3. Reinstall, restore, re-bind:
+   `adb install -r -t <apk>` then
+   `adb -s <serial> shell "run-as com.mobileagent tar xf -" < app-files.tar` then
+   `.\tools\grant-permissions.ps1 -Serial <serial>` (the reinstall drops accessibility on MIUI).
+
+Cases: snapshot (header id, 5+ numbered role lines, 8 KB cap, first 15 lines printed) · 3-step
+`ui_do` ref batch (tap ref, back, openApp) in one call · stale target (snapshot, switch app,
+act on the old ref: expect `STALE_TARGET`/`AMBIGUOUS_TARGET`, `stopped at step 1`, nothing
+tapped) · timing (5 runs of a 4-step ref batch, median and p95, reported against the 518 ms
+baseline, no failure on the numbers) · text-only path (no image attachments, no base64, short
+lines). Guards: skips when the accessibility service is not bound, when Settings is missing,
+when no second app can be opened, and when no clean stale target exists; `press home` in
+`tearDownAll` restores the launcher.
+
+Status: written and analyze-clean; **not yet green on device**. Blocked attempts on the Poco
+(`192.168.7.16:40375`): MIUI intermittently refuses the harness's APK install
+(`INSTALL_FAILED_USER_RESTRICTED` — its Install-via-USB confirmation gate), and when an install
+did go through it replaced the package, which strips the accessibility binding before the tests
+start, so the suite only ever ran in skip mode. The harness also uninstalls
+`com.mobileagent` when a run finishes, so the Poco is currently left without the app; restore
+it with the backup-and-reinstall step above once an install is approved. One attempt per run
+from here, per the standing rule.
+
+## Self-update scrapped; Tools + MCP sections (2026-12-09)
+
+- Self-update and behaviour packs removed end to end (updater, packs, AppUpdater, the
+  Shizuku install service, device-admin receiver, Settings → Updates, the update tools).
+  The commit was local-only, so it is dropped from history rather than reverted.
+- Shizuku survives only as detection: Settings → Tools reports it installed or not, with
+  one line on what apps use it for. Termux sits above it, marked Recommended, with its
+  setup steps (allow-external-apps) and an Open button.
+- Settings → MCP servers: add a custom remote MCP server (URL + optional bearer token)
+  or a Google Workspace baseline (Gmail/Drive/Calendar/Docs/Sheets/Slides/Chat/Tasks,
+  `/mcp/v1self`). Connect discovers tools over Streamable HTTP; cached tools join the
+  agent prefixed `mcp_<server>_<tool>`, non-read-only ones through the confirm gate.
+  Google OAuth sign-in is not wired yet — a pasted token works meanwhile.
+- Kept the uncommitted permission-row recheck (appop watch, route resume re-read,
+  dialog-answer verdict) and fixed its red test copy.
+- Host verification: `flutter analyze` clean, `flutter test` 297 passed. No device runs.
+
+## Bug fixes from review (2026-12-09)
+
+- Switches: ON thumb was invisible (widget `activeColor` thumb on the new solid
+  accent track) — the theme governs switches now.
+- Permission mode: the Settings chip applies instantly (backing out no longer
+  silently discards it); Save exits cleanly from category pages; settings are
+  re-read every agent step so mid-run changes apply; the classifier got a
+  survivable token budget with effort cleared, a 30 s bound, a failure cache
+  and logging, and fails closed; `build_apk` goes through the gate.
+- Keyboard: opening/closing the attach menu, drawer or overflow menu no longer
+  pops the composer keyboard unless the field was focused beforehand.
+- `resolvePath` confined to the storage root (sandbox escape to the app's own
+  prefs closed); `run_command`/`add_routine` honour allowWrites;
+  `remove_routine`/`delete_macro` ask; macros never record refused steps.
+- MCP: server `readOnlyHint` no longer skips the gate; pagination capped and
+  cycle-guarded; SSE replies matched by id; duplicate wire names suffixed.
+  `fetch_url` re-validates every redirect hop against private hosts.
+- Host verification: `flutter analyze` clean, `flutter test` 298 passed.
+  Deferred from the review: confirm-answer loss hang, thread-switch run races,
+  in-flight MCP/Termux calls ignoring Stop, pickFile latch, plaintext prefs.
+
+## MCP OAuth sign-in (2026-12-09)
+
+- Google baselines now sign in properly: one-time guided Client ID paste
+  (Desktop-app OAuth client from the user's own Cloud project, no secret),
+  browser consent via Custom Tab, loopback redirect caught by an in-app
+  HTTP server, PKCE S256 code exchange. Refresh tokens persist on the server
+  config; `McpClient` renews expired access tokens transparently and writes
+  them back through the store.
+- Pasted-token auth remains for custom servers (https, or http on
+  loopback/LAN only).
+- Host verification: `flutter analyze` clean, `flutter test` 303 passed
+  (incl. PKCE RFC 7636 vector + loopback flow test). Live Google proof pending
+  a real Client ID.
+
+## Consolidated review fix pass (2026-12-10)
+
+Max-effort Dart + Kotlin reviews folded in. Key items:
+
+- Permissions/classifier: hard-flag floor, cache keyed on full arguments,
+  global classifier cooldown, cancel races closed; tool-surface egress and
+  mutation gates (fetch_url host+path confirm, web_eval script confirm,
+  clipboard set, remember/forget, configure_agent, routine schedule, write
+  append) all ask.
+- Agent loop: snapshot-id-independent digests, screenshot excluded from
+  unchanged-screen detection, nudge counter reset, nudges as user messages
+  (some providers reject mid-stream system), live settings re-read.
+- App state: external prompts held for an explicit Run/Discard banner (never
+  auto-sent, never dropped while running); queue bound to its thread; send/
+  edit capture their thread and release the run claim on a mid-prep switch;
+  delete tombstones; confirm answers time out fail-closed at 2 min.
+- Native-push channel moved to RootView (answers survive ChatScreen
+  unmount); confirm host rechecks before showing.
+- ui_do: legacy-op argument validation up front (batch fails before step 1,
+  not mid-flight); captures wait for the tree to actually change from the
+  pre-action hash.
+- Prefs encrypted at rest (Keystore AES-GCM bridge, `enc1:` prefix, legacy
+  plaintext migrates on save); MCP `isGoogle` is an exact-host match;
+  MCP responses capped at 4 MiB.
+- Kotlin (Savant list): honest start/stop/show results with session request
+  replayed across rebinds and no false "already started"; capture stability
+  via changedFrom; label matching normalized like Dart (whitespace, ellipsis
+  prefix); location permission requested on the UI thread; stopRect/bar
+  visibility volatile with a lay-out wait before gestures; queued
+  showIndicator rechecks before resurrecting the bar; bar add failure clears
+  the visible flag; drag/redock recompute geometry (rotation-safe);
+  typeWindowsChanged subscribed; own overlay excluded from capture overlays;
+  atomic capture ids; one gesture in flight; screenshot bitmap handed off
+  under a lock; pickFile single-flight, copies into shared storage
+  (Download/MobileAgentPicks) so the agent's confined file tools can read
+  picks, display-name preserved; fixAccessibility restores on every path and
+  verifies; media permission result is any-granted; partial appop watcher
+  registrations unregistered on failure; WebAgent close releases page-load
+  waiters and creation no longer NPEs; confirm notification cancelled on
+  answer; openApp moved off the platform thread.
+- Host verification: `flutter analyze` clean, `flutter test` 336 passed
+  (was 333; +legacy-step validation, +honest-start, +batch validation).
+  Debug APK built: `dist\mobile-agent-debug.apk`, 94,098,150 bytes, SHA-256
+  `2A7D096D…`. Installed on the main phone (`192.168.7.4:34651`,
+  2511FPC34G, 1268x2756) with `adb install -r` (data preserved) and
+  `tools/grant-permissions.ps1` re-run (all files granted, a11y enabled and
+  bound); the installed `base.apk` SHA-256 equals dist exactly. On-device
+  proofs still owed: self_test rerun, overlay, encrypted-prefs migration
+  with real data, picked-file read through file tools.
+
+## Google MCP unified sign-in (2026-12-11)
+
+User's uncommitted fix, synced and verified:
+
+- Bundled Android-type OAuth client (package `com.mobileagent` + debug
+  signing SHA-1, secretless PKCE) replaces the guided Desktop-client paste
+  as the default; manifest scheme matches the client ID. Desktop clients
+  remain as a manual override (ID + secret fields, secret now sent on
+  exchange/refresh and stored encrypted).
+- Deep-link redirect delivery end to end: manifest intent filter →
+  MainActivity capture (cold-start pending slot + `oauthRedirect` push) →
+  RootView handler + `takeOAuthRedirect` pull → `McpOAuth.deliverRedirect`
+  stream matched on state. Abandoned sign-ins cancel promptly on resume
+  (700 ms grace) instead of sitting on Working until timeout.
+- One unified Google connect: a single sign-in for the union of preset
+  scopes (reused when an existing grant covers them); granted scopes gate
+  which presets enable; Settings collapses the eight baselines into one
+  "Google Workspace" entry. Saved `/mcp/v1self` configs canonicalize to
+  `/mcp/v1` on connect.
+- Stateless primary endpoints (`/mcp/v1`, protocol 2026-07-28): no
+  initialize handshake or session header; `MCP-Protocol-Version`,
+  `Mcp-Method`/`Mcp-Name` mirror headers; per-request `_meta` declares
+  form-elicitation capability. Legacy servers keep the session flow.
+- Server-driven approval forms: `input_required` results render Google's
+  own message/question/options in the confirm dialog (Markdown body,
+  server-exact choices); the retry binds the choice with `requestState`.
+  One human decision per call: a local gate that already asked conveys
+  `ALLOW_ONCE`; otherwise Google's form is the only prompt. System prompt
+  tells the agent a denial is final.
+- Confirm plumbing generalized to option values (`answerPending`);
+  shade Allow/Deny maps to ALLOW_ONCE/DENY_ONCE. Confirm notification now
+  posts only while backgrounded.
+- Sync verification: `flutter analyze` clean, `flutter test` 341 passed.
+  Debug APK rebuilt: `dist\mobile-agent-debug.apk`, SHA-256 `0C40A2CC…`
+  (includes the inline status row replacing the pinned bottom line, and the
+  local web_eval inert/sensitive split — 343 host tests). Installed on the
+  main phone (`7LQO5XVG5PBYFAXK`, 2511FPC34G) with grants re-run; installed
+  `base.apk` hash equals dist. Live Google proof still owed on the phone
+  (bundled client needs the debug SHA-1 registered).

@@ -1,11 +1,17 @@
 // Dart - lib/main.dart - app entry, root routing, confirmation host
+import 'dart:async';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'core/bridge.dart';
+import 'core/mcp_oauth.dart';
 import 'state/app_state.dart';
 import 'ui/chat_screen.dart';
+import 'ui/route_observer.dart';
 import 'ui/setup_screen.dart';
 import 'ui/theme.dart';
+import 'ui/widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -30,6 +36,7 @@ class MobileAgentApp extends StatelessWidget {
           title: 'Mobile Agent',
           debugShowCheckedModeBanner: false,
           theme: buildAppTheme(),
+          navigatorObservers: [routeObserver],
           home: const RootView(),
         ),
       ),
@@ -53,10 +60,44 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    // Native pushes (overlay Stop, shade confirm answers, permission
+    // results) land here, on the always-mounted root — ChatScreen can be
+    // unmounted (setup flow, route replace) while a run still waits on an
+    // answer, and a lost confirmAnswer strands the run until the timeout.
+    MethodChannel('mobileagent/device').setMethodCallHandler((call) async {
+      final app = AppScope.read(context);
+      switch (call.method) {
+        case 'controlStopped':
+          await app.stop();
+        case 'confirmAnswer':
+          app.answerConfirm(call.arguments == true);
+        case 'permissionResult':
+          app.permDialogAnswered(call.arguments == true);
+        case 'permissionsChanged':
+          app.permStateChanged();
+        case 'oauthRedirect':
+          final uri = call.arguments as String?;
+          if (uri != null) {
+            McpOAuth.deliverRedirect(uri);
+          }
+      }
+      return null;
+    });
+    // A deep link that cold-started the app landed before the handler
+    // above existed; pull it once now that pushes can land.
+    unawaited(() async {
+      try {
+        final uri = await Device.takeOAuthRedirect();
+        if (uri != null) {
+          McpOAuth.deliverRedirect(uri);
+        }
+      } catch (_) {}
+    }());
   }
 
   @override
   void dispose() {
+    MethodChannel('mobileagent/device').setMethodCallHandler(null);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -64,7 +105,8 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
-      AppScope.read(context).refresh();
+      final app = AppScope.read(context);
+      app.refresh();
     }
   }
 
@@ -90,7 +132,7 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
       _dialogContext = null;
       _dialogOpen = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (stale.mounted) Navigator.of(stale).pop(false);
+        if (stale.mounted) Navigator.of(stale).pop<String?>(null);
       });
     }
 
@@ -106,30 +148,85 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
         _dialogOpen = false;
         return;
       }
-      final allow = await showDialog<bool>(
+      // The request may already have been answered, timed out or stopped
+      // while this frame was queued: never show a dialog for a dead ask.
+      if (!identical(app.pending, pending) || pending.completer.isCompleted) {
+        _dialogOpen = false;
+        return;
+      }
+      final answer = await showDialog<String?>(
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) {
           _dialogContext = dialogContext;
+          final options = pending.options;
+          if (options == null) {
+            return AlertDialog(
+              backgroundColor: kPanel,
+              title: Text(pending.title,
+                  style: const TextStyle(fontSize: 16, color: kText)),
+              content: Text(
+                pending.body,
+                style:
+                    const TextStyle(fontSize: 13.5, color: kDim, height: 1.45),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop<String?>('deny'),
+                  style: TextButton.styleFrom(foregroundColor: kDim),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.of(dialogContext).pop<String?>('allow'),
+                  style: FilledButton.styleFrom(
+                      backgroundColor: kDanger, foregroundColor: Colors.black),
+                  child: const Text('Allow'),
+                ),
+              ],
+            );
+          }
           return AlertDialog(
             backgroundColor: kPanel,
             title: Text(pending.title,
                 style: const TextStyle(fontSize: 16, color: kText)),
-            content: Text(
-              pending.body,
-              style: const TextStyle(fontSize: 13.5, color: kDim, height: 1.45),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  MarkdownView(pending.body, color: kDim),
+                  const SizedBox(height: 12),
+                  for (final o in options)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: o.value == 'DENY_ONCE'
+                          ? OutlinedButton(
+                              onPressed: () => Navigator.of(dialogContext)
+                                  .pop<String?>(o.value),
+                              style: OutlinedButton.styleFrom(
+                                  foregroundColor: kDanger),
+                              child: Text(o.label),
+                            )
+                          : FilledButton(
+                              onPressed: () => Navigator.of(dialogContext)
+                                  .pop<String?>(o.value),
+                              style: FilledButton.styleFrom(
+                                  backgroundColor: kAccent,
+                                  foregroundColor: Colors.black),
+                              child: Text(o.label),
+                            ),
+                    ),
+                ],
+              ),
             ),
             actions: [
               TextButton(
-                onPressed: () => Navigator.of(dialogContext).pop(false),
+                onPressed: () =>
+                    Navigator.of(dialogContext).pop<String?>(null),
                 style: TextButton.styleFrom(foregroundColor: kDim),
                 child: const Text('Cancel'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(dialogContext).pop(true),
-                style: FilledButton.styleFrom(
-                    backgroundColor: kDanger, foregroundColor: Colors.black),
-                child: const Text('Allow'),
               ),
             ],
           );
@@ -140,7 +237,7 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
       if (!mounted) return;
       // Never let this answer travel to a different operation's request.
       if (identical(app.pending, pending)) {
-        app.answerConfirm(allow == true);
+        app.answerPending(answer);
       }
     });
   }

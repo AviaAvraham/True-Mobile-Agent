@@ -2,12 +2,10 @@
 //
 // The Settings permission rows must never dead-end. On MIUI the system's
 // All files page renders its toggle as on from a revoked state and tapping
-// it writes a UID-level deny (verified on MIUI 13), so a tap decides between
-// three moves before touching anything: nothing (already granted), the
-// in-app privileged grant through the Shizuku shell, or the system's own
-// page / dialog. When the system hand-off comes back still missing, an
-// explain sheet says what is off, the path to try by hand, and the adb
-// line that works.
+// it writes a UID-level deny (verified on MIUI 13), so a tap first re-reads
+// the real state and then hands off to the system's own page or dialog.
+// When the hand-off comes back still missing, an explain sheet says what is
+// off, the path to try by hand, and the adb line that works.
 //
 // Pure and host-tested: the screen injects every device call.
 
@@ -28,54 +26,33 @@ extension PermKindText on PermKind {
       this == PermKind.allFiles || this == PermKind.screenControl;
 }
 
-enum GrantPath { alreadyGranted, shizuku, settingsPage, systemDialog }
+enum GrantPath { alreadyGranted, settingsPage, systemDialog }
 
 /// The move for one tap: fresh state first (the row may be stale), then the
-/// in-app privileged grant, then the system's own page or dialog.
-GrantPath decideGrantPath({
-  required PermKind kind,
-  required bool granted,
-  required bool shizukuReady,
-}) {
+/// system's own page or dialog.
+GrantPath decideGrantPath({required PermKind kind, required bool granted}) {
   if (granted) return GrantPath.alreadyGranted;
-  if (shizukuReady) return GrantPath.shizuku;
   return kind.opensSettingsPage
       ? GrantPath.settingsPage
       : GrantPath.systemDialog;
 }
 
-/// What the in-app privileged attempt reported back.
-class InAppGrant {
-  const InAppGrant({required this.granted, this.detail = ''});
-  final bool granted;
-  final String detail;
-}
-
-enum GrantOutcome { alreadyGranted, grantedInApp, refusedInApp, systemOpened }
+enum GrantOutcome { alreadyGranted, systemOpened }
 
 class GrantResult {
-  const GrantResult(this.outcome, {this.detail = ''});
+  const GrantResult(this.outcome);
+
   final GrantOutcome outcome;
-  final String detail;
 }
 
 /// One tap on a grant row, end to end. The caller injects the device calls,
 /// so the decision order is testable on the host.
 Future<GrantResult> attemptGrant({
-  required bool shizukuReady,
   required Future<bool> Function() readGranted,
-  required Future<InAppGrant> Function() grantInApp,
   required Future<void> Function() openSystem,
 }) async {
   if (await readGranted()) {
     return const GrantResult(GrantOutcome.alreadyGranted);
-  }
-  if (shizukuReady) {
-    final attempt = await grantInApp();
-    if (attempt.granted) {
-      return const GrantResult(GrantOutcome.grantedInApp);
-    }
-    return GrantResult(GrantOutcome.refusedInApp, detail: attempt.detail);
   }
   await openSystem();
   return const GrantResult(GrantOutcome.systemOpened);
@@ -83,11 +60,27 @@ Future<GrantResult> attemptGrant({
 
 /// What the row owes the user after the system hand-off closes: on resume
 /// from the Settings page, or when the runtime dialog's answer arrives.
+/// `none` also means "no verdict yet": the row keeps waiting.
 enum ReturnVerdict { none, granted, stillMissing }
 
 ReturnVerdict verdictOnReturn({PermKind? pending, required bool nowGranted}) {
   if (pending == null) return ReturnVerdict.none;
   return nowGranted ? ReturnVerdict.granted : ReturnVerdict.stillMissing;
+}
+
+/// The runtime dialog's own answer plus a fresh state read. The push is
+/// only a hint, never the verdict: a "granted" push whose state has not
+/// landed yet reports nothing, because MIUI answers its media dialog from
+/// a gallery trip and the real grant can trail the push — the appop watch
+/// and the resume stay armed instead of raising a premature explain
+/// sheet. A denied push with a still-missing state ends in the sheet like
+/// any other dead end.
+ReturnVerdict verdictOnDialogAnswer({
+  required bool pushGranted,
+  required bool nowGranted,
+}) {
+  if (nowGranted) return ReturnVerdict.granted;
+  return pushGranted ? ReturnVerdict.none : ReturnVerdict.stillMissing;
 }
 
 /// Copy for the fallback sheet. Every row explains itself the same way:
@@ -117,8 +110,7 @@ PermExplain explainFor(PermKind kind, {String package = 'com.mobileagent'}) {
         title: 'All files access is still off',
         body: 'MIUI\'s All files page is broken for this: it shows its toggle '
             'as on while the permission is off, and tapping it writes a deny. '
-            'With Shizuku running, the grant button fixes this in one tap. '
-            'Otherwise run the adb line below.',
+            'Run the adb line below.',
         byHand: 'No Settings page on MIUI accepts this toggle. On other ROMs: '
             'Settings > Apps > Special app access > All files access > '
             'Mobile Agent.',

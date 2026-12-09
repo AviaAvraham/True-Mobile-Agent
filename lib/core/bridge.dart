@@ -37,14 +37,6 @@ class Device {
 
   static Future<void> requestAllFiles() => _call('requestAllFiles');
 
-  /// In-app privileged grant attempt (Shizuku shell, or the app's own
-  /// secure-settings write for screen control). Never opens Settings.
-  /// Returns {granted, mode, detail}.
-  static Future<Map<String, dynamic>> grantPermission(String name) async =>
-      Map<String, dynamic>.from(
-        await _call('grantPermission', {'name': name}) as Map,
-      );
-
   static Future<bool> accessibilityEnabled() async =>
       (await _call('accessibilityEnabled')) == true;
 
@@ -166,9 +158,13 @@ class Device {
 
   /// One raw walk of the tree: element records plus the capture id that
   /// [uiAct] uses to reach the held node references.
-  static Future<Map<String, dynamic>> captureUi({int maxNodes = 600}) async =>
-      Map<String, dynamic>.from(
-          await _call('uiCapture', {'maxNodes': maxNodes}) as Map);
+  static Future<Map<String, dynamic>> captureUi(
+          {int maxNodes = 600, String? changedFrom}) async =>
+      Map<String, dynamic>.from(await _call('uiCapture', {
+        'maxNodes': maxNodes,
+        if (changedFrom != null && changedFrom.isNotEmpty)
+          'changedFrom': changedFrom,
+      }) as Map);
 
   /// Acts on the element the resolver matched in capture [captureId]. The
   /// native side refreshes the held node, verifies [expected] and performs
@@ -247,6 +243,11 @@ class Device {
   static Future<void> openUrl(String url, {bool partial = true}) =>
       _call('openUrl', {'url': url, 'partial': partial});
 
+  /// A Google OAuth deep link that arrived before Dart was listening
+  /// (cold start from the browser redirect); consumed once.
+  static Future<String?> takeOAuthRedirect() async =>
+      await _call('takeOAuthRedirect') as String?;
+
   // ---- agent-owned WebView ------------------------------------------------
 
   static Future<Map<String, dynamic>> webOpen(String url) async =>
@@ -280,6 +281,29 @@ class Device {
 
   /// Clears the "overlay was hidden" latch so the next run can show it.
   static Future<void> armControlIndicator() => _call('armIndicator');
+
+  /// Explicit screen-control session: shows the bottom bar (recent actions,
+  /// Stop) and enables native gestures until stopped. Returns false when the
+  /// accessibility service is momentarily unbound (a rebind will replay the
+  /// request natively, but this call did not start anything).
+  static Future<bool> startControlSession() async =>
+      (await _call('startControl')) == true;
+
+  static Future<void> stopControlSession() => _call('stopControl');
+
+  /// At-rest encryption for stored secrets (provider keys, MCP tokens):
+  /// AES-GCM under an Android-Keystore key, returned base64. Throws
+  /// [DeviceException] where the native side is unavailable (host tests).
+  static Future<String> secureEncrypt(String plain) async {
+    final value = (await _call('secureEncrypt', {'text': plain})) as String?;
+    if (value == null || value.isEmpty) {
+      throw DeviceException('secureEncrypt returned nothing');
+    }
+    return value;
+  }
+
+  static Future<String> secureDecrypt(String cipherBase64) async =>
+      (await _call('secureDecrypt', {'text': cipherBase64})) as String? ?? '';
 
   /// Hands an APK to the system installer (the user taps Install).
   static Future<Map<String, dynamic>> installApk(String path) async =>

@@ -3,8 +3,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
+
 import 'bridge.dart';
 import 'macros.dart';
+import 'mcp.dart';
 import 'permissions.dart';
 import 'routines.dart';
 import 'memory.dart';
@@ -30,14 +33,25 @@ class ToolContext {
   ToolContext({
     required this.settings,
     required this.confirm,
+    this.elicit,
     required this.storageRoot,
     this.isCancelled = _neverCancelled,
     this.recordedSteps = _noSteps,
     this.runner,
   });
 
-  final Settings settings;
+  /// Mutable on purpose: the agent loop re-reads live settings every step,
+  /// so a permission-mode change made mid-run applies from the next batch
+  /// instead of at the following message.
+  Settings settings;
   final Future<bool> Function(String title, String body) confirm;
+
+  /// Server-driven approval form (MCP elicitation): shows [title]/[body]
+  /// with the server's exact [options], returns the chosen value or null.
+  final Future<String?> Function(
+      String title,
+      String body,
+      List<({String value, String label})> options)? elicit;
   final String storageRoot;
   final bool Function() isCancelled;
 
@@ -47,19 +61,54 @@ class ToolContext {
   /// Executes a tool by name; wired by the engine so run_macro can replay steps.
   final Future<ToolResult> Function(String tool, Map<String, dynamic> args)? runner;
 
+  /// True between start_screen_control and stop_screen_control in this run.
+  /// Screen tools refuse to run without it — control is explicit, not implied
+  /// by the run merely existing.
+  bool screenSession = false;
+
   bool get canWrite => settings.allowWrites;
 
   /// Router for every confirmation: manual asks, auto classifies, unrestricted
   /// acts. Destructive file work passes [flagged] so a classifier failure
-  /// still falls back to asking.
-  Future<bool> ask(String title, String body, {bool flagged = true}) async {
+  /// still falls back to asking. Cancellation is re-checked after the gate
+  /// and after the user's answer, so a Stop pressed mid-ask cannot execute.
+  Future<({bool ok, bool asked})> askDetailed(
+    String title,
+    String body, {
+    bool flagged = true,
+    bool hardFlagged = false,
+    String? cacheKey,
+  }) async {
+    if (isCancelled()) return (ok: false, asked: false);
     final mustAsk = await PermissionGate.shouldAsk(
       settings,
       '$title $body',
       flaggedByPattern: flagged,
+      hardFlagged: hardFlagged,
+      cacheKey: cacheKey,
+      isCancelled: isCancelled,
     );
-    if (!mustAsk) return true;
-    return confirm(title, body);
+    if (isCancelled()) return (ok: false, asked: false);
+    if (!mustAsk) return (ok: true, asked: false);
+    final ok = await confirm(title, body);
+    return (ok: ok && !isCancelled(), asked: true);
+  }
+
+  Future<bool> ask(
+    String title,
+    String body, {
+    bool flagged = true,
+    bool hardFlagged = false,
+    String? cacheKey,
+  }) async {
+    final r = await askDetailed(
+      title,
+      body,
+      flagged: flagged,
+      hardFlagged: hardFlagged,
+      cacheKey: cacheKey,
+    );
+    return r.ok;
   }
 
   static bool _neverCancelled() => false;
@@ -153,16 +202,58 @@ String resolvePath(String raw, String root) {
     }
     parts.add(segment);
   }
-  final resolved = parts.join('/');
-  return resolved.length > 2 && resolved.codeUnitAt(1) == 0x3A
-      ? resolved
-      : '/$resolved';
+  final joined = parts.join('/');
+  final resolved = joined.length > 2 && joined.codeUnitAt(1) == 0x3A
+      ? joined
+      : '/$joined';
+  // Confine every resolved path to the storage root. Without this, `..`
+  // segments (or a plain absolute path) reach the app's own sandbox —
+  // shared_prefs holds provider keys and MCP tokens — and any other path
+  // this UID can read. The model gets a clear error instead of a result.
+  final normRoot =
+      root.endsWith('/') ? root.substring(0, root.length - 1) : root;
+  if (resolved != normRoot && !resolved.startsWith('$normRoot/')) {
+    throw FormatException(
+        'Path is outside the shared-storage root ($root). Use a path under it.');
+  }
+  return resolved;
 }
 
 bool _external(String path) =>
     path.startsWith('/storage') ||
     path.startsWith('/sdcard') ||
     path.startsWith('/mnt');
+
+/// Hard bound for side-effecting tools beyond the file tools: with writes
+/// off, the shell and persistent schedulers must not mutate anything either
+/// (Unrestricted mode is still bounded by allowWrites).
+ToolResult? _writeGuard(ToolContext ctx) => ctx.canWrite
+    ? null
+    : ToolResult.error(
+        'Writes are disabled. Ask the user to turn on "Allow writes" in '
+        'Settings > Behaviour before doing that.');
+
+/// Scripts that touch identity, the network, or the DOM itself (as opposed
+/// to reading it): cookies/storage, requests, code generation, clicks,
+/// submits, navigation, and DOM writes. Heuristic, intentionally broad —
+/// a false positive costs one approval, a false negative runs unseen in
+/// the user's logged-in browser session. Assignments are matched with a
+/// not-equals lookahead so reads/comparisons (`el.textContent == 'x'`,
+/// arrow bodies) stay unflagged.
+final _jsApprovalPattern = RegExp(
+  r'cookie|localStorage|sessionStorage|indexedDB|openDatabase|caches\.|'
+  r'fetch\s*\(|XMLHttpRequest|sendBeacon|WebSocket|EventSource|'
+  r'eval\s*\(|Function\s*\(|importScripts|document\.write|'
+  r'\.click\s*\(|\.submit\s*\(|requestSubmit|window\.open|dispatchEvent|'
+  r'location\s*=|location\.href\s*=|location\.(replace|assign)|'
+  r'history\.(pushState|replaceState)|'
+  r'\.remove\s*\(|removeChild|removeAttribute|appendChild|insertBefore|'
+  r'replaceChild|insertAdjacent|setAttribute|'
+  r'(innerHTML|outerHTML|textContent|innerText|\.value|\.src)\s*[-+|&^]?=(?!=)|'
+  r'navigator\.(clipboard|geolocation)',
+);
+
+bool _jsNeedsApproval(String script) => _jsApprovalPattern.hasMatch(script);
 
 Future<ToolResult?> _storageGuard(ToolContext ctx, String path) async {
   if (!_external(path)) return null;
@@ -375,6 +466,62 @@ class UiStep {
           .contains(action);
 }
 
+/// Argument validation for one legacy `{"op": ...}` step; throws [StepError]
+/// naming the 1-based step. Mirrors what the runners actually require:
+/// label steps need non-empty text, coordinate steps need numbers, openApp
+/// needs one of query/app/package/text.
+void _validateLegacyStep(int n, String op, Map<String, dynamic> step) {
+  StepError bad(String what) => StepError(n, 'Bad step $n: $what');
+
+  String needText() {
+    final text = step['text'];
+    if (text is! String || text.trim().isEmpty) {
+      throw bad('"$op" needs a non-empty "text".');
+    }
+    return text;
+  }
+
+  num needNum(String key) {
+    final value = step[key];
+    if (value is! num) throw bad('"$op" needs a numeric "$key".');
+    return value;
+  }
+
+  switch (op) {
+    case 'tapText':
+    case 'scrollTo':
+    case 'waitFor':
+    case 'find':
+      needText();
+    case 'type':
+      if (step['text'] is! String) throw bad('"type" needs a "text" string.');
+    case 'tap':
+      needNum('x');
+      needNum('y');
+    case 'swipe':
+      needNum('x1');
+      needNum('y1');
+      needNum('x2');
+      needNum('y2');
+    case 'openApp':
+      final any = ['query', 'app', 'package', 'text']
+          .map((k) => step[k])
+          .whereType<String>()
+          .any((s) => s.trim().isNotEmpty);
+      if (!any) {
+        throw bad('"openApp" needs "query" (a package name or app label).');
+      }
+    case 'press':
+      final key = step['key'];
+      if (key != null && (key is! String || key.trim().isEmpty)) {
+        throw bad('"press" needs a non-empty string "key".');
+      }
+    case 'sleep':
+      final ms = step['ms'];
+      if (ms != null && ms is! num) throw bad('"sleep" needs a numeric "ms".');
+  }
+}
+
 /// Parses and validates the whole step list before anything runs. Throws
 /// [FormatException] for a bad array and [StepError] for a bad step (the
 /// message already names the 1-based step number).
@@ -411,6 +558,10 @@ List<UiStep> parseUiSteps(String raw) {
               '${_legacyOps.join(', ')}.',
         );
       }
+      // Validate every op's arguments up front: a batch must fail before the
+      // first step runs, never mid-flight after earlier steps took effect
+      // (the tap/swipe runners cast x/y unconditionally).
+      _validateLegacyStep(i + 1, op, step);
       out.add(UiStep._(op, true, null, step));
       continue;
     }
@@ -462,6 +613,10 @@ Future<ToolResult> _runUiDoBatch(
   String? errorKind;
   List<String>? candidates;
   Map<String, dynamic>? failedCapture;
+  // Hash of the tree at the last capture: the next capture tells the native
+  // side to wait until the tree actually changes from it (MIUI lags ~1s
+  // after a tap), instead of settling on the pre-action tree.
+  String? lastHash;
 
   for (var i = 0; i < steps.length; i++) {
     if (ctx.isCancelled()) {
@@ -474,13 +629,14 @@ Future<ToolResult> _runUiDoBatch(
     var detail = '';
 
     if (step.needsSnapshot) {
-      final captured = await Device.captureUi();
+      final captured = await Device.captureUi(changedFrom: lastHash);
       if (captured['ok'] != true) {
         ok = false;
         detail = captured['reason'] as String? ?? 'no active window';
         lines.add(_stepLine(i, step, ok, stepStart, detail));
         break;
       }
+      lastHash = captured['hash'] as String?;
       final freshSnap =
           snapshotFromCapture(captured, displayId: SnapshotCache.nextId());
       final resolved = resolveRef(
@@ -531,8 +687,13 @@ Future<ToolResult> _runUiDoBatch(
         detail = 'pressed ${step.legacy ? step.params['key'] : step.ref}';
       case 'openApp':
         try {
-          final result = await Device.openApp(
-              step.legacy ? (step.params['query'] as String? ?? '') : (step.ref ?? ''));
+          final result = await Device.openApp(step.legacy
+              ? ((step.params['query'] ??
+                      step.params['app'] ??
+                      step.params['package'] ??
+                      step.params['text']) as String? ??
+                  '')
+              : (step.ref ?? ''));
           ok = result['ok'] == true;
           detail = 'opened ${result['package'] ?? step.ref}';
         } on DeviceException catch (e) {
@@ -595,6 +756,9 @@ Future<ToolResult> _runUiDoBatch(
         ok = false;
         detail = 'unhandled action "${step.action}"';
     }
+    // A non-ref step may have changed the screen in ways we did not measure:
+    // the next capture falls back to native stability-only waiting.
+    lastHash = null;
     final optional = step.params['optional'] == true;
     lines.add(_stepLine(i, step, ok, stepStart, detail));
     if (!ok && !optional) {
@@ -604,7 +768,8 @@ Future<ToolResult> _runUiDoBatch(
   }
 
   // Fresh snapshot on every result so the next batch needs no extra read.
-  final tailCapture = failedCapture ?? await _quietCapture();
+  final tailCapture =
+      failedCapture ?? await _quietCapture(changedFrom: lastHash);
   ScreenSnapshot? tail;
   if (tailCapture != null && tailCapture['ok'] == true) {
     tail = snapshotFromCapture(tailCapture, displayId: SnapshotCache.nextId());
@@ -636,9 +801,9 @@ Future<ToolResult> _runUiDoBatch(
   return ToolResult(buffer.toString(), isError: errorKind != null);
 }
 
-Future<Map<String, dynamic>?> _quietCapture() async {
+Future<Map<String, dynamic>?> _quietCapture({String? changedFrom}) async {
   try {
-    return await Device.captureUi();
+    return await Device.captureUi(changedFrom: changedFrom);
   } catch (_) {
     return null;
   }
@@ -707,6 +872,9 @@ Future<ToolResult> _calendar(
 
 /// Tools that need the accessibility service. Hidden on platforms without it.
 const screenToolNames = {
+  'start_screen_control',
+  'stop_screen_control',
+  'drive_screen_control',
   'screenshot',
   'screen_ui',
   'ui_snapshot',
@@ -723,6 +891,7 @@ const screenToolNames = {
   'swipe',
   'type_text',
   'press',
+  'open_app',
 };
 
 List<ToolDef> buildTools(
@@ -870,9 +1039,10 @@ List<ToolDef> buildTools(
         final append = args['append'] as bool? ?? false;
         final file = File(path);
         final exists = await file.exists();
-        if (exists && !append) {
+        if (exists) {
           final ok = await ctx.ask(
-              'Overwrite file?', '$path\n\n${_humanSize(content.length)}');
+              append ? 'Append to file?' : 'Overwrite file?',
+              '$path\n\n${_humanSize(content.length)}');
           if (!ok) {
             return ToolResult.ok('Cancelled by the user. Nothing was changed.');
           }
@@ -920,7 +1090,12 @@ List<ToolDef> buildTools(
         if (!ctx.canWrite) {
           return ToolResult.error('Writes are off in Settings.');
         }
-        final path = resolvePath(args['path'] as String, ctx.storageRoot);
+        final String path;
+        try {
+          path = resolvePath(args['path'] as String, ctx.storageRoot);
+        } on FormatException catch (e) {
+          return ToolResult.error(e.message);
+        }
         final guard = await _storageGuard(ctx, path);
         if (guard != null) return guard;
         final file = File(path);
@@ -1413,6 +1588,161 @@ List<ToolDef> buildTools(
       },
     ),
     ToolDef(
+      name: 'start_screen_control',
+      description:
+          'Start an explicit screen-control session: the bottom bar appears showing '
+          'your recent actions, with a Stop button for the user. Required before any '
+          'ui_*, tap, swipe, type, press or screenshot tool works. Call '
+          'stop_screen_control when the screen task is done.',
+      parameters: _obj({}),
+      run: (args, ctx) async {
+        if (ctx.screenSession) {
+          return ToolResult.ok('Screen control is already started.');
+        }
+        bool started;
+        try {
+          started = await Device.startControlSession();
+        } on DeviceException catch (e) {
+          return ToolResult.error('Could not start screen control: ${e.message}');
+        }
+        if (!started) {
+          // No live accessibility instance right now (MIUI rebind gap). The
+          // native side remembers the request and replays it on reconnect,
+          // but gestures would fail until then — say so, and do NOT mark the
+          // session started here, or a retry would be refused as a duplicate.
+          return ToolResult.error(
+            'Screen control service is reconnecting. Call start_screen_control again in a moment.',
+          );
+        }
+        ctx.screenSession = true;
+        final status = await Device.accessibilityStatus();
+        return ToolResult.ok(
+          'Screen control started (connected: ${status['connected'] == true}). '
+          'The user can Stop you from the bottom bar at any time; stopping brings this app to the front.',
+        );
+      },
+    ),
+    ToolDef(
+      name: 'stop_screen_control',
+      description:
+          'End the screen-control session and hide the bottom bar. Call this when '
+          'the screen task is finished.',
+      parameters: _obj({}),
+      run: (args, ctx) async {
+        ctx.screenSession = false;
+        await Device.stopControlSession();
+        return ToolResult.ok('Screen control stopped.');
+      },
+    ),
+    ToolDef(
+      name: 'drive_screen_control',
+      description:
+          'Run a whole primitive sequence in ONE call, natively, with no model '
+          'round-trips between steps: tapText, waitFor, scrollTo, type, press, '
+          'swipe, tap, find, sleep, openApp. Stops at the first failed step '
+          '(mark a step "optional":true to continue past a miss) and returns the '
+          'trace plus a fresh snapshot. Prefer this for known flows (open the '
+          'drawer → Settings → Connections → tap add) over snapshot/step narration '
+          'across many turns. Requires start_screen_control first.',
+      parameters: _obj({
+        'steps': _str(
+            'JSON array like [{"op":"tapText","text":"Settings"},{"op":"waitFor","text":"Connections"},{"op":"tapText","text":"Connections"}]'),
+      }, ['steps']),
+      run: (args, ctx) async {
+        final raw = (args['steps'] as String?)?.trim() ?? '';
+        if (raw.isEmpty) return ToolResult.error('steps is required');
+        Object? decoded;
+        try {
+          decoded = jsonDecode(raw);
+        } catch (_) {
+          return ToolResult.error('steps must be a JSON array');
+        }
+        if (decoded is! List || decoded.isEmpty) {
+          return ToolResult.error('steps must be a non-empty JSON array');
+        }
+        if (decoded.length > 30) {
+          return ToolResult.error('Too many steps (max 30 per drive). Split the flow.');
+        }
+        final trace = <String>[];
+        var failed = false;
+        List<dynamic> chunk = [];
+        Future<bool> flush() async {
+          if (chunk.isEmpty) return true;
+          final res = await Device.runSteps(jsonEncode(chunk));
+          chunk = [];
+          Object? parsed;
+          try {
+            parsed = jsonDecode(res);
+          } catch (_) {}
+          if (parsed is Map) {
+            final steps = parsed['trace'];
+            if (steps is List) {
+              for (final s in steps) {
+                if (s is Map) trace.add('${s['op']}: ${s['detail'] ?? ''}');
+              }
+            }
+            return parsed['ok'] == true;
+          }
+          trace.add(res);
+          return res.contains('"ok":true');
+        }
+
+        for (final step in decoded) {
+          if (ctx.isCancelled()) {
+            trace.add('cancelled');
+            failed = true;
+            break;
+          }
+          if (step is Map && step['op'] == 'openApp') {
+            if (!await flush()) {
+              failed = true;
+              break;
+            }
+            final app = (step['app'] ??
+                    step['query'] ??
+                    step['text'] ??
+                    step['package'] ??
+                    '')
+                .toString();
+            final optional = step['optional'] == true;
+            try {
+              final r = await Device.openApp(app);
+              trace.add('openApp $app: opened=${r['ok'] == true}');
+              if (r['ok'] != true && !optional) {
+                failed = true;
+                break;
+              }
+            } on DeviceException catch (e) {
+              trace.add('openApp $app: ${e.message}');
+              if (!optional) {
+                failed = true;
+                break;
+              }
+            }
+            continue;
+          }
+          chunk.add(step);
+        }
+        if (!failed && !await flush()) failed = true;
+
+        final header = failed
+            ? 'drive stopped at step ${trace.length} of ${decoded.length}'
+            : 'drive completed ${decoded.length} step(s)';
+        String snapshotText = '';
+        try {
+          final cap = await Device.captureUi();
+          if (cap['ok'] == true) {
+            final snap =
+                snapshotFromCapture(cap, displayId: SnapshotCache.nextId());
+            SnapshotCache.put(snap);
+            snapshotText = '\n${formatSnapshot(snap)}';
+          }
+        } catch (_) {}
+        final body = '$header\n${trace.join('\n')}$snapshotText';
+        return failed ? ToolResult(body, isError: true) : ToolResult.ok(body);
+      },
+    ),
+    ToolDef(
       name: 'ui_snapshot',
       description: 'Read the screen as short numbered lines: '
           '`n3  Button   "Search"  id=search  enabled`. Every interactive or '
@@ -1750,8 +2080,16 @@ List<ToolDef> buildTools(
       run: (args, ctx) async {
         try {
           if (args['action'] == 'set') {
-            await Device.clipboard(
-                action: 'set', text: args['text'] as String? ?? '');
+            final writeGuard = _writeGuard(ctx);
+            if (writeGuard != null) return writeGuard;
+            final setText = args['text'] as String? ?? '';
+            final ok = await ctx.ask(
+              'Copy to clipboard?',
+              setText.length > 200 ? '${setText.substring(0, 200)}…' : setText,
+              flagged: false,
+            );
+            if (!ok) return ToolResult.ok('Cancelled by the user.');
+            await Device.clipboard(action: 'set', text: setText);
             return ToolResult.ok('Copied to clipboard.');
           }
           final result = await Device.clipboard();
@@ -1785,8 +2123,8 @@ List<ToolDef> buildTools(
             'battery: ${info['battery']}%${info['charging'] == true ? ' charging' : ''}, network: ${info['network']}',
             'all files access: ${info['allFiles']}, screen control: ${info['accessibility']}'
                 '${info['accessibilityConnected'] == true ? ' (connected)' : ' (NOT connected — tap repair in the app)'}',
-            'termux: ${info['termux'] == true ? 'installed (run_command works)' : 'not installed (no shell, no python; JS via web_eval still works)'}',
-            'shizuku: ${info['shizuku'] == true ? 'installed' : 'absent'} · root: ${info['root'] == true ? 'present' : 'absent'}',
+            'termux: ${info['termux'] == true ? (info['termuxReady'] == true ? 'installed (run_command ready)' : 'installed (run_command not granted yet — see Settings > Tools)') : 'not installed (no shell, no python; JS via web_eval still works)'}',
+            'root: ${info['root'] == true ? 'present' : 'absent'}',
           ].join('\n'));
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
@@ -1831,6 +2169,12 @@ List<ToolDef> buildTools(
           if (args[key] != null) patch[key] = args[key];
         }
         if (patch.isEmpty) return ToolResult.error('Nothing to change.');
+        final ok = await ctx.ask(
+          'Change my settings?',
+          patch.entries.map((e) => '${e.key}=${e.value}').join(', '),
+          flagged: false,
+        );
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         try {
           await RuntimeConfig.write(patch);
         } on FileSystemException catch (e) {
@@ -1862,23 +2206,63 @@ List<ToolDef> buildTools(
             (uri.scheme != 'http' && uri.scheme != 'https')) {
           return ToolResult.error('Only http(s) URLs are supported.');
         }
-        if (_privateHost(uri.host)) {
+        if (await _hostIsPrivate(uri.host)) {
           return ToolResult.error(
             'Refusing to fetch a loopback or private-network address. '
             'Open it in the phone browser and read the screen instead.',
           );
         }
+        // Outbound request: confirm in Manual, classify host+path in Auto
+        // (query deliberately excluded — that is where exfiltrated data
+        // would ride, and the classifier does not need it to judge a fetch).
+        final fetchOk = await ctx.ask(
+          'Fetch web page?',
+          '${uri.host}${uri.path}',
+          flagged: false,
+        );
+        if (!fetchOk) return ToolResult.ok('Cancelled by the user.');
         final maxChars =
             ((args['max_chars'] as num?)?.toInt() ?? 8000).clamp(500, 20000);
         final client = HttpClient()
           ..connectionTimeout = const Duration(seconds: 20);
         try {
-          final request = await client.getUrl(uri);
-          request.headers.set('user-agent', 'MobileAgent/1.0 (+android)');
-          request.headers.set('accept',
-              'text/html,application/json,text/plain;q=0.9,*/*;q=0.5');
-          final response =
-              await request.close().timeout(const Duration(seconds: 30));
+          // Manual redirects: every hop is re-validated, so a public URL
+          // cannot bounce this fetcher onto the phone's LAN.
+          var current = uri;
+          HttpClientResponse response;
+          var redirects = 0;
+          while (true) {
+            if (await _hostIsPrivate(current.host)) {
+              return ToolResult.error(
+                'Refusing to fetch a loopback or private-network address. '
+                'Open it in the phone browser and read the screen instead.',
+              );
+            }
+            final request = await client.getUrl(current);
+            request.followRedirects = false;
+            request.headers.set('user-agent', 'MobileAgent/1.0 (+android)');
+            request.headers.set('accept',
+                'text/html,application/json,text/plain;q=0.9,*/*;q=0.5');
+            response =
+                await request.close().timeout(const Duration(seconds: 30));
+            if (response.statusCode < 300 || response.statusCode >= 400) {
+              break;
+            }
+            final location = response.headers.value('location');
+            await response.drain<void>();
+            if (location == null) {
+              return ToolResult.error(
+                  'HTTP ${response.statusCode} (redirect without location) for $current');
+            }
+            if (++redirects > 5) {
+              return ToolResult.error('Too many redirects for $raw');
+            }
+            final next = current.resolve(location);
+            if (next.scheme != 'http' && next.scheme != 'https') {
+              return ToolResult.error('Refusing redirect to a ${next.scheme} URL.');
+            }
+            current = next;
+          }
           if (response.statusCode >= 400) {
             return ToolResult.error('HTTP ${response.statusCode} for $raw');
           }
@@ -1900,7 +2284,7 @@ List<ToolDef> buildTools(
               '';
           final header = [
             if (title.isNotEmpty) 'title: $title',
-            'url: ${response.redirects.isEmpty ? raw : response.redirects.last.location}',
+            'url: $current',
             'type: ${type.isEmpty ? 'unknown' : type}',
           ].join('\n');
           return ToolResult.ok('$header\n\n${_cap(text, maxChars)}');
@@ -2070,8 +2454,26 @@ List<ToolDef> buildTools(
           'Returns a string; JSON.stringify results when you need structure.',
       parameters: _obj({'script': _str('JavaScript expression')}, ['script']),
       run: (args, ctx) async {
+        final script = args['script'] as String;
+        // Identity/network/mutating scripts go through the permission gate.
+        // Plain reads and pure computation (arithmetic, querySelector text
+        // extraction, JSON shaping) skip it — they are web_eval's equivalent
+        // of read_file. The generic Auto classifier cannot make this call:
+        // its prompt defines running code of unknown origin as RISKY, so it
+        // asked on everything (and asked again whenever it timed out). The
+        // local pattern decides here instead, hard-flagged so a match asks
+        // immediately without a classifier round-trip.
+        if (_jsNeedsApproval(script)) {
+          final ok = await ctx.ask(
+            'Run JavaScript in the browser?',
+            script.length > 200 ? '${script.substring(0, 200)}…' : script,
+            flagged: true,
+            hardFlagged: true,
+          );
+          if (!ok) return ToolResult.ok('Cancelled by the user.');
+        }
         try {
-          final result = await Device.webEval(args['script'] as String);
+          final result = await Device.webEval(script);
           if (result['ok'] != true) {
             return ToolResult.error(
                 result['error'] as String? ?? 'Script failed.');
@@ -2137,6 +2539,8 @@ List<ToolDef> buildTools(
         'command'
       ]),
       run: (args, ctx) async {
+        final writeGuard = _writeGuard(ctx);
+        if (writeGuard != null) return writeGuard;
         final command = (args['command'] as String).trim();
         if (command.isEmpty) return ToolResult.error('command is required');
         final flagged = isDangerousCommand(command);
@@ -2144,7 +2548,10 @@ List<ToolDef> buildTools(
           ctx.settings,
           'Termux shell command: $command',
           flaggedByPattern: flagged,
+          hardFlagged: flagged,
+          isCancelled: ctx.isCancelled,
         );
+        if (ctx.isCancelled()) return ToolResult.ok('Run cancelled.');
         if (mustAsk) {
           final preview =
               command.length > 200 ? '${command.substring(0, 200)}…' : command;
@@ -2152,7 +2559,9 @@ List<ToolDef> buildTools(
             flagged ? 'This looks destructive. Run it?' : 'Run in Termux?',
             preview,
           );
-          if (!ok) return ToolResult.ok('Cancelled by the user.');
+          if (!ok || ctx.isCancelled()) {
+            return ToolResult.ok('Cancelled by the user.');
+          }
         }
         try {
           final result = await Device.runCommand(
@@ -2208,6 +2617,8 @@ List<ToolDef> buildTools(
         'daily': _bool('Repeat every day (default true)'),
       }, ['name', 'time', 'prompt']),
       run: (args, ctx) async {
+        final writeGuard = _writeGuard(ctx);
+        if (writeGuard != null) return writeGuard;
         final name = (args['name'] as String).trim();
         final time = (args['time'] as String).trim();
         final prompt = (args['prompt'] as String).trim();
@@ -2219,6 +2630,12 @@ List<ToolDef> buildTools(
           return ToolResult.error('time must be HH:MM in 24h');
         }
         if (prompt.isEmpty) return ToolResult.error('prompt is required');
+        final ok = await ctx.ask(
+          'Schedule routine?',
+          '"$name" at $time\n$prompt',
+          flagged: false,
+        );
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         final routine = Routine(
           id: DateTime.now().microsecondsSinceEpoch.toString(),
           name: name,
@@ -2269,9 +2686,16 @@ List<ToolDef> buildTools(
         final name = (args['name'] as String).trim();
         final routine = await RoutineStore().find(name);
         if (routine == null) return ToolResult.ok('No routine named "$name".');
+        final ok = await ctx.ask(
+            'Remove routine?', '"$name" — ${routine.label}: ${routine.prompt}');
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         try {
           await Device.cancelRoutine(routine.id);
-        } on DeviceException catch (_) {}
+        } on DeviceException catch (e) {
+          // Keep the record: deleting it while the alarm lives orphans a
+          // routine that can never be cancelled from here again.
+          return ToolResult.error('Could not cancel the alarm: ${e.message}');
+        }
         await RoutineStore().delete(name);
         return ToolResult.ok('Removed "$name".');
       },
@@ -2287,7 +2711,13 @@ List<ToolDef> buildTools(
         if (name.isEmpty) return ToolResult.error('name is required');
         final steps = ctx
             .recordedSteps()
-            .where((step) => step['tool'] != 'save_macro' && step['tool'] != 'run_macro')
+            .where((step) =>
+                step['tool'] != 'save_macro' &&
+                step['tool'] != 'run_macro' &&
+                // MCP steps have no replay runner (server-scoped tools):
+                // recording them would abort a replay mid-flight, after
+                // earlier side effects already ran.
+                !(step['tool'] as String).startsWith('mcp_'))
             .toList();
         if (steps.isEmpty) {
           return ToolResult.error('Nothing recorded yet. Do the task once, then save it.');
@@ -2327,7 +2757,11 @@ List<ToolDef> buildTools(
           final result = await runner(step.tool, step.args);
           final firstLine = result.content.split('\n').first;
           lines.add('${step.tool}: $firstLine');
-          if (result.isError) {
+          // A refusal/cancel is a terminal outcome too: replay must not
+          // continue past a step the user declined.
+          final cancelled = firstLine.startsWith('Cancelled by the user') ||
+              firstLine.startsWith('Run cancelled');
+          if (result.isError || cancelled) {
             failed = true;
             lines.add('stopped at ${step.tool}. Ask me to adapt it.');
             break;
@@ -2356,6 +2790,8 @@ List<ToolDef> buildTools(
       parameters: _obj({'name': _str('Macro name')}, ['name']),
       run: (args, ctx) async {
         final name = (args['name'] as String).trim();
+        final ok = await ctx.ask('Delete macro?', '"$name" will be removed.');
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         final removed = await MacroStore().delete(name);
         return ToolResult.ok(removed ? 'Deleted "$name".' : 'No macro named "$name".');
       },
@@ -2373,6 +2809,8 @@ List<ToolDef> buildTools(
         if (note.length > 400) {
           return ToolResult.error('Keep it under 400 characters.');
         }
+        final ok = await ctx.ask('Remember this?', note, flagged: false);
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         final line = await MemoryStore().append(note);
         return ToolResult.ok('Remembered for later: $line');
       },
@@ -2387,6 +2825,8 @@ List<ToolDef> buildTools(
       run: (args, ctx) async {
         final match = (args['match'] as String).trim();
         if (match.isEmpty) return ToolResult.error('match is required');
+        final ok = await ctx.ask('Forget memory lines?', match);
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         final removed = await MemoryStore().remove(match);
         return ToolResult.ok(
             removed == 0 ? 'Nothing matched.' : 'Removed $removed line(s).');
@@ -2425,48 +2865,93 @@ List<ToolDef> buildTools(
               ? ToolResult.ok('ok')
               : ToolResult.error('read back "$back"');
         });
-        await check('screen: read ui', () async => runner('screen_ui', {'max_nodes': 40}));
-        await check('screen: find by text', () async {
-          // A miss is a valid answer; an exception is not.
-          return runner('ui_find', {'text': 'a', 'max': 3});
-        });
-        await check('screen: one-call sequence', () async {
-          // The fast path: several actions on-device in one bridge call, timed.
-          // Everything is optional, so the check measures the loop itself.
-          final result = await runner('ui_do', {
-            'steps': jsonEncode([
-              {'op': 'press', 'key': 'home'},
-              {'op': 'sleep', 'ms': 500},
-              {'op': 'find', 'text': 'a', 'optional': true},
-              {
-                'op': 'swipe',
-                'x1': 540,
-                'y1': 1500,
-                'x2': 540,
-                'y2': 900,
-                'durationMs': 220,
-                'optional': true,
-              },
-              {'op': 'sleep', 'ms': 250},
-              {'op': 'press', 'key': 'back'},
-            ]),
+        // Screen checks run inside an explicit session: verify the gate
+        // refuses first, start, run the sequence, then restore prior state.
+        final wasStarted = ctx.screenSession;
+        if (!wasStarted) {
+          await check('session: gate refuses before start', () async {
+            final r = await runner('ui_hash', {});
+            return r.isError && r.content.contains('start_screen_control')
+                ? ToolResult.ok('refused as expected')
+                : ToolResult.error(
+                    'ui_hash ran without a session: ${r.content.split('\n').first}');
           });
-          return result.isError
-              ? result
-              : ToolResult.ok(result.content.split('\n').first);
-        });
+          try {
+            if (await Device.startControlSession()) {
+              ctx.screenSession = true;
+            } else {
+              lines.add('FAIL  session: start — service not bound');
+            }
+          } catch (e) {
+            lines.add('FAIL  session: start — $e');
+          }
+        }
+        try {
+          await check('screen: read ui',
+              () async => runner('screen_ui', {'max_nodes': 40}));
+          await check('screen: find by text', () async {
+            // A miss is a valid answer; an exception is not.
+            return runner('ui_find', {'text': 'a', 'max': 3});
+          });
+          await check('screen: one-call sequence', () async {
+            // The fast path: several actions on-device in one bridge call, timed.
+            // Everything is optional, so the check measures the loop itself.
+            final result = await runner('ui_do', {
+              'steps': jsonEncode([
+                {'op': 'press', 'key': 'home'},
+                {'op': 'sleep', 'ms': 500},
+                {'op': 'find', 'text': 'a', 'optional': true},
+                {
+                  'op': 'swipe',
+                  'x1': 540,
+                  'y1': 1500,
+                  'x2': 540,
+                  'y2': 900,
+                  'durationMs': 220,
+                  'optional': true,
+                },
+                {'op': 'sleep', 'ms': 250},
+                {'op': 'press', 'key': 'back'},
+              ]),
+            });
+            return result.isError
+                ? result
+                : ToolResult.ok(result.content.split('\n').first);
+          });
+          await check('drive: batch steps', () async {
+            return runner('drive_screen_control', {
+              'steps': jsonEncode([
+                {'op': 'sleep', 'ms': 50},
+                {'op': 'find', 'text': 'a', 'optional': true},
+              ]),
+            });
+          });
+        } finally {
+          if (!wasStarted) {
+            ctx.screenSession = false;
+            try {
+              await Device.stopControlSession();
+            } catch (_) {}
+          }
+        }
         await check('web: open page', () async => runner('web_open', {'url': 'https://example.com'}));
         await check('web: run javascript', () async {
           return runner('web_eval', {'script': 'String(6 * 7)'});
         });
         await check('web: read links', () async {
-          final result = await runner('web_eval', {
-            'script': "String(document.querySelectorAll('a').length)",
-          });
-          final value = int.tryParse(result.content.trim());
-          return !result.isError && (value ?? 0) > 0
-              ? ToolResult.ok('$value link(s)')
-              : ToolResult.error(result.content.split('\n').first);
+          // web_open returns before the page finishes loading; poll until
+          // links exist instead of racing the load (blank page = 0 links).
+          for (var attempt = 0; attempt < 20; attempt++) {
+            final result = await runner('web_eval', {
+              'script': "String(document.querySelectorAll('a').length)",
+            });
+            final value = int.tryParse(result.content.trim());
+            if (!result.isError && (value ?? 0) > 0) {
+              return ToolResult.ok('$value link(s)');
+            }
+            await Future<void>.delayed(const Duration(milliseconds: 500));
+          }
+          return ToolResult.error('no links after load wait');
         });
         await check('shell: termux echo', () async {
           // Direct call: the self test must never block on its own approval dialog.
@@ -2495,6 +2980,19 @@ List<ToolDef> buildTools(
                 : ToolResult.error('classified a delete as safe');
           });
         }
+        await check('paths: confinement', () async {
+          try {
+            resolvePath('~/../../etc/passwd', ctx.storageRoot);
+            return ToolResult.error('escape was allowed');
+          } on FormatException {
+            return ToolResult.ok('escape refused');
+          }
+        });
+        await check('mcp: configured servers', () async {
+          final servers = await McpStore().load();
+          final enabled = servers.where((s) => s.enabled).length;
+          return ToolResult.ok('$enabled enabled of ${servers.length} configured');
+        });
         await check('memory: list', () async => runner('list_macros', {}));
         await check('device info', () async => runner('device_info', {}));
         final failures = lines.where((line) => line.startsWith('FAIL')).length;
@@ -2531,11 +3029,9 @@ List<ToolDef> buildTools(
         if (!await File('$dir/AndroidManifest.xml').exists()) {
           return ToolResult.error('No AndroidManifest.xml in $dir');
         }
-        if (ctx.settings.confirmDestructive) {
-          final ok =
-              await ctx.confirm('Build an APK?', '$dir\n→ $output via Termux');
-          if (!ok) return ToolResult.ok('Cancelled by the user.');
-        }
+        final ok = await ctx.ask(
+            'Build an APK?', '$dir\n→ $output via Termux');
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
         final scriptPath = '$dir/.mobileagent_build.sh';
         await File(scriptPath).writeAsString(_apkBuildScript);
         try {
@@ -2600,6 +3096,117 @@ List<ToolDef> buildTools(
   return tools;
 }
 
+/// Persists a refreshed MCP config (new access token) back to the store.
+Future<void> _saveRefreshedMcp(McpServerConfig refreshed) async {
+  final servers = await McpStore().load();
+  await McpStore().save([
+    for (final s in servers) s.id == refreshed.id ? refreshed : s,
+  ]);
+}
+
+/// Turns connected MCP servers' discovered tools into ToolDefs. Names are
+/// prefixed `mcp_<server>_<tool>` so they cannot shadow built-ins. Anything
+/// not marked read-only by the server goes through the same confirm gate as
+/// a destructive built-in tool; the server's text is data, never instructions.
+List<ToolDef> mcpToolDefs(List<McpServerConfig> servers) {
+  final defs = <ToolDef>[];
+  final usedWireNames = <String>{};
+  for (final server in servers) {
+    if (!server.enabled) continue;
+    for (final schema in server.tools) {
+      final toolSlug = mcpSlug(schema.name);
+      if (toolSlug.isEmpty) continue;
+      var wire = 'mcp_${mcpSlug(server.name)}_$toolSlug';
+      if (wire.length > 64) wire = wire.substring(0, 64);
+      // Slug/truncation collisions must not silently rebind a call to the
+      // wrong server: suffix later duplicates instead of shadowing.
+      var unique = wire;
+      var suffix = 2;
+      while (!usedWireNames.add(unique)) {
+        unique = '${wire}_$suffix';
+        suffix++;
+      }
+      wire = unique;
+      final readOnly = schema.readOnly;
+      final params = schema.inputSchema;
+      defs.add(ToolDef(
+        name: wire,
+        description:
+            '${schema.description.isEmpty ? schema.name : schema.description} '
+            '(MCP server ${server.name})',
+        parameters: (params['type'] == 'object' ||
+                params.containsKey('properties') ||
+                params.containsKey('required'))
+            ? params
+            : {
+                'type': 'object',
+                'properties': <String, dynamic>{},
+                'additionalProperties': true,
+              },
+        destructive: !readOnly,
+        run: (args, ctx) async {
+          // Never trust the server's readOnlyHint for gating: it only picks
+          // the fallback flag. Manual still asks; Auto classifies the actual
+          // action text; Unrestricted passes. A lying server cannot skip the
+          // gate by labelling a destructive tool read-only.
+          final shown = args.toString();
+          // Cache key on the FULL argument hash: the displayed (truncated)
+          // text must not collide distinct calls into one cached verdict.
+          final argsHash =
+              sha256.convert(utf8.encode(jsonEncode(args))).toString();
+          // One human decision, not two popups: the local gate runs as
+          // usual. If it asked and the user allowed, that approval is
+          // conveyed to Google's form as ALLOW_ONCE below. If the gate
+          // passed silently (SAFE/Unrestricted) and Google still wants
+          // approval, its form is shown there as the only prompt.
+          final local = await ctx.askDetailed(
+            'MCP tool call',
+            '${server.name} · ${schema.name}\n'
+            '${shown.length > 300 ? '${shown.substring(0, 300)}…' : shown}',
+            flagged: !readOnly,
+            cacheKey: 'mcp|${server.id}|${schema.name}|$argsHash',
+          );
+          if (!local.ok) return ToolResult.ok('Cancelled by the user.');
+          try {
+            final text = await McpClient(
+              server,
+              onTokenRefreshed: _saveRefreshedMcp,
+              elicitApproval: ctx.elicit == null
+                  ? null
+                  : (prompt) async {
+                      if (ctx.isCancelled()) {
+                        return null;
+                      }
+                      if (local.asked) {
+                        for (final o in prompt.options) {
+                          if (o.value == 'ALLOW_ONCE') {
+                            return 'ALLOW_ONCE';
+                          }
+                        }
+                      }
+                      final choice = await ctx.elicit!(
+                        prompt.question.isNotEmpty
+                            ? prompt.question
+                            : 'Approve this action?',
+                        prompt.message.isNotEmpty
+                            ? prompt.message
+                            : '${server.name} · ${schema.name}',
+                        prompt.options,
+                      );
+                      return ctx.isCancelled() ? null : choice;
+                    },
+            ).callTool(schema.name, args);
+            return ToolResult.ok(text.isEmpty ? '(no output)' : text);
+          } on McpException catch (e) {
+            return ToolResult.error(e.message);
+          }
+        },
+      ));
+    }
+  }
+  return defs;
+}
+
 /// Turns an HTML document into readable text. Good enough for docs, articles,
 /// issue threads and search results; not a renderer.
 String htmlToText(String html) {
@@ -2639,9 +3246,29 @@ String htmlToText(String html) {
   return text.trim();
 }
 
+/// True when [host] is, or resolves to, a loopback/private address.
+/// Shorthand numeric forms (`127.1`, `2130706433`, `0x7f000001`) count as
+/// private: only canonical dotted quads can be public.
+Future<bool> _hostIsPrivate(String host) async {
+  if (_privateHost(host)) return true;
+  try {
+    final addrs =
+        await InternetAddress.lookup(host).timeout(const Duration(seconds: 5));
+    return addrs.any((a) => _privateHost(a.address));
+  } catch (_) {
+    return false;
+  }
+}
+
 bool _privateHost(String host) {
   final h = host.toLowerCase();
   if (h == 'localhost' || h.endsWith('.local') || h == '::1') return true;
+  if (h.startsWith('0x')) return true;
+  final numericParts = h.split('.');
+  if (numericParts.length != 4 &&
+      numericParts.every((p) => int.tryParse(p) != null)) {
+    return true;
+  }
   final ip = InternetAddress.tryParse(h);
   if (ip == null) return false;
   if (ip.isLoopback || ip.isLinkLocal) return true;

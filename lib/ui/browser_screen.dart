@@ -18,6 +18,7 @@ class BrowserScreen extends StatefulWidget {
 class _BrowserScreenState extends State<BrowserScreen> {
   late final WebViewController _controller;
   final TextEditingController _url = TextEditingController();
+  final FocusNode _urlFocus = FocusNode();
   double _progress = 0;
   bool _canBack = false;
   bool _canForward = false;
@@ -37,7 +38,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             if (!mounted) return;
             setState(() {
               _current = url;
-              _url.text = url;
+              if (!_urlFocus.hasFocus) _url.text = url;
               _progress = 0.05;
             });
           },
@@ -52,7 +53,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             if (!mounted) return;
             setState(() {
               _current = url;
-              _url.text = url;
+              if (!_urlFocus.hasFocus) _url.text = url;
               _canBack = back;
               _canForward = forward;
               _progress = 0;
@@ -69,6 +70,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   void dispose() {
+    _urlFocus.dispose();
     _url.dispose();
     super.dispose();
   }
@@ -77,10 +79,14 @@ class _BrowserScreenState extends State<BrowserScreen> {
     var text = raw.trim();
     if (text.isEmpty) return;
     final uri = Uri.tryParse(text);
-    if (uri == null || !uri.hasScheme) {
-      text = text.contains('.') && !text.contains(' ')
-          ? 'https://$text'
-          : 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
+    final hasWebScheme =
+        uri != null && (uri.scheme == 'http' || uri.scheme == 'https');
+    if (!hasWebScheme) {
+      text = text.startsWith('localhost')
+          ? 'http://$text'
+          : text.contains('.') && !text.contains(' ')
+              ? 'https://$text'
+              : 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
     }
     FocusScope.of(context).unfocus();
     await _controller.loadRequest(Uri.parse(text));
@@ -88,7 +94,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
+    return PopScope(
+      canPop: !_canBack,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (!didPop) await _controller.goBack();
+      },
+      child: Scaffold(
       backgroundColor: kInk,
       appBar: AppBar(
         titleSpacing: 8,
@@ -107,12 +118,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
               Expanded(
                 child: TextField(
                   controller: _url,
+                  focusNode: _urlFocus,
                   style: TextStyle(fontSize: 13, color: kText),
                   keyboardType: TextInputType.url,
                   textInputAction: TextInputAction.go,
                   decoration: InputDecoration(
                     isDense: true,
+                    filled: false,
                     border: InputBorder.none,
+                    enabledBorder: InputBorder.none,
+                    focusedBorder: InputBorder.none,
                     hintText: 'Search or enter address',
                     hintStyle: TextStyle(fontSize: 13, color: kDim),
                   ),
@@ -185,6 +200,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

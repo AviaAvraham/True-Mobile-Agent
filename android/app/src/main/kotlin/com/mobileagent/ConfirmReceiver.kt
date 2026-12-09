@@ -13,6 +13,9 @@ import android.os.Build
 class ConfirmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val allow = intent.getBooleanExtra("allow", false)
+        // The answer is being delivered: take the ongoing notification down
+        // with it instead of leaving a stale Allow/Deny pair in the shade.
+        ConfirmNotifier.cancel(context)
         val forward = Intent(ACTION_CONFIRM)
             .setPackage(context.packageName)
             .putExtra("allow", allow)

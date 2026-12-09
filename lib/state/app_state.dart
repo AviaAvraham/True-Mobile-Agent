@@ -15,18 +15,25 @@ import '../core/store.dart';
 import '../ui/theme.dart';
 
 class PendingConfirm {
-  PendingConfirm(this.title, this.body, this.completer);
+  PendingConfirm(this.title, this.body, this.completer, {this.options});
 
   final String title;
   final String body;
-  final Completer<bool> completer;
+  final Completer<String?> completer;
+
+  /// Server offered choices (form elicitation); null = legacy Allow/Cancel.
+  final List<({String value, String label})>? options;
 }
 
 class QueuedMessage {
-  const QueuedMessage(this.text, this.images);
+  const QueuedMessage(this.text, this.images, {this.threadId = ''});
 
   final String text;
   final List<Attachment> images;
+
+  /// Thread the message was typed in. Queue drainage only delivers to its
+  /// own thread — a mid-run thread switch must not steal it into another chat.
+  final String threadId;
 }
 
 class AppState extends ChangeNotifier {
@@ -69,6 +76,14 @@ class AppState extends ChangeNotifier {
   /// changed. Unlike the dialog hook it survives a fire: a multi-step
   /// hand-off (MIUI's gallery trip) can change the state more than once.
   void Function()? permStateHook;
+
+  /// Prompt received from outside the app (Tasker/adb/another app), awaiting
+  /// the user's Run/Discard tap in chat. Never auto-sent: external text does
+  /// not get the agent's authority without a human in the loop.
+  String? pendingExternalPrompt;
+
+  /// Threads deleted while a run could still persist them back to disk.
+  final Set<String> _deletedThreadIds = {};
 
   /// Native push: the system runtime-permission dialog was answered. The
   /// row that armed the hook finishes its grant loop; nothing happens when
@@ -201,7 +216,11 @@ class AppState extends ChangeNotifier {
     memory = await MemoryStore().read();
     try {
       final pending = await Device.takePrompt();
-      if (pending != null && !running) unawaited(send(pending));
+      if (pending != null) {
+        // Held for explicit Run/Discard in chat — never auto-sent, and never
+        // dropped just because a run is live (the old drain lost those).
+        pendingExternalPrompt = pending;
+      }
     } catch (_) {}
     notifyListeners();
   }
@@ -317,7 +336,7 @@ class AppState extends ChangeNotifier {
     final waiting = pending;
     if (waiting != null) {
       pending = null;
-      if (!waiting.completer.isCompleted) waiting.completer.complete(false);
+      if (!waiting.completer.isCompleted) waiting.completer.complete(null);
     }
     if (!running) return;
     _runToken++;
@@ -337,7 +356,8 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> deleteThread(String id) async {
-    if (thread.id == id) await _cancelRun();
+    _deletedThreadIds.add(id);
+    if (thread.id == id || _runThread?.id == id) await _cancelRun();
     await _store.delete(id);
     threads = await _store.list();
     if (thread.id == id) {
@@ -355,29 +375,54 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty && images.isEmpty) return;
 
     // Claim the run before any await, so a double tap cannot start two engines.
+    // Capture the target thread now: switching chats during the awaits below
+    // must not run the new thread with this message stranded in the old one.
+    final targetThread = thread;
     running = true;
-    thread.messages.add(ChatMessage(
+    targetThread.messages.add(ChatMessage(
       id: _newId(),
       role: Role.user,
       text: trimmed,
       images: images,
     ));
-    if (thread.title == 'New chat') {
-      thread.title = trimmed.isEmpty ? 'Image' : trimmed;
-      if (thread.title.length > 42) {
-        thread.title = '${thread.title.substring(0, 42)}...';
+    if (targetThread.title == 'New chat') {
+      targetThread.title = trimmed.isEmpty ? 'Image' : trimmed;
+      if (targetThread.title.length > 42) {
+        targetThread.title = '${targetThread.title.substring(0, 42)}...';
       }
     }
     notifyListeners();
     if (!allFiles || !screenControl) await refresh();
-    await _persist();
+    await _persistThread(targetThread);
+    if (!identical(thread, targetThread)) {
+      // The user switched chats while this send was being prepared. The
+      // message stays persisted in its own thread; release the run claim
+      // (and drain anything queued for the now-current thread) instead of
+      // stranding `running` true forever.
+      running = false;
+      notifyListeners();
+      _drainQueue();
+      return;
+    }
     await _run();
   }
 
   /// Queues a message for when the current run finishes (steer-lite).
   void queue(String text, {List<Attachment> images = const []}) {
     if (text.trim().isEmpty && images.isEmpty) return;
-    queued = [...queued, QueuedMessage(text, images)];
+    queued = [...queued, QueuedMessage(text, images, threadId: thread.id)];
+    notifyListeners();
+  }
+
+  void runExternalPrompt() {
+    final prompt = pendingExternalPrompt;
+    pendingExternalPrompt = null;
+    notifyListeners();
+    if (prompt != null) unawaited(send(prompt));
+  }
+
+  void dismissExternalPrompt() {
+    pendingExternalPrompt = null;
     notifyListeners();
   }
 
@@ -391,9 +436,12 @@ class AppState extends ChangeNotifier {
   /// Hands the oldest queued message to a live run. The app adds the bubble to
   /// the run's transcript; the engine puts it after the current tool batch.
   ChatMessage? takeQueuedForRun() {
-    if (queued.isEmpty) return null;
-    final next = queued.first;
-    queued = queued.sublist(1);
+    final targetId = (_runThread ?? thread).id;
+    final index =
+        queued.indexWhere((q) => q.threadId.isEmpty || q.threadId == targetId);
+    if (index < 0) return null;
+    final next = queued[index];
+    queued = [...queued]..removeAt(index);
     final message = ChatMessage(
       id: _newId(),
       role: Role.user,
@@ -418,29 +466,44 @@ class AppState extends ChangeNotifier {
       queue(text, images: images);
       return;
     }
-    final index = thread.messages.indexWhere((message) => message.id == id);
+    // Capture the thread like send() does: switching chats during the
+    // persist below must not run the new thread with this edit stranded.
+    final targetThread = thread;
+    final index =
+        targetThread.messages.indexWhere((message) => message.id == id);
     if (index < 0) return;
-    final original = thread.messages[index];
-    thread.messages.removeRange(index, thread.messages.length);
-    thread.messages.add(original.copyWith(
+    final original = targetThread.messages[index];
+    targetThread.messages.removeRange(index, targetThread.messages.length);
+    targetThread.messages.add(original.copyWith(
       text: trimmed,
       images: images,
       edited: true,
     ));
+    running = true;
     notifyListeners();
-    await _persist();
+    await _persistThread(targetThread);
+    if (!identical(thread, targetThread)) {
+      running = false;
+      notifyListeners();
+      _drainQueue();
+      return;
+    }
     await _run();
   }
 
   void _drainQueue() {
     if (queued.isEmpty || running) return;
-    final next = queued.first;
-    queued = queued.sublist(1);
+    final index =
+        queued.indexWhere((q) => q.threadId.isEmpty || q.threadId == thread.id);
+    if (index < 0) return;
+    final next = queued[index];
+    queued = [...queued]..removeAt(index);
     unawaited(send(next.text, images: next.images));
   }
 
   Future<void> retryLast() async {
     if (running) return;
+    running = true;
     while (
         thread.messages.isNotEmpty && thread.messages.last.role != Role.user) {
       thread.messages.removeLast();
@@ -453,7 +516,7 @@ class AppState extends ChangeNotifier {
     final waiting = pending;
     if (waiting != null) {
       pending = null;
-      if (!waiting.completer.isCompleted) waiting.completer.complete(false);
+      if (!waiting.completer.isCompleted) waiting.completer.complete(null);
     }
     _runToken++;
     running = false;
@@ -507,7 +570,17 @@ class AppState extends ChangeNotifier {
       await Device.armControlIndicator();
     } catch (_) {}
     final hooks = AgentHooks(
-      settings: () async => effective,
+      // Recomputed per call from the live fields, so a settings change made
+      // mid-run (composer chip or Settings) reaches the permission gate on
+      // the next tool batch instead of the next message.
+      settings: () async {
+        try {
+          final overrides = await RuntimeConfig.read();
+          return RuntimeConfig.apply(settings, overrides);
+        } catch (_) {
+          return effective;
+        }
+      },
       append: (message) {
         if (token != _runToken) return;
         runThread.messages.add(message);
@@ -525,6 +598,7 @@ class AppState extends ChangeNotifier {
         setStatus(value);
       },
       confirm: requestConfirm,
+      elicit: requestElicit,
       isCancelled: () => token != _runToken,
       onChanged: () => notifySoon(),
       sessionId: runThread.id,
@@ -537,7 +611,6 @@ class AppState extends ChangeNotifier {
     } finally {
       // A superseded run must not touch the current one's state or the service.
       if (token == _runToken) {
-        running = false;
         status = null;
         for (var i = 0; i < runThread.messages.length; i++) {
           if (runThread.messages[i].streaming) {
@@ -551,37 +624,102 @@ class AppState extends ChangeNotifier {
         try {
           await Device.hideControlIndicator();
         } catch (_) {}
+        try {
+          await Device.stopControlSession();
+        } catch (_) {}
         memory = await MemoryStore().read();
         await _persistThread(runThread);
+        // Clear running only after cleanup finishes: clearing it before the
+        // awaits lets a fresh send start a run that this finally then stops.
+        running = false;
         if (identical(runThread, thread)) notifyListeners();
         _drainQueue();
       }
     }
   }
 
-  Future<bool> requestConfirm(String title, String body) async {
+  Future<String?> _requestPending(
+    String title,
+    String body, {
+    List<({String value, String label})>? options,
+    bool notify = true,
+  }) async {
     // Only one dialog can exist; a displaced engine gets a definite "no".
     final displaced = pending;
     if (displaced != null && !displaced.completer.isCompleted) {
-      displaced.completer.complete(false);
+      displaced.completer.complete(null);
     }
-    final completer = Completer<bool>();
-    pending = PendingConfirm(title, body, completer);
+    final completer = Completer<String?>();
+    pending = PendingConfirm(title, body, completer, options: options);
     notifyListeners();
-    unawaited(Device.notifyConfirm(title, body).catchError((_) {}));
+    if (notify) {
+      unawaited(Device.notifyConfirm(title, body).catchError((_) {}));
+    }
+    // Fail closed: an unanswered confirm (lost push, stale dialog) must not
+    // strand the run forever.
+    final timer = Timer(const Duration(minutes: 2), () {
+      if (identical(pending?.completer, completer)) {
+        pending = null;
+        if (!completer.isCompleted) completer.complete(null);
+        notifyListeners();
+      }
+    });
     final answer = await completer.future;
-    unawaited(Device.dismissConfirm().catchError((_) {}));
+    timer.cancel();
+    if (notify) {
+      unawaited(Device.dismissConfirm().catchError((_) {}));
+    }
     if (pending?.completer == completer) pending = null;
     notifyListeners();
     return answer;
   }
 
-  void answerConfirm(bool allow) {
+  Future<bool> requestConfirm(String title, String body) async {
+    return (await _requestPending(title, body)) == 'allow';
+  }
+
+  /// Server-driven approval form: returns the chosen option value, or null
+  /// when dismissed. Never auto-answered — only the dialog host answers.
+  Future<String?> requestElicit(
+    String title,
+    String body,
+    List<({String value, String label})> options,
+  ) =>
+      _requestPending(title, body, options: options, notify: false);
+
+  void answerPending(String? value) {
     final current = pending;
     if (current == null) return;
     pending = null;
-    if (!current.completer.isCompleted) current.completer.complete(allow);
+    if (!current.completer.isCompleted) current.completer.complete(value);
     notifyListeners();
+  }
+
+  /// Legacy bool answers (shade notification): map onto the pending ask —
+  /// first offered choice on allow, the deny choice (or cancel) on refuse.
+  void answerConfirm(bool allow) {
+    final current = pending;
+    if (current == null) return;
+    final options = current.options;
+    if (options == null) {
+      answerPending(allow ? 'allow' : 'deny');
+      return;
+    }
+    if (allow) {
+      var first = options.first.value;
+      for (final o in options) {
+        if (o.value == 'ALLOW_ONCE') first = o.value;
+      }
+      answerPending(first);
+      return;
+    }
+    var deny = 'deny';
+    for (final o in options) {
+      if (o.value == 'DENY_ONCE') {
+        deny = o.value;
+      }
+    }
+    answerPending(deny);
   }
 
   Future<void> _persist() async {
@@ -594,6 +732,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _persistThread(ChatThread target) async {
+    if (_deletedThreadIds.contains(target.id)) return;
     try {
       if (target.messages.isEmpty) return;
       await _store.save(target);

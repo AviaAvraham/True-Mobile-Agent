@@ -13,7 +13,6 @@ When an item is done, delete it here and add the evidence to the work log.
 - [ ] Speech-to-text is completely broken. Fix it.
   Last known state: the async rewrite reached Google's recogniser but never returned a transcript;
   the main phone's offline language pack was not downloaded.
-- [ ] Opening and closing the chat menu triggers the keyboard. Bug.
 - [ ] If possible, make model selection in Settings and model selection from the chat open the same menu.
 - [ ] I've made changes to screen control. Test how they work and whether they're sufficiently fast and accurate.
 
@@ -35,8 +34,7 @@ Code, tests and install are done; the run stopped at the Go weekly limit.
   copyable `appops set --uid … default && appops set … allow` line; the row stays
   honest while the permission is off. The media row's runtime dialog closes its loop
   through the native answer push (row flipped to granted within 2 s of the answer).
-  Shizuku is not installed on the Poco, so the in-app `grantPermission` shell path ran
-  only against the same commands via adb; it still needs one live Shizuku proof.
+  The adb lines in the explain sheets are the supported fallback.
 - [~] Pencil edit → send: replaces the message, marks it edited, drops later answers, runs again.
 - [~] Queue injection: a message sent mid-run shows as a user bubble after the current tool batch.
 - [~] Permission modes: a live verdict from the auto-mode classifier.
@@ -55,6 +53,10 @@ Code, tests and install are done; the run stopped at the Go weekly limit.
 
 ## Later
 
-- [ ] Calendar phase 2: OAuth (Google Cloud project, installed-app client, AppAuth) for writes,
-  Gmail, Drive, GitHub. Tokens encrypted at rest, revocable, never shown to the model.
+- [~] MCP OAuth sign-in built (guided Client ID setup + PKCE loopback sign-in, refresh
+  tokens stored on-device, never shown to the model); needs one live proof with a real
+  Google Cloud project.
 - [ ] Calendar writes through the permission-mode gate.
+- Self-update was deliberately removed (2026-12-09; it was never pushed). Installs go
+  through Android Studio/adb. Don't re-add an update feed without a real release
+  signing key — the old one signed with the debug key.

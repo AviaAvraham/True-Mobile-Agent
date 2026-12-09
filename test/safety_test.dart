@@ -167,8 +167,7 @@ void main() {
       expect(ask, isTrue);
     });
 
-    test('auto mode: classifier failure falls back to the local flag',
-        () async {
+    test('auto mode: classifier failure fails closed (asks)', () async {
       PermissionGate.classifierOverride = (settings, action) async => null;
       final gate = _settings(mode: PermissionMode.auto);
       expect(
@@ -179,7 +178,7 @@ void main() {
       expect(
         await PermissionGate.shouldAsk(gate, 'Termux shell command: ls',
             flaggedByPattern: false),
-        isFalse,
+        isTrue,
       );
     });
   });
@@ -318,7 +317,7 @@ void main() {
       final ctx = _context(_settings(), spy);
       final result = await _tool('delete_path').run({'path': '/'}, ctx);
       expect(result.isError, isTrue);
-      expect(result.content, contains('Refusing to delete'));
+      expect(result.content, contains('outside the shared-storage root'));
       expect(spy.asks, isEmpty);
     });
 
@@ -338,6 +337,62 @@ void main() {
       expect(resolvePath('~/DCIM', root), '$root/DCIM');
       expect(resolvePath('notes/todo.txt', root), '$root/notes/todo.txt');
       expect(resolvePath('~/notes/../todo.txt', root), '$root/todo.txt');
+    });
+
+    test('resolvePath refuses the app sandbox and the filesystem root', () {
+      // The whole point of confinement: prefs hold provider keys + MCP
+      // tokens, and file tools must not be able to reach them by path.
+      expect(
+        () => resolvePath(
+            '/data/data/com.mobileagent/shared_prefs/flutter_shared_preferences.xml',
+            _storageRoot),
+        throwsFormatException,
+      );
+      expect(
+        () => resolvePath('/storage/emulated/0/../../data/x', '/storage/emulated/0'),
+        throwsFormatException,
+      );
+      expect(() => resolvePath('/', _storageRoot), throwsFormatException);
+      expect(() => resolvePath('/system/build.prop', _storageRoot),
+          throwsFormatException);
+      expect(() => resolvePath('~/../../../etc/passwd', _storageRoot),
+          throwsFormatException);
+    });
+  });
+
+  group('write guards', () {
+    test('run_command is blocked entirely when writes are off', () async {
+      final spy = _ConfirmSpy(true);
+      final ctx = _context(_settings(allowWrites: false), spy);
+      final result = await _tool('run_command')
+          .run({'command': 'ls'}, ctx);
+      expect(result.isError, isTrue);
+      expect(result.content, contains('Writes are disabled'));
+      expect(spy.asks, isEmpty);
+    });
+
+    test('add_routine is blocked when writes are off', () async {
+      final spy = _ConfirmSpy(true);
+      final ctx = _context(_settings(allowWrites: false), spy);
+      final result = await _tool('add_routine').run(
+        {'name': 'morning', 'time': '07:00', 'prompt': 'brief me'},
+        ctx,
+      );
+      expect(result.isError, isTrue);
+      expect(result.content, contains('Writes are disabled'));
+    });
+
+    test('build_apk goes through the permission gate (Manual asks)',
+        () async {
+      final proj = Directory('$_fsBase\\w\\proj')..createSync(recursive: true);
+      File('${proj.path}\\AndroidManifest.xml').writeAsStringSync('<manifest/>');
+      final spy = _ConfirmSpy(false);
+      final ctx = _context(_settings(mode: PermissionMode.manual), spy);
+      final result = await _tool('build_apk')
+          .run({'project_dir': '~/proj'}, ctx);
+      expect(result.content, contains('Cancelled by the user'));
+      expect(spy.asks, hasLength(1));
+      expect(spy.asks.single, contains('Build an APK?'));
     });
   });
 }

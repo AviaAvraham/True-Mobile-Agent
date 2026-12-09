@@ -32,12 +32,31 @@ class A11yService : AccessibilityService() {
     }
 
     override fun onDestroy() {
-        hideIndicator()
+        // Drop the view only. hideIndicator() would also clear the
+        // companion replay flags (overlayVisible/suppressed), and MIUI
+        // destroys and rebinds this service mid-session — every
+        // `uiautomator dump` does it — so clearing them here made the
+        // bar vanish for good on the first rebind instead of being
+        // replayed by restoreIfRunning on the next bind.
+        removeBarViewOnly()
         if (instance === this) instance = null
         super.onDestroy()
     }
 
-    override fun onAccessibilityEvent(event: AccessibilityEvent?) = Unit
+    override fun onAccessibilityEvent(event: AccessibilityEvent?) {
+        // The window changed under a live session (the agent opened another
+        // app, a sheet came up, the keyboard moved the composer): the auto
+        // dock has to follow, or it ends up sitting on the new screen's
+        // bottom buttons. A dragged bar (barBottomY >= 0) never moves here.
+        if (event == null || !controlSession || statusBarView == null || barBottomY >= 0) return
+        val type = event.eventType
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOWS_CHANGED
+        ) {
+            return
+        }
+        scheduleAutoRedock()
+    }
 
     override fun onInterrupt() = Unit
 
@@ -117,14 +136,46 @@ class A11yService : AccessibilityService() {
 
     // ---- control indicator ------------------------------------------------
 
-    private var indicator: android.view.View? = null
-    private var border: android.view.View? = null
-    private var stopButton: android.view.View? = null
+    // Written on the main thread (bar lifecycle), read on bridge threads
+    // (gesture stop-rect check): volatile so a gesture never races a stale
+    // null and lands on the bar.
+    @Volatile
+    private var statusBarView: android.view.View? = null
+    private var stopButtonView: android.view.View? = null
+    private var statusView: android.widget.TextView? = null
+    private var recentView: android.widget.TextView? = null
+    @Volatile
     private var stopRect: android.graphics.Rect? = null
+    private var barParamsField: WindowManager.LayoutParams? = null
+    private var barLayoutListener:
+        android.view.ViewTreeObserver.OnGlobalLayoutListener? = null
+    @Volatile
+    private var controlSession = false
     /** Set on hide so a late/parallel tool cannot raise the overlay again. */
     @Volatile
     private var suppressed = false
+
+    /** One injected gesture at a time; see [dispatch]. */
+    private val dispatchBusy =
+        java.util.concurrent.atomic.AtomicBoolean(false)
+
+    @Volatile
+    private var dispatchStartedAtMs = 0L
+
     private val ui = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** True while a delayed auto-redock is queued; coalesces event storms. */
+    private var autoDockScheduled = false
+
+    @Volatile
+    private var lastAutoDockAtMs = 0L
+
+    /** One interactive node found by the bottom-chrome scan. */
+    private class ChromeNode(
+        val rect: android.graphics.Rect,
+        val inScroll: Boolean,
+        val editable: Boolean,
+    )
 
     /** Clear the stop suppression; the pill appears on the first real gesture. */
     fun armIndicator() {
@@ -134,149 +185,504 @@ class A11yService : AccessibilityService() {
         // noise. showIndicator() is called by every gesture instead.
     }
 
-    fun showIndicator(label: String = "Mobile Agent is working") {
-        if (suppressed) return
-        overlayVisible = true
-        // Views need a Looper; gestures call this from the bridge thread.
+    fun startControlSession() {
+        suppressed = false
+        controlSession = true
+        sessionWanted = true
+        synchronized(recentActions) { recentActions.clear() }
+        barX = -1
+        barBottomY = -1
+        showIndicator("Screen control on")
+    }
+
+    fun stopControlSession() {
+        val wasActive = controlSession
+        controlSession = false
+        sessionWanted = false
+        hideIndicator()
+        // Stopping (by button, tool, or run end) always brings the app
+        // forward so the user sees what the agent wrote / is writing.
+        if (wasActive) bringAppFront()
+    }
+
+    private fun bringAppFront() {
+        try {
+            val intent = android.content.Intent(this, MainActivity::class.java).apply {
+                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun recordRecent(label: String) {
+        val t = label.trim()
+        if (t.isEmpty() || t == "Mobile Agent is working") return
+        val text: String
+        synchronized(recentActions) {
+            if (recentActions.firstOrNull() == t) return
+            recentActions.addFirst(t)
+            while (recentActions.size > 2) recentActions.removeLast()
+            text = recentActions.joinToString("\n") { "• $it" }
+        }
+        // Callers run on the bridge thread; the views belong to the main
+        // thread. Touching them here threw CalledFromWrongThreadException
+        // and aborted the drive call mid-sequence.
         ui.post {
-            if (indicator != null) return@post
-            val size = realScreenSize()
+            recentView?.text = text
+            recentView?.visibility = android.view.View.VISIBLE
+        }
+    }
 
-            val view = TextView(this).apply {
-                setText(label)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(Color.parseColor("#E9EBF0"))
-                setPadding(dp(14), dp(8), dp(14), dp(8))
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(40).toFloat()
-                    setColor(Color.parseColor("#F21B1E24"))
-                    setStroke(dp(1), Color.parseColor("#FF8A3D"))
-                }
-            }
-
-            val params = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                // Never touchable: injected gestures must pass through, and the
-                // agent must not be able to tap its own Stop control.
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-                y = dp(48)
-            }
-
-            val frame = android.view.View(this).apply {
-                background = GradientDrawable().apply {
-                    setColor(Color.TRANSPARENT)
-                    setStroke(dp(3), Color.parseColor("#B3FF8A3D"))
-                }
-            }
-            val frameParams = WindowManager.LayoutParams(
-                size.first,
-                size.second,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-            }
-
-            val stop = TextView(this).apply {
-                setText("■")
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-                setTextColor(Color.parseColor("#E9EBF0"))
-                gravity = Gravity.CENTER
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#F2B3261E"))
-                    setStroke(dp(1), Color.parseColor("#FF8A3D"))
-                }
-                isClickable = true
-                setOnClickListener {
-                    onStopRequested?.invoke()
-                    hideIndicator()
-                }
-            }
-            val sizePx = dp(44)
-            val stopParams = WindowManager.LayoutParams(
-                sizePx,
-                sizePx,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                // Absolute left offset keeps the hit rect right in RTL locales.
-                gravity = Gravity.TOP or Gravity.LEFT
-                x = size.first - dp(12) - sizePx
-                y = dp(48)
-            }
-
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val added = ArrayList<android.view.View>(3)
+    /**
+     * Top edge (screen px) of the active window's bottom chrome: the band of
+     * interactive elements anchored at the bottom of the app window (a chat
+     * composer, a tab bar, a dialog's buttons, a bottom toolbar). This is
+     * the line the bar must never cross in its default position.
+     *
+     * The scan takes the bottommost interactive row, then grows the band
+     * upward only across rows that touch it and are fixed chrome rather
+     * than scrolled content: a row outside any scroll container (the field
+     * above the composer buttons, a stacked dialog button, a mini-player
+     * above a tab bar), an editable, or several controls side by side.
+     * A single full-width row inside a scroll container stops the growth,
+     * so a list's rows do not pull the band up the whole screen; the
+     * bottom row itself is still protected.
+     *
+     * Returns -1 when the window was read and has no bottom chrome (the
+     * lowest interactive element ends above the lower half of the screen,
+     * or there is none), and -2 when the window cannot be read yet (no
+     * active window mid-transition) so callers keep the current spot
+     * instead of jumping to a fallback. When the keyboard is the active
+     * window, the keyboard's top edge is the chrome top.
+     */
+    private fun bottomChromeTopY(screenW: Int, screenH: Int): Int {
+        try {
             try {
-                wm.addView(frame, frameParams); added.add(frame)
-                wm.addView(view, params); added.add(view)
-                wm.addView(stop, stopParams); added.add(stop)
-                border = frame
-                indicator = view
-                stopButton = stop
-                // Agent taps inside this square are refused rather than swallowed.
-                stopRect = android.graphics.Rect(
-                    size.first - dp(12) - sizePx,
-                    dp(48),
-                    size.first - dp(12),
-                    dp(48) + sizePx,
-                )
-            } catch (t: Throwable) {
-                android.util.Log.e("MobileAgent", "control indicator failed: ${t.message}", t)
-                for (v in added) {
-                    try {
-                        wm.removeView(v)
-                    } catch (_: Throwable) {
+                val active = windows.firstOrNull { it.isActive }
+                if (active != null &&
+                    active.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                ) {
+                    val root = rootInActiveWindow ?: return -2
+                    val r = android.graphics.Rect()
+                    root.getBoundsInScreen(r)
+                    return if (r.top > 0) r.top else -2
+                }
+            } catch (_: Throwable) {
+            }
+            val root = rootInActiveWindow ?: return -2
+            val candidates = ArrayList<ChromeNode>()
+
+            fun walk(node: AccessibilityNodeInfo, inScroll: Boolean, depth: Int) {
+                if (depth > 45) return
+                val scrollHere = inScroll || node.isScrollable
+                if (node.isEnabled &&
+                    (node.isClickable || node.isEditable ||
+                        node.isLongClickable || node.isCheckable)
+                ) {
+                    val r = android.graphics.Rect()
+                    node.getBoundsInScreen(r)
+                    if (!r.isEmpty && r.height() in dp(20)..(screenH * 2 / 5)) {
+                        candidates.add(ChromeNode(r, scrollHere, node.isEditable))
                     }
                 }
-                indicator = null
-                border = null
-                stopButton = null
+                for (i in 0 until node.childCount) {
+                    val child = node.getChild(i) ?: continue
+                    walk(child, scrollHere, depth + 1)
+                }
+            }
+            walk(root, false, 0)
+            if (candidates.isEmpty()) return -1
+            val bottomEdge = candidates.maxOf { it.rect.bottom }
+            if (bottomEdge < screenH * 45 / 100) return -1
+            val rowTol = dp(24)
+            var clusterTop = candidates
+                .filter { it.rect.bottom >= bottomEdge - rowTol }
+                .minOf { it.rect.top }
+            var guard = 0
+            while (guard++ < 3) {
+                val above = candidates.filter {
+                    it.rect.bottom >= clusterTop - rowTol &&
+                        it.rect.bottom <= clusterTop + rowTol &&
+                        it.rect.top < clusterTop - dp(12)
+                }
+                if (above.isEmpty()) break
+                // Narrow rows are popups/menus anchored to a control (the
+                // attach menu above the composer): climbing them makes the
+                // bar jump up when a menu opens and strand it there when
+                // the menu closes without a window-state event. Fixed
+                // chrome rows (composer field, mini-player, stacked dialog
+                // buttons) span most of the screen width.
+                val span = above.maxOf { it.rect.right } - above.minOf { it.rect.left }
+                if (span < screenW * 60 / 100) break
+                val sideBySide = above.size >= 2 &&
+                    above.maxOf { it.rect.centerX() } -
+                    above.minOf { it.rect.centerX() } > screenW * 15 / 100
+                if (!sideBySide && above.none { it.editable } &&
+                    above.all { it.inScroll }
+                ) {
+                    break
+                }
+                val newTop = above.minOf { it.rect.top }
+                if (bottomEdge - newTop > dp(220)) break
+                clusterTop = newTop
+            }
+            return clusterTop
+        } catch (_: Throwable) {
+            return -2
+        }
+    }
+
+    /**
+     * params.y (distance from the screen bottom, Gravity.BOTTOM) for the
+     * auto dock: the bar's bottom edge sits [dp] above the bottom chrome's
+     * top edge, or just above the screen bottom when the window has no
+     * bottom chrome. Null when the active window cannot be read yet.
+     * [barBottomY] in the companion is the on/off switch: -1 = auto,
+     * >= 0 = the user dragged the bar here and it stays put.
+     */
+    private fun autoDockBottomY(screenW: Int, screenH: Int, barHeight: Int): Int? {
+        val top = bottomChromeTopY(screenW, screenH)
+        if (top == -2) return null
+        val desiredBottom = if (top >= 0) top - dp(8) else screenH - dp(12)
+        val maxY = (screenH - barHeight - dp(24)).coerceAtLeast(0)
+        return (screenH - desiredBottom).coerceIn(0, maxY)
+    }
+
+    /** Move the bar to the auto-dock spot for the current window. UI thread. */
+    private fun redockIfAuto() {
+        if (!controlSession || barBottomY >= 0) return
+        val bar = statusBarView ?: return
+        val params = barParamsField ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastAutoDockAtMs < 350) return
+        lastAutoDockAtMs = now
+        val size = realScreenSize()
+        // Rotation keeps this activity running: a width frozen at creation
+        // can exceed the new display width. Correct it here too.
+        val wantW = (size.first - dp(24)).coerceAtLeast(dp(160))
+        var layoutDirty = false
+        if (params.width != wantW) {
+            params.width = wantW
+            params.x = params.x.coerceIn(0, (size.first - wantW).coerceAtLeast(0))
+            layoutDirty = true
+        }
+        val barH = if (bar.height > 0) bar.height else dp(72)
+        val desired = autoDockBottomY(size.first, size.second, barH) ?: return
+        if (!layoutDirty && kotlin.math.abs(desired - params.y) <= dp(4)) return
+        params.y = desired
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            wm.updateViewLayout(bar, params)
+            bar.post { updateOverlayRect(bar) }
+        } catch (t: Throwable) {
+            android.util.Log.e("MobileAgent", "control bar redock failed: ${t.message}", t)
+        }
+    }
+
+    private fun scheduleAutoRedock() {
+        if (autoDockScheduled) return
+        autoDockScheduled = true
+        // Delay so the new window's tree has settled before it is scanned.
+        ui.postDelayed({
+            autoDockScheduled = false
+            redockIfAuto()
+        }, 600)
+    }
+
+    /**
+     * Bottom status bar, one touchable window:
+     * - full-width slim bar. Its DEFAULT position is auto-docked just above
+     *   the active window's bottom chrome (see [bottomChromeTopY]), never
+     *   flush with the screen bottom: flush only missed the app's buttons
+     *   while the system nav inset happened to be taller than the bar, and
+     *   covered the composer/tab bar on gesture-nav devices where it is
+     *   not. Docking above the chrome covers a strip of scrolled content
+     *   instead of controls, and the dock follows the window until the
+     *   user drags the bar, which fixes the position for the session;
+     * - the whole bar is the drag handle (every child shares the handler)
+     *   and carries the Stop button at its trailing end: a tap there stops,
+     *   anywhere else is drag-only. No pause state exists;
+     * - [stopRect] tracks the whole bar so agent taps/swipes never land on
+     *   it. The drag position persists in the companion across MIUI
+     *   rebinds, which otherwise recreate the overlay at the default spot
+     *   mid-drag and make a successful drag look like it never happened.
+     *   The bar is only up during an explicit screen-control session
+     *   (start_screen_control).
+     */
+    fun showIndicator(label: String = "Mobile Agent is working") {
+        if (suppressed || !controlSession) return
+        overlayVisible = true
+        ui.post {
+            // Re-check at execution time: hide/stop may have landed between
+            // the call-time check and this post, and a queued show must not
+            // resurrect the bar after hideIndicator removed it (nor run on a
+            // superseded service instance after a rebind).
+            if (suppressed || !controlSession || instance !== this) return@post
+            if (statusBarView != null) {
+                statusView?.text = label
+                recordRecent(label)
+                // A gesture on a new screen is a show call too: keep the
+                // auto dock glued above that screen's bottom chrome.
+                redockIfAuto()
+                return@post
+            }
+            val screenSize = realScreenSize()
+            val barWidth = (screenSize.first - dp(24)).coerceAtLeast(dp(160))
+            if (barX < 0) barX = dp(12)
+            // barBottomY < 0 is the auto dock, recomputed from the active
+            // window below; >= 0 is a position the user dragged to (and
+            // restored across a rebind), which is used as-is.
+            val initialBottomY = if (barBottomY >= 0) {
+                barBottomY
+            } else {
+                autoDockBottomY(screenSize.first, screenSize.second, dp(72)) ?: dp(12)
+            }
+            lastAutoDockAtMs = System.currentTimeMillis()
+
+            val status = android.widget.TextView(this).apply {
+                text = label
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTextColor(Color.parseColor("#E9EBF0"))
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                isClickable = false
+                isFocusable = false
+            }
+            val recent = android.widget.TextView(this).apply {
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                setTextColor(Color.parseColor("#FF9AA5B5"))
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                visibility = android.view.View.GONE
+                setPadding(0, dp(1), 0, 0)
+                isClickable = false
+                isFocusable = false
+            }
+            val texts = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f,
+                )
+                addView(status)
+                addView(recent)
+            }
+            val stop = android.widget.TextView(this).apply {
+                text = "■ Stop"
+                contentDescription = "Stop screen control"
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = android.graphics.Typeface.DEFAULT_BOLD
+                setTextColor(Color.parseColor("#FFFFD9D2"))
+                setPadding(dp(12), 0, dp(12), 0)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#FFB3261E"))
+                    setStroke(dp(1), Color.parseColor("#FFFF8A3D"))
+                }
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, dp(44),
+                ).apply { marginStart = dp(8) }
+                isClickable = false
+                isFocusable = false
+            }
+            val bar = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(12), dp(6), dp(8), dp(6))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#E6171B23"))
+                    setStroke(dp(1), Color.parseColor("#FFFF8A3D"))
+                }
+                addView(texts)
+                addView(stop)
+            }
+            val params = WindowManager.LayoutParams(
+                barWidth,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                // LEFT (absolute), not START: x stays a plain left offset
+                // in RTL locales too, matching the stopRect math.
+                gravity = Gravity.BOTTOM or Gravity.LEFT
+                x = barX.coerceIn(0, (screenSize.first - barWidth).coerceAtLeast(0))
+                y = initialBottomY.coerceIn(
+                    0, (screenSize.second - dp(56)).coerceAtLeast(0),
+                )
+            }
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val touchSlop = android.view.ViewConfiguration.get(this).scaledTouchSlop
+            var downX = 0f
+            var downY = 0f
+            var startX = 0
+            var startBottomY = 0
+            var dragging = false
+            // One handler on the root and every child. A root-only listener
+            // never sees touches a child consumes, and local (non-raw)
+            // coords shrink as the window follows the finger, cancelling
+            // the drag — both are how bottom-bar drags died before.
+            val onTouch = android.view.View.OnTouchListener { v, ev ->
+                when (ev.action) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = ev.rawX
+                        downY = ev.rawY
+                        startX = params.x
+                        startBottomY = params.y
+                        dragging = false
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dx = ev.rawX - downX
+                        val dy = ev.rawY - downY
+                        if (!dragging &&
+                            kotlin.math.abs(dx) + kotlin.math.abs(dy) > touchSlop
+                        ) {
+                            dragging = true
+                        }
+                        if (dragging) {
+                            // Recompute per move: the activity survives
+                            // rotation, and size/width captured at creation
+                            // would clamp to the old orientation.
+                            val curSize = realScreenSize()
+                            val curBarW =
+                                (curSize.first - dp(24)).coerceAtLeast(dp(160))
+                            if (params.width != curBarW) params.width = curBarW
+                            params.x = (startX + dx.toInt())
+                                .coerceIn(0, (curSize.first - curBarW).coerceAtLeast(0))
+                            // Gravity.BOTTOM: y grows upward from the screen
+                            // bottom, so an upward finger (dy < 0) raises it.
+                            val barH = if (bar.height > 0) bar.height else dp(56)
+                            params.y = (startBottomY - dy.toInt())
+                                .coerceIn(0, (curSize.second - barH).coerceAtLeast(0))
+                            barX = params.x
+                            barBottomY = params.y
+                            try {
+                                wm.updateViewLayout(bar, params)
+                            } catch (t: Throwable) {
+                                android.util.Log.e(
+                                    "MobileAgent", "control bar drag failed: ${t.message}", t,
+                                )
+                            }
+                            if (bar.height > 0) {
+                                stopRect = android.graphics.Rect(
+                                    params.x,
+                                    curSize.second - params.y - bar.height,
+                                    params.x + curBarW,
+                                    curSize.second - params.y,
+                                )
+                            }
+                        }
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (!dragging && v === stop) {
+                            onStopRequested?.invoke()
+                            stopControlSession()
+                        }
+                        dragging = false
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        dragging = false
+                        true
+                    }
+                    else -> true
+                }
+            }
+            bar.setOnTouchListener(onTouch)
+            texts.setOnTouchListener(onTouch)
+            status.setOnTouchListener(onTouch)
+            recent.setOnTouchListener(onTouch)
+            stop.setOnTouchListener(onTouch)
+
+            try {
+                wm.addView(bar, params)
+                statusBarView = bar
+                statusView = status
+                recentView = recent
+                stopButtonView = stop
+                barParamsField = params
+                val layoutListener =
+                    android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                        updateOverlayRect(bar)
+                    }
+                barLayoutListener = layoutListener
+                bar.viewTreeObserver.addOnGlobalLayoutListener(layoutListener)
+                bar.post { updateOverlayRect(bar) }
+                recordRecent(label)
+                // A rebind replay recreates the views mid-session: put the
+                // surviving recent-actions feed back on screen (the label
+                // above is the generic one recordRecent filters out).
+                synchronized(recentActions) {
+                    if (recentActions.isNotEmpty()) {
+                        recent.text = recentActions.joinToString("\n") { "• $it" }
+                        recent.visibility = android.view.View.VISIBLE
+                    }
+                }
+            } catch (t: Throwable) {
+                android.util.Log.e("MobileAgent", "control bar failed: ${t.message}", t)
+                // The companion must not keep believing the bar is up: with
+                // overlayVisible stuck true a rebind would replay a bar that
+                // never attaches, and the user loses the Stop affordance
+                // silently. (Dart learns via the next gesture failing.)
+                overlayVisible = false
+                try {
+                    wm.removeView(bar)
+                } catch (_: Throwable) {
+                }
+                statusBarView = null
+                statusView = null
+                recentView = null
+                stopButtonView = null
+                barParamsField = null
+                barLayoutListener = null
                 stopRect = null
             }
         }
     }
 
+    /** The agent must never tap the bar: [stopRect] always covers all of it. */
+    private fun updateOverlayRect(bar: android.view.View) {
+        if (bar.width <= 0 || bar.height <= 0) return
+        val r = android.graphics.Rect()
+        if (bar.getGlobalVisibleRect(r)) stopRect = r
+    }
+
     fun hideIndicator() {
         suppressed = true
         overlayVisible = false
+        removeBarViewOnly()
+    }
+
+    /** Remove the bar window without touching session/replay intent. */
+    private fun removeBarViewOnly() {
         ui.post {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val pill = indicator
-            indicator = null
-            if (pill != null) {
-                try {
-                    wm.removeView(pill)
-                } catch (_: Throwable) {
-                }
-            }
-            val frame = border
-            border = null
-            if (frame != null) {
-                try {
-                    wm.removeView(frame)
-                } catch (_: Throwable) {
-                }
-            }
-            val stop = stopButton
-            stopButton = null
+            val bar = statusBarView
+            val layoutListener = barLayoutListener
+            statusBarView = null
+            statusView = null
+            recentView = null
+            stopButtonView = null
+            barParamsField = null
+            barLayoutListener = null
             stopRect = null
-            if (stop != null) {
+            if (bar != null) {
+                if (layoutListener != null) {
+                    try {
+                        bar.viewTreeObserver.removeOnGlobalLayoutListener(layoutListener)
+                    } catch (_: Throwable) {
+                    }
+                }
                 try {
-                    wm.removeView(stop)
+                    wm.removeView(bar)
                 } catch (_: Throwable) {
                 }
             }
@@ -489,7 +895,11 @@ class A11yService : AccessibilityService() {
     )
 
     private val captureCache = ArrayDeque<NodeCapture>()
-    private var captureCounter = 0L
+
+    // Bridge calls run one thread per call; a plain counter can mint
+    // duplicate ids and cachedCapture would return the wrong node list.
+    private val captureCounter =
+        java.util.concurrent.atomic.AtomicLong(0)
 
     private fun rememberCapture(id: Long, nodes: List<AccessibilityNodeInfo>) {
         synchronized(captureCache) {
@@ -506,10 +916,28 @@ class A11yService : AccessibilityService() {
         captureCache.firstOrNull { it.id == id }
     }
 
+    private val whitespaceRun = Regex("\\s+")
+
     private fun cleanRaw(cs: CharSequence?): String {
         if (cs == null) return ""
-        val s = cs.toString().replace('\n', ' ').trim()
+        // Collapse whitespace runs exactly like Dart's mergeLabel does: the
+        // expected-label verification compares against Dart-normalized text.
+        val s = cs.toString().replace(whitespaceRun, " ").trim()
         return if (s.length > 90) s.take(90) else s
+    }
+
+    /** Dart truncates merged labels at 80 chars with an ellipsis and
+     * collapses whitespace; normalize both sides identically before the
+     * containment check, comparing on the common (pre-ellipsis) prefix. */
+    private fun normalizeForMatch(s: String): String =
+        s.replace(whitespaceRun, " ").trim().removeSuffix("…").trimEnd()
+            .lowercase()
+
+    private fun labelsMatch(expected: String, live: String): Boolean {
+        val e = normalizeForMatch(expected)
+        val l = normalizeForMatch(live)
+        if (e.isEmpty() || l.isEmpty()) return true
+        return l.contains(e) || e.contains(l)
     }
 
     /** Text + description + hint when they differ; the live check before acting. */
@@ -521,14 +949,42 @@ class A11yService : AccessibilityService() {
         return parts.joinToString(" · ")
     }
 
-    fun captureUi(maxNodes: Int): Map<String, Any?> {
+    fun captureUi(maxNodes: Int, changedFrom: String = ""): Map<String, Any?> {
         showIndicator()
+        // MIUI's accessibility tree lags the pixels after a tap: the
+        // post-action capture can still describe the previous screen for
+        // ~1s (screenshots are already current). With [changedFrom] (the
+        // hash taken before the action) wait until the tree actually
+        // differs from it, then one confirming stable sample — exiting on
+        // the first unchanged sample returns the pre-action tree. Without
+        // it, require two consecutive equal samples. Both paths are bounded:
+        // a screen that genuinely did not change is returned as-is.
+        val startedAt = System.currentTimeMillis()
+        val changeDeadline = startedAt + 1100
+        val deadline = startedAt + 1800
+        var lastHash = screenHash()
+        var stableSamples = 0
+        var sawChange = changedFrom.isEmpty()
+        val stableNeeded = if (changedFrom.isEmpty()) 2 else 1
+        while (System.currentTimeMillis() < deadline) {
+            Thread.sleep(120)
+            val h = screenHash()
+            if (h == lastHash) {
+                stableSamples++
+            } else {
+                stableSamples = 0
+                lastHash = h
+            }
+            if (!sawChange && h != changedFrom) sawChange = true
+            if (sawChange && stableSamples >= stableNeeded) break
+            if (!sawChange && System.currentTimeMillis() >= changeDeadline) break
+        }
         val root = rootInActiveWindow ?: return mapOf(
             "ok" to false,
             "reason" to "No active window. The screen may be locked or a secure window is in front.",
         )
         val size = realScreenSize()
-        val id = ++captureCounter
+        val id = captureCounter.incrementAndGet()
         val cap = maxNodes.coerceIn(50, 900)
         val records = ArrayList<Map<String, Any?>>(cap)
         val held = ArrayList<AccessibilityNodeInfo>(cap)
@@ -590,6 +1046,9 @@ class A11yService : AccessibilityService() {
                 }
                 if (w.isActive) continue
                 val pkg = w.root?.packageName?.toString() ?: continue
+                // Our own TYPE_ACCESSIBILITY_OVERLAY bar is not a foreign
+                // overlay; listing it made every snapshot report one.
+                if (pkg == packageName) continue
                 overlays.add("$pkg ${windowTypeName(w.type)}")
             }
         } catch (_: Throwable) {
@@ -597,6 +1056,7 @@ class A11yService : AccessibilityService() {
         return mapOf(
             "ok" to true,
             "id" to id,
+            "hash" to lastHash,
             "package" to (root.packageName?.toString() ?: ""),
             "window" to (root.className?.toString()?.substringAfterLast('.') ?: "Window"),
             "width" to size.first,
@@ -631,6 +1091,12 @@ class A11yService : AccessibilityService() {
         clear: Boolean,
         forward: Boolean,
     ): Map<String, Any?> {
+        if (!controlSession) {
+            return mapOf(
+                "ok" to false,
+                "reason" to "Screen control session not started. Call start_screen_control first.",
+            )
+        }
         showIndicator()
         val root = rootInActiveWindow ?: return mapOf(
             "ok" to false,
@@ -640,8 +1106,7 @@ class A11yService : AccessibilityService() {
             ?: return mapOf("ok" to false, "reason" to "the target left the live tree")
         val live = mergedLiveLabel(node)
         if (expected.isNotEmpty() && live.isNotEmpty() &&
-            !live.contains(expected, ignoreCase = true) &&
-            !expected.contains(live, ignoreCase = true)
+            !labelsMatch(expected, live)
         ) {
             return mapOf("ok" to false, "reason" to "the target now reads \"$live\"")
         }
@@ -661,19 +1126,25 @@ class A11yService : AccessibilityService() {
                             if (checkable.isChecked) "on" else "off"
                     }
                 }
+                recordRecent(detail)
                 return mapOf("ok" to ok, "detail" to detail)
             }
 
             "longPress" -> {
                 val ok = longClickNode(node)
-                return mapOf(
-                    "ok" to ok,
-                    "detail" to if (ok) "held \"${live.take(60)}\"" else "long press refused",
-                )
+                val detail = if (ok) "held \"${live.take(60)}\"" else "long press refused"
+                recordRecent(detail)
+                return mapOf("ok" to ok, "detail" to detail)
             }
 
-            "type" -> return setNodeText(node, text, clear)
-            "scroll" -> return scrollNode(node, forward)
+            "type" -> {
+                recordRecent("Typing")
+                return setNodeText(node, text, clear)
+            }
+            "scroll" -> {
+                recordRecent("Scrolling")
+                return scrollNode(node, forward)
+            }
             else -> return mapOf("ok" to false, "reason" to "unknown action \"$action\"")
         }
     }
@@ -1029,6 +1500,7 @@ class A11yService : AccessibilityService() {
                     "\"detail\":" + org.json.JSONObject.quote(detail.take(400)) +
                     "}",
             )
+            if (ok) recordRecent(detail)
             if (!ok && !step.optBoolean("optional", false)) {
                 failed = true
                 break
@@ -1041,22 +1513,51 @@ class A11yService : AccessibilityService() {
 
     // ---- input -------------------------------------------------------------
 
+    /**
+     * showIndicator posts bar creation to the main thread; the first gesture
+     * after a session start or a MIUI rebind can otherwise be injected
+     * before stopRect exists and land on the bar (swallowed, or stopping the
+     * run if it hits Stop). Give the post a brief window to lay out; if no
+     * bar materializes (add failed), proceed — there is nothing to hit.
+     */
+    private fun awaitBarReady() {
+        if (statusBarView != null || stopRect != null) return
+        val deadline = System.currentTimeMillis() + 350
+        while (System.currentTimeMillis() < deadline) {
+            if (statusBarView != null || stopRect != null ||
+                suppressed || !controlSession
+            ) {
+                return
+            }
+            Thread.sleep(10)
+        }
+    }
+
     fun tap(x: Float, y: Float): Boolean {
+        if (!controlSession) return false
         showIndicator()
+        awaitBarReady()
         if (stopRect?.contains(x.toInt(), y.toInt()) == true) return false
         val path = Path().apply { moveTo(x, y) }
         return dispatch(path, 60)
     }
 
     fun longPress(x: Float, y: Float): Boolean {
+        if (!controlSession) return false
         showIndicator()
+        awaitBarReady()
         if (stopRect?.contains(x.toInt(), y.toInt()) == true) return false
         val path = Path().apply { moveTo(x, y) }
         return dispatch(path, 650)
     }
 
     fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, durationMs: Long): Boolean {
+        if (!controlSession) return false
         showIndicator()
+        awaitBarReady()
+        // A swipe starting on the bar would drag it (or tap-stop on a short
+        // stroke); refuse like taps instead of letting the agent move it.
+        if (stopRect?.contains(x1.toInt(), y1.toInt()) == true) return false
         val path = Path().apply {
             moveTo(x1, y1)
             lineTo(x2, y2)
@@ -1065,6 +1566,14 @@ class A11yService : AccessibilityService() {
     }
 
     private fun dispatch(path: Path, ms: Long): Boolean {
+        // One gesture in flight at a time: after a timeout the previous
+        // gesture may still be landing, and injecting another would
+        // interrupt/race it. A lost callback cannot wedge the session —
+        // the busy flag is stolen after 5s.
+        val now = System.currentTimeMillis()
+        if (dispatchBusy.get() && now - dispatchStartedAtMs < 5000) return false
+        dispatchBusy.set(true)
+        dispatchStartedAtMs = now
         val stroke = GestureDescription.StrokeDescription(path, 0, ms)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
         val latch = CountDownLatch(1)
@@ -1072,22 +1581,33 @@ class A11yService : AccessibilityService() {
         val callback = object : GestureResultCallback() {
             override fun onCompleted(gestureDescription: GestureDescription?) {
                 completed = true
+                dispatchBusy.set(false)
                 latch.countDown()
             }
 
             override fun onCancelled(gestureDescription: GestureDescription?) {
                 completed = false
+                dispatchBusy.set(false)
                 latch.countDown()
             }
         }
         val issued = dispatchGesture(gesture, callback, null)
-        if (!issued) return false
+        if (!issued) {
+            dispatchBusy.set(false)
+            return false
+        }
         // Wait for the gesture to land so the next screen_ui read is not stale.
         latch.await(8, TimeUnit.SECONDS)
         return completed
     }
 
     fun typeText(text: String, submit: Boolean): Map<String, Any?> {
+        if (!controlSession) {
+            return mapOf(
+                "ok" to false,
+                "reason" to "Screen control session not started. Call start_screen_control first.",
+            )
+        }
         showIndicator()
         val root = rootInActiveWindow
             ?: return mapOf("ok" to false, "reason" to "No active window")
@@ -1112,6 +1632,7 @@ class A11yService : AccessibilityService() {
     }
 
     fun pressKey(key: String): Boolean = run {
+        if (!controlSession) return false
         showIndicator()
         when (key.lowercase()) {
         "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
@@ -1165,8 +1686,12 @@ class A11yService : AccessibilityService() {
     private fun capture(): Bitmap? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
         val latch = CountDownLatch(1)
-        val delivered = java.util.concurrent.atomic.AtomicBoolean(false)
+        // Hand-off under a lock: a callback landing after the timeout must
+        // recycle its copy instead of leaking it (or assigning a result the
+        // caller already gave up on).
+        val lock = Any()
         var result: Bitmap? = null
+        var timedOut = false
         takeScreenshot(
             Display.DEFAULT_DISPLAY,
             mainExecutor,
@@ -1174,11 +1699,16 @@ class A11yService : AccessibilityService() {
                 override fun onSuccess(screenshot: ScreenshotResult) {
                     val buffer = screenshot.hardwareBuffer
                     try {
-                        if (!delivered.compareAndSet(false, true)) return
-                        val wrapped = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                        result = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                        val wrapped =
+                            Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                        val copy = wrapped?.copy(Bitmap.Config.ARGB_8888, false)
+                        wrapped?.recycle()
+                        if (copy != null) {
+                            synchronized(lock) {
+                                if (timedOut) copy.recycle() else result = copy
+                            }
+                        }
                     } catch (_: Throwable) {
-                        result = null
                     } finally {
                         buffer.close()
                         latch.countDown()
@@ -1186,16 +1716,14 @@ class A11yService : AccessibilityService() {
                 }
 
                 override fun onFailure(errorCode: Int) {
-                    delivered.set(true)
                     latch.countDown()
                 }
             },
         )
         if (!latch.await(8, TimeUnit.SECONDS)) {
-            // Mark it delivered so a late bitmap is not assigned after we return.
-            delivered.set(true)
+            synchronized(lock) { timedOut = true }
         }
-        return result
+        return synchronized(lock) { result }
     }
 
     companion object {
@@ -1215,6 +1743,27 @@ class A11yService : AccessibilityService() {
         @Volatile
         private var overlayVisible = false
 
+        /** Session intent survives rebinds (instance is recreated). */
+        @Volatile
+        private var sessionWanted = false
+
+        /** Recent-actions feed: survives rebinds (instance is recreated). */
+        private val recentActions = ArrayDeque<String>()
+
+        /** Dragged bar x (px); -1 = the default 12dp side margin. */
+        @Volatile
+        private var barX = -1
+
+        /**
+         * Bar offset from the screen bottom (px). -1 = auto dock just above
+         * the active window's bottom chrome (recomputed per window);
+         * >= 0 = a spot the user dragged to, kept for the rest of the
+         * session and replayed across rebinds.
+         */
+
+        @Volatile
+        private var barBottomY = -1
+
         fun connected(): Boolean = instance != null
 
         /**
@@ -1233,9 +1782,33 @@ class A11yService : AccessibilityService() {
 
         internal fun runIsActive(): Boolean = overlayVisible
 
+        /**
+         * Records a screen-control request even with no live instance (MIUI
+         * rebind gap) so [restoreIfRunning] replays it on the next bind.
+         * Returns whether a live instance took the session now; the caller
+         * must not report success when this is false.
+         */
+        internal fun requestControlSession(): Boolean {
+            sessionWanted = true
+            overlayVisible = true
+            val svc = instance ?: return false
+            svc.startControlSession()
+            return true
+        }
+
+        /** Drops a recorded session request; true when one was pending. */
+        internal fun clearControlSessionRequest(): Boolean {
+            val had = sessionWanted
+            sessionWanted = false
+            return had
+        }
+
         /** Replay the overlay after a rebind, without a new gesture. */
         internal fun restoreIfRunning(service: A11yService) {
-            if (overlayVisible) service.showIndicator()
+            if (sessionWanted && overlayVisible) {
+                service.controlSession = true
+                service.showIndicator()
+            }
         }
     }
 }

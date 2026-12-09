@@ -1,7 +1,8 @@
 // Dart - lib/ui/chat_screen.dart - the main conversation
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
-import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../core/bridge.dart';
@@ -37,6 +38,30 @@ class _ChatScreenState extends State<ChatScreen> {
   /// The attach popup is open, so its button reads ✕ instead of +.
   bool _attachOpen = false;
 
+  /// Keyboard intent around menus/drawer: opening or closing them moves
+  /// focus in this subtree, and the framework's focus restoration tends to
+  /// land back on the composer — popping the keyboard up on a field the
+  /// user was not typing in. Record whether the field had focus before the
+  /// excursion; if it did not, drop focus again once the transition settles
+  /// (a tap into the field bumps the token and cancels the drop).
+  bool _drawerHadFocus = false;
+  bool _menuHadFocus = false;
+  int _focusGuardToken = 0;
+
+  /// Explicit user-intent focus (insert, edit, suggestion): cancels any
+  /// pending keyboard-drop from a menu/drawer excursion.
+  void _requestComposerFocus() {
+    _focusGuardToken++;
+    _focus.requestFocus();
+  }
+
+  void _dropKeyboardFocusSoon() {
+    final token = ++_focusGuardToken;
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      if (mounted && token == _focusGuardToken) _focus.unfocus();
+    });
+  }
+
   /// A native recognition pass is in flight; the mic shows a spinner.
   bool _dictating = false;
 
@@ -44,22 +69,17 @@ class _ChatScreenState extends State<ChatScreen> {
   String? _editingId;
   bool _showJump = false;
 
+  /// Composer drafts kept per thread id: switching chats stashes the text
+  /// and attachments instead of leaking them into the other conversation.
+  String? _draftThreadId;
+  final Map<String, ({String text, List<Attachment> pending})> _drafts = {};
+
   @override
   void initState() {
     super.initState();
-    // Stop button on the control overlay comes back through the same channel.
-    MethodChannel('mobileagent/device').setMethodCallHandler((call) async {
-      if (call.method == 'controlStopped' && mounted) {
-        await AppScope.read(context).stop();
-      }
-      if (call.method == 'confirmAnswer' && mounted) {
-        AppScope.read(context).answerConfirm(call.arguments == true);
-      }
-      if (call.method == 'permissionResult' && mounted) {
-        AppScope.read(context).permDialogAnswered(call.arguments == true);
-      }
-      return null;
-    });
+    // Native pushes (overlay Stop, shade confirms, permission results) are
+    // owned by RootView's channel handler: this screen can be unmounted
+    // while a run still waits on an answer.
     _scroll.addListener(() {
       if (!_scroll.hasClients) return;
       final atBottom = _scroll.position.pixels >=
@@ -74,7 +94,6 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
-    MethodChannel('mobileagent/device').setMethodCallHandler(null);
     _input.dispose();
     _scroll.dispose();
     _focus.dispose();
@@ -145,6 +164,7 @@ class _ChatScreenState extends State<ChatScreen> {
   /// into ✕ for as long as the menu is up.
   Future<void> _attachMenu(BuildContext anchor) async {
     if (_picking || _attachOpen) return;
+    final hadFocus = _focus.hasFocus;
     setState(() => _attachOpen = true);
     String? choice;
     try {
@@ -175,6 +195,7 @@ class _ChatScreenState extends State<ChatScreen> {
       );
     } finally {
       if (mounted) setState(() => _attachOpen = false);
+      if (!hadFocus) _dropKeyboardFocusSoon();
     }
     if (!mounted || choice == null) return;
     switch (choice) {
@@ -236,7 +257,7 @@ class _ChatScreenState extends State<ChatScreen> {
     final needsBreak = _input.text.isNotEmpty && !_input.text.endsWith('\n');
     _input.text = '${_input.text}${needsBreak ? '\n' : ''}$text';
     _input.selection = TextSelection.collapsed(offset: _input.text.length);
-    _focus.requestFocus();
+    _requestComposerFocus();
   }
 
   /// Raw replacement of the current selection, used by dictation: the
@@ -252,7 +273,7 @@ class _ChatScreenState extends State<ChatScreen> {
       text: current.replaceRange(start, end, text),
       selection: TextSelection.collapsed(offset: start + text.length),
     );
-    _focus.requestFocus();
+    _requestComposerFocus();
   }
 
   /// One utterance through the system recogniser. The bridge asks for
@@ -291,7 +312,7 @@ class _ChatScreenState extends State<ChatScreen> {
     });
     _input.text = message.text;
     _input.selection = TextSelection.collapsed(offset: _input.text.length);
-    _focus.requestFocus();
+    _requestComposerFocus();
     _scrollToEnd();
   }
 
@@ -311,7 +332,9 @@ class _ChatScreenState extends State<ChatScreen> {
       _pending.clear();
       _editingId = null;
     });
-    _focus.unfocus();
+    // Queueing a follow-up mid-run keeps the keyboard up for the next one;
+    // a fresh send drops it.
+    if (!app.running) _focus.unfocus();
     if (editing != null) {
       app.editMessage(editing, text, images: images);
       return;
@@ -327,13 +350,39 @@ class _ChatScreenState extends State<ChatScreen> {
   void _useSuggestion(String text) {
     _input.text = text;
     _input.selection = TextSelection.collapsed(offset: text.length);
-    _focus.requestFocus();
+    _requestComposerFocus();
   }
 
   @override
   Widget build(BuildContext context) {
     final app = AppScope.of(context);
     final showBanner = !app.allFiles || !app.screenControl;
+    // Thread switched under the composer: stash this chat's draft, restore
+    // the incoming chat's (applied post-frame, controllers dislike build-time
+    // mutation loops).
+    final threadId = app.thread.id;
+    if (_draftThreadId == null) {
+      _draftThreadId = threadId;
+    } else if (_draftThreadId != threadId) {
+      final fromId = _draftThreadId!;
+      final stashText = _input.text;
+      final stashPending = List<Attachment>.of(_pending);
+      _draftThreadId = threadId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        _drafts[fromId] = (text: stashText, pending: stashPending);
+        final draft = _drafts[threadId];
+        _input.text = draft?.text ?? '';
+        _input.selection =
+            TextSelection.collapsed(offset: _input.text.length);
+        setState(() {
+          _pending
+            ..clear()
+            ..addAll(draft?.pending ?? const []);
+          _editingId = null;
+        });
+      });
+    }
     final entries = splitTranscript(app.messages);
 
     return PopScope(
@@ -347,6 +396,14 @@ class _ChatScreenState extends State<ChatScreen> {
         key: _scaffoldKey,
         resizeToAvoidBottomInset: true,
         drawer: _ThreadsDrawer(app: app),
+        onDrawerChanged: (opened) {
+          if (opened) {
+            _drawerHadFocus = _focus.hasFocus;
+            if (!_drawerHadFocus) _dropKeyboardFocusSoon();
+          } else if (!_drawerHadFocus) {
+            _dropKeyboardFocusSoon();
+          }
+        },
         // Flutter's own DrawerController tracks the finger and settles by
         // distance or velocity. Widening its edge region to the screen makes
         // that native drag available anywhere without a second gesture arena.
@@ -366,15 +423,22 @@ class _ChatScreenState extends State<ChatScreen> {
                         key: _followKey,
                         controller: _scroll,
                         conversationId: app.thread.id,
-                        contentSize: transcriptContentSize(app.messages),
+                        contentSize: transcriptContentSize(app.messages) +
+                            (app.running ? 28 : 0),
                         // One entry per user bubble or whole agent turn:
                         // the tool rows and reasoning of a turn collapse
                         // into its TurnSummary instead of spamming the list.
                         child: ListView.builder(
                           controller: _scroll,
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
-                          itemCount: entries.length,
+                          // Live status ("thinking" / current tool) rides as
+                          // the trailing transcript row, inline with the
+                          // text — not pinned above the composer.
+                          itemCount: entries.length + (app.running ? 1 : 0),
                           itemBuilder: (context, index) {
+                            if (index >= entries.length) {
+                              return _StatusLine(status: app.status);
+                            }
                             final entry = entries[index];
                             final user = entry.userMessage;
                             if (user != null) {
@@ -386,6 +450,7 @@ class _ChatScreenState extends State<ChatScreen> {
                               );
                             }
                             return TurnSummary(
+                              key: ValueKey(entry.turn!.id),
                               group: entry.turn!,
                               showUsage: app.settings.showToolDetails,
                             );
@@ -407,7 +472,8 @@ class _ChatScreenState extends State<ChatScreen> {
                 ],
               ),
             ),
-            if (app.running) _StatusLine(status: app.status),
+            if (app.pendingExternalPrompt != null)
+              _ExternalPromptBanner(app: app),
             _composer(app),
           ],
         ),
@@ -477,7 +543,12 @@ class _ChatScreenState extends State<ChatScreen> {
           tooltip: 'More',
           icon: Icon(Icons.more_vert, size: 20),
           color: kPanelHi,
+          onOpened: () => _menuHadFocus = _focus.hasFocus,
+          onCanceled: () {
+            if (!_menuHadFocus) _dropKeyboardFocusSoon();
+          },
           onSelected: (value) {
+            if (!_menuHadFocus) _dropKeyboardFocusSoon();
             switch (value) {
               case 'threads':
                 _showThreads(app);
@@ -564,7 +635,8 @@ class _ChatScreenState extends State<ChatScreen> {
               if (_pending.isNotEmpty)
                 Padding(
                   padding: EdgeInsets.only(bottom: 8),
-                  child: Row(
+                  child: Wrap(
+                    runSpacing: 8,
                     children: [
                       for (var i = 0; i < _pending.length; i++)
                         Padding(
@@ -624,6 +696,7 @@ class _ChatScreenState extends State<ChatScreen> {
               ComposerCard(
                 controller: _input,
                 focusNode: _focus,
+                onFieldTap: () => _focusGuardToken++,
                 attach: Builder(
                   builder: (anchor) => AttachButton(
                     open: _attachOpen,
@@ -675,7 +748,8 @@ class _ChatScreenState extends State<ChatScreen> {
       builder: (sheet) => SafeArea(
         child: AnimatedBuilder(
           animation: app,
-          builder: (context, _) => Column(
+          builder: (context, _) => SingleChildScrollView(
+            child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
               Padding(
@@ -714,6 +788,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 ),
               ),
             ],
+            ),
           ),
         ),
       ),
@@ -788,7 +863,7 @@ class _ChatScreenState extends State<ChatScreen> {
                             ),
                             trailing: IconButton(
                               icon: Icon(Icons.delete_outline, size: 18),
-                              onPressed: () => app.deleteThread(thread.id),
+                              onPressed: () => _confirmDeleteThread(context, app, thread.id, thread.title),
                             ),
                             onTap: () {
                               app.openThread(thread.id);
@@ -878,6 +953,7 @@ class ComposerCard extends StatelessWidget {
     required this.onSend,
     required this.onStop,
     required this.onMic,
+    this.onFieldTap,
     this.listening = false,
   });
 
@@ -896,6 +972,10 @@ class ComposerCard extends StatelessWidget {
   final VoidCallback onMic;
   final VoidCallback onSend;
   final VoidCallback onStop;
+
+  /// Bumps the owner's focus guard: an explicit tap into the field cancels
+  /// any pending keyboard-drop scheduled by a menu/drawer excursion.
+  final VoidCallback? onFieldTap;
 
   @override
   Widget build(BuildContext context) {
@@ -922,6 +1002,7 @@ class ComposerCard extends StatelessWidget {
                 child: TextField(
                   controller: controller,
                   focusNode: focusNode,
+                  onTap: onFieldTap,
                   minLines: 1,
                   maxLines: 5,
                   textCapitalization: TextCapitalization.sentences,
@@ -1074,6 +1155,11 @@ class PermissionChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final chipColor = switch (mode) {
+      PermissionMode.manual => kWarn,
+      PermissionMode.auto => kAccent,
+      PermissionMode.unrestricted => kDanger,
+    };
     return Semantics(
       button: true,
       label: 'Permission mode: ${mode.label}',
@@ -1083,9 +1169,9 @@ class PermissionChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
           decoration: BoxDecoration(
-            color: kPanelHi,
+            color: chipColor.withValues(alpha: 0.16),
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: kLine),
+            border: Border.all(color: chipColor.withValues(alpha: 0.6)),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1095,10 +1181,10 @@ class PermissionChip extends StatelessWidget {
                   mode.label,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: kMono.copyWith(fontSize: 11, color: kText),
+                  style: kMono.copyWith(fontSize: 11, color: chipColor),
                 ),
               ),
-              Icon(Icons.arrow_drop_down, size: 16, color: kDim),
+              Icon(Icons.arrow_drop_down, size: 16, color: chipColor),
             ],
           ),
         ),
@@ -1176,7 +1262,7 @@ class _ThreadsDrawer extends StatelessWidget {
                           ),
                           trailing: IconButton(
                             icon: const Icon(Icons.delete_outline, size: 16),
-                            onPressed: () => app.deleteThread(thread.id),
+                            onPressed: () => _confirmDeleteThread(context, app, thread.id, thread.title),
                           ),
                           onTap: () {
                             app.openThread(thread.id);
@@ -1347,6 +1433,9 @@ class _JumpToBottom extends StatelessWidget {
   }
 }
 
+/// Live run status as a transcript row: spinner + what the agent is doing
+/// now (`thinking`, a tool name, `rate limited · …`), inline at the end of
+/// the conversation instead of pinned above the composer.
 class _StatusLine extends StatelessWidget {
   const _StatusLine({required this.status});
   final String? status;
@@ -1354,7 +1443,7 @@ class _StatusLine extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Container(
-      padding: EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+      padding: const EdgeInsets.fromLTRB(2, 6, 2, 2),
       child: Row(
         children: [
           SizedBox(
@@ -1373,6 +1462,83 @@ class _StatusLine extends StatelessWidget {
   }
 }
 
+/// A prompt arrived from outside the app (Tasker/adb/another app). It never
+/// runs on its own: the user reads it here and taps Run or Discard.
+class _ExternalPromptBanner extends StatelessWidget {
+  const _ExternalPromptBanner({required this.app});
+
+  final AppState app;
+
+  @override
+  Widget build(BuildContext context) {
+    final prompt = app.pendingExternalPrompt ?? '';
+    return Material(
+      color: kPanel,
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(16, 9, 8, 9),
+        decoration: const BoxDecoration(
+          border: Border(bottom: BorderSide(color: kLine)),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.input_rounded, size: 15, color: kAccent),
+            const SizedBox(width: 9),
+            Expanded(
+              child: Text(
+                'External prompt: $prompt',
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13, color: kText),
+              ),
+            ),
+            TextButton(
+              onPressed: app.dismissExternalPrompt,
+              child: const Text('Discard',
+                  style: TextStyle(fontSize: 13, color: kDim)),
+            ),
+            FilledButton(
+              onPressed: app.runExternalPrompt,
+              style: FilledButton.styleFrom(
+                  backgroundColor: kAccent, foregroundColor: Colors.black),
+              child: const Text('Run', style: TextStyle(fontSize: 13)),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Deleting a thread is irreversible; confirm before the trash tap lands.
+Future<void> _confirmDeleteThread(
+    BuildContext context, AppState app, String id, String title) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      backgroundColor: kPanel,
+      title: const Text('Delete this chat?',
+          style: TextStyle(fontSize: 16, color: kText)),
+      content: Text('"$title" and its messages will be gone for good.',
+          style: const TextStyle(fontSize: 13.5, color: kDim, height: 1.45)),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(dialog).pop(false),
+          style: TextButton.styleFrom(foregroundColor: kDim),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(dialog).pop(true),
+          style: FilledButton.styleFrom(
+              backgroundColor: kDanger, foregroundColor: Colors.black),
+          child: const Text('Delete'),
+        ),
+      ],
+    ),
+  );
+  if (ok == true) await app.deleteThread(id);
+}
+
 class _PermissionBanner extends StatelessWidget {
   const _PermissionBanner({required this.app});
 
@@ -1387,7 +1553,15 @@ class _PermissionBanner extends StatelessWidget {
     return Material(
       color: kPanel,
       child: InkWell(
-        onTap: () => app.repairScreenControl(),
+        onTap: () {
+          // Route by what is actually missing: All-files opens its system
+          // page; screen control repairs the binding.
+          if (!app.allFiles) {
+            unawaited(Device.requestAllFiles());
+          } else {
+            unawaited(app.repairScreenControl());
+          }
+        },
         child: Container(
           width: double.infinity,
           padding: EdgeInsets.symmetric(horizontal: 16, vertical: 9),

@@ -163,7 +163,7 @@ void main() {
       confirmAnswer = true;
       cancelled = true;
       final halted = await run('write_file', {'path': 'doc.txt', 'content': 'new'});
-      expect(halted.content, contains('Run cancelled'));
+      expect(halted.content, contains('Cancelled by the user'));
       expect(file('doc.txt').readAsStringSync(), 'old');
 
       cancelled = false;
@@ -298,6 +298,53 @@ void main() {
     });
   });
 
+  group('web_eval gating', () {
+    setUp(() {
+      deviceReply = (method, args) => method == 'webEval'
+          ? {'ok': true, 'value': '42'}
+          : null;
+    });
+
+    test('inert scripts run without asking, even in Manual', () async {
+      for (final script in [
+        'String(6 * 7)',
+        "document.querySelectorAll('a').length",
+        "JSON.stringify([...document.querySelectorAll('h1')].map(e => e.innerText))",
+        "document.querySelector('input').value == ''",
+      ]) {
+        final r = await run('web_eval', {'script': script});
+        expect(r.isError, isFalse, reason: script);
+        expect(r.content, '42');
+      }
+      expect(confirms, isEmpty);
+    });
+
+    test('identity/network/mutating scripts ask first', () async {
+      for (final script in [
+        'document.cookie',
+        "localStorage.getItem('token')",
+        "fetch('/api/me')",
+        "document.querySelector('button').click()",
+        "document.querySelector('input').value = 'x'",
+        "location.href = 'https://example.com'",
+      ]) {
+        confirms.clear();
+        confirmAnswer = false;
+        final refused = await run('web_eval', {'script': script});
+        expect(refused.content, contains('Cancelled by the user.'),
+            reason: script);
+        expect(confirms, hasLength(1), reason: script);
+        confirmAnswer = true;
+        final allowed = await run('web_eval', {'script': script});
+        expect(allowed.content, '42', reason: script);
+      }
+      expect(
+        deviceCalls.where((c) => c.method == 'webEval').length,
+        6,
+      );
+    });
+  });
+
   group('ui_do', () {
     test('rejects malformed steps JSON without touching the bridge', () async {
       final result = await run('ui_do', {'steps': '{"op":"tap"'});
@@ -323,6 +370,32 @@ void main() {
       final result = await run('ui_do', {'steps': '[]'});
       expect(result.isError, isTrue);
       expect(result.content, contains('steps is empty.'));
+    });
+
+    test('legacy steps with missing arguments fail before the bridge', () async {
+      final tap = await run('ui_do', {
+        'steps': jsonEncode([
+          {'op': 'sleep', 'ms': 1},
+          {'op': 'tap', 'x': 10},
+        ]),
+      });
+      expect(tap.isError, isTrue);
+      expect(tap.content, contains('Bad step 2'));
+      expect(deviceCalls.where((c) => c.method == 'uiSteps'), isEmpty);
+    });
+
+    test('start_screen_control reports an unbound service honestly', () async {
+      deviceReply = (method, args) =>
+          method == 'startControl' ? false : null;
+      final refused = await run('start_screen_control', {});
+      expect(refused.isError, isTrue);
+      expect(refused.content, contains('reconnecting'));
+
+      deviceReply = (method, args) =>
+          method == 'startControl' ? true : null;
+      final started = await run('start_screen_control', {});
+      expect(started.isError, isFalse);
+      expect(started.content, contains('Screen control started'));
     });
 
     test('accepts the full documented op set and forwards it to the bridge',

@@ -163,10 +163,13 @@ void main() {
     // Geometry, not tree order: the actions are below the message body.
     expect(copy.dy, greaterThan(body.dy));
     expect(pencil.dy, greaterThan(body.dy));
-    // Right-aligned with the bubble.
+    // Right-aligned with the bubble (icon's trailing edge on the bubble's
+    // trailing text edge, within its tap padding).
     expect(copy.dx, greaterThan(body.dx));
-    expect(tester.getTopRight(find.byIcon(Icons.copy_rounded)).dx,
-        greaterThan(tester.getTopRight(find.text('hello phone')).dx));
+    expect(
+        tester.getTopRight(find.byIcon(Icons.copy_rounded)).dx,
+        greaterThanOrEqualTo(
+            tester.getTopRight(find.text('hello phone')).dx - 12));
   });
 
   testWidgets(
@@ -205,7 +208,7 @@ void main() {
     );
     await tester.pumpWidget(
         harness(MessageView(message: cached, showUsage: true)));
-    expect(find.text('3000 in · 200 out tokens · 80% cached'), findsOneWidget);
+    expect(find.text('3k in (2.4k cached) / 200 out'), findsOneWidget);
 
     final uncached = ChatMessage(
       id: 'a-uncached',
@@ -215,7 +218,7 @@ void main() {
     );
     await tester.pumpWidget(
         harness(MessageView(message: uncached, showUsage: true)));
-    expect(find.text('3000 in · 200 out tokens'), findsOneWidget);
+    expect(find.text('3k in / 200 out'), findsOneWidget);
     expect(find.textContaining('cached'), findsNothing);
   });
 

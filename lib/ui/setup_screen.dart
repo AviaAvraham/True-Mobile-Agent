@@ -64,7 +64,18 @@ class SetupScreen extends StatelessWidget {
                   'Lets the agent browse, read, edit and delete anything you can see in a file manager.',
               done: app.allFiles,
               actionLabel: app.allFiles ? 'Granted' : 'Grant',
-              onAction: app.allFiles ? null : () => Device.requestAllFiles(),
+              onAction: app.allFiles
+                  ? null
+                  : () async {
+                      try {
+                        await Device.requestAllFiles();
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Grant failed: $e')),
+                        );
+                      }
+                    },
             ),
             _Step(
               index: '03',
@@ -75,7 +86,16 @@ class SetupScreen extends StatelessWidget {
               actionLabel: app.screenControl ? 'Granted' : 'Grant',
               onAction: app.screenControl
                   ? null
-                  : () => Device.openAccessibilitySettings(),
+                  : () async {
+                      try {
+                        await Device.openAccessibilitySettings();
+                      } catch (e) {
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(content: Text('Grant failed: $e')),
+                        );
+                      }
+                    },
             ),
             _Step(
               index: '04',
@@ -87,8 +107,15 @@ class SetupScreen extends StatelessWidget {
                   ? 'Granted'
                   : 'Grant',
               onAction: () async {
-                await Device.requestMedia();
-                await Device.requestNotifications();
+                try {
+                  await Device.requestMedia();
+                  await Device.requestNotifications();
+                } catch (e) {
+                  if (!context.mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text('Grant failed: $e')),
+                  );
+                }
               },
             ),
             SizedBox(height: 16),
