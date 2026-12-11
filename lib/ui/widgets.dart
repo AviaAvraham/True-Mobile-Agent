@@ -367,8 +367,8 @@ class ToolOutputBlock extends StatelessWidget {
 }
 
 /// One reasoning block, inline where it happened: a muted "Thinking" line
-/// that expands to the reasoning. Open while streaming (unless the user
-/// collapsed it), collapsed afterwards.
+/// that expands to the reasoning on tap. Collapsed by default (streaming
+/// included); the choice persists by message id.
 class ThinkingInline extends StatefulWidget {
   const ThinkingInline({super.key, required this.message});
 
@@ -380,7 +380,11 @@ class ThinkingInline extends StatefulWidget {
 
 class _ThinkingInlineState extends State<ThinkingInline> {
   String get _key => 'think:${widget.message.id}';
-  bool get _expanded => _turnPanelForced[_key] ?? widget.message.streaming;
+
+  // Collapsed by default, streaming included: auto-opening every step's
+  // reasoning fought the user's own collapse tap. Only an explicit tap
+  // (persisted in the forced map) opens it.
+  bool get _expanded => _turnPanelForced[_key] ?? false;
 
   void _toggle() => setState(() => _turnPanelForced[_key] = !_expanded);
 
@@ -448,9 +452,9 @@ class _ThinkingInlineState extends State<ThinkingInline> {
 }
 
 /// One run of consecutive tool calls, inline in the flow: a single muted
-/// line (`+ 5 commands`) that expands to the per-call rows. Open while its
-/// calls are running, collapsed afterwards; the choice persists by the
-/// run's first message id.
+/// line (`+ 5 commands`) that expands to the per-call rows. Collapsed by
+/// default (live included); the choice persists by the run's first
+/// message id.
 class ToolActivityGroup extends StatefulWidget {
   const ToolActivityGroup({super.key, required this.calls});
 
@@ -465,7 +469,10 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
 
   String get _key => 'tools:${widget.calls.first.id}';
   bool get _live => widget.calls.any((m) => m.text == 'running…');
-  bool get _expanded => _turnPanelForced[_key] ?? _live;
+
+  // Collapsed by default, live included (same reasoning as ThinkingInline:
+  // the muted line + spinner already signal the running state).
+  bool get _expanded => _turnPanelForced[_key] ?? false;
 
   void _toggle() => setState(() => _turnPanelForced[_key] = !_expanded);
 

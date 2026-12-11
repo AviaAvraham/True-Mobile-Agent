@@ -172,7 +172,7 @@ void main() {
     expect(find.byIcon(Icons.terminal), findsOneWidget);
   });
 
-  testWidgets('a live tool run shows a spinner and starts expanded',
+  testWidgets('a live tool run shows a spinner and stays collapsed',
       (tester) async {
     await tester.pumpWidget(harness(ToolActivityGroup(calls: [
       toolRow('ig-live', text: 'running…', args: '{"path": "/sd"}'),
@@ -182,8 +182,13 @@ void main() {
 
     expect(find.text('+ 1 tool'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
-    expect(find.text('Tool'), findsOneWidget);
+    // Collapsed even while live: rows appear only on tap.
+    expect(find.text('Tool'), findsNothing);
     expect(find.text('running…'), findsNothing);
+
+    await tester.tap(find.text('+ 1 tool'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text('Tool'), findsOneWidget);
   });
 
   testWidgets('expanded state persists per entry id across rebuilds',
@@ -306,7 +311,7 @@ void main() {
     expect(output.style?.color, kDanger);
   });
 
-  testWidgets('thinking is collapsed until tapped; streaming auto-opens',
+  testWidgets('thinking is collapsed until tapped, streaming included',
       (tester) async {
     await tester.pumpWidget(harness(ThinkingInline(
       message: assistant(
@@ -324,13 +329,22 @@ void main() {
     expect(find.textContaining('first thought line'), findsOneWidget);
     expect(find.textContaining('more reasoning depth'), findsOneWidget);
 
-    // Streaming reasoning starts open.
+    // Streaming reasoning also starts collapsed (spinner on the line);
+    // collapsing an opened block during streaming sticks.
     await tester.pumpWidget(harness(ThinkingInline(
       message: assistant(
           id: 'ig-th2', reasoning: 'live reasoning', streaming: true),
     )));
     await tester.pump(const Duration(milliseconds: 50));
+    expect(find.textContaining('live reasoning'), findsNothing);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    await tester.tap(find.text('Thinking'));
+    await tester.pump(const Duration(milliseconds: 50));
     expect(find.textContaining('live reasoning'), findsOneWidget);
+    await tester.tap(find.text('Thinking'));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.textContaining('live reasoning'), findsNothing);
   });
 
   testWidgets('the group line and rows expose buttons with semantics labels',

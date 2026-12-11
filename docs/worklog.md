@@ -866,3 +866,7 @@ User's uncommitted fix, synced and verified:
   fallbacks (drop reasoning param on 400, then chat completions) when
   nothing has streamed yet. Live-probed: tool round-trip over
   `/responses` completes. Host: analyze clean, 339 tests.
+- Inline Thinking/tool lines defaulted to auto-open while streaming/
+  running, so every step popped open and fought the user's collapse tap.
+  Both now default collapsed (the spinner still signals live); only an
+  explicit tap opens them, persisted per entry id.
