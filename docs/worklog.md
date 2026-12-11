@@ -866,6 +866,19 @@ User's uncommitted fix, synced and verified:
   fallbacks (drop reasoning param on 400, then chat completions) when
   nothing has streamed yet. Live-probed: tool round-trip over
   `/responses` completes. Host: analyze clean, 339 tests.
+- Responses transport must stream: the gateway materializes reasoning
+  summary text only in streamed responses (non-stream completes with an
+  empty summary), so `/responses` requests always stream regardless of
+  the Settings streaming toggle. BUT live probing (10+ variants) showed
+  the gateway suppresses the summary entirely whenever `tools` is
+  present in the request for Responses models — with tools, reasoning
+  arrives only as encrypted content on both endpoints. Tool-free turns
+  do stream readable summaries. In agent use (tools always present)
+  muse-class models therefore show no thinking text; chat-reasoning
+  models (qwen3.8-flash, glm-5.3-flash) emit `reasoning_content` with
+  tools and remain the readable-thinking choice. OpenCode's TUI gets
+  its thoughts through its server-side session channel, not this
+  public endpoint shape.
 - Inline Thinking/tool lines defaulted to auto-open while streaming/
   running, so every step popped open and fought the user's collapse tap.
   Both now default collapsed (the spinner still signals live); only an

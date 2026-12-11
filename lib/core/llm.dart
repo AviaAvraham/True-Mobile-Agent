@@ -579,7 +579,7 @@ class LlmClient {
           );
         }
         final mime = response.headers.contentType?.mimeType ?? '';
-        if (settings.stream && mime.contains('event-stream')) {
+        if (mime.contains('event-stream')) {
           return await _readResponsesStream(response, emitDelta, emitReasoning);
         }
         final raw = await response
@@ -809,7 +809,10 @@ class LlmClient {
             },
         ],
       if (tools.isNotEmpty) 'tool_choice': 'auto',
-      'stream': settings.stream,
+      // Always stream on this transport: the Go gateway only materializes
+      // reasoning summary text in streamed responses (non-stream completes
+      // with an empty summary + encrypted blob), whatever Settings say.
+      'stream': true,
       if (settings.temperature != null) 'temperature': settings.temperature,
       if (maxTokens != null) 'max_output_tokens': maxTokens,
       if (includeReasoning)
