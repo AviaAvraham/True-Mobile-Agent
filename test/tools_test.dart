@@ -345,7 +345,7 @@ void main() {
     });
   });
 
-  group('create_calendar_event', () {
+  group('calendar create action', () {
     ({String method, Map<String, dynamic> args})? insertCall;
 
     setUp(() {
@@ -361,7 +361,7 @@ void main() {
 
     test('asks first; cancel never reaches the bridge', () async {
       confirmAnswer = false;
-      final refused = await run('create_calendar_event', {
+      final refused = await run('calendar', {'action': 'create',
         'title': 'Dentist',
         'start': '2026-12-12T09:00:00',
         'end': '2026-12-12T10:00:00',
@@ -373,7 +373,7 @@ void main() {
 
     test('timed event forwards epoch millis and reports calendar + id',
         () async {
-      final created = await run('create_calendar_event', {
+      final created = await run('calendar', {'action': 'create',
         'title': 'Dentist',
         'start': '2026-12-12T09:00:00',
         'end': '2026-12-12T10:00:00',
@@ -391,7 +391,7 @@ void main() {
 
     test('allDay date-only becomes UTC midnights, one day by default',
         () async {
-      final created = await run('create_calendar_event', {
+      final created = await run('calendar', {'action': 'create',
         'title': 'Holiday',
         'start': '2026-12-25',
         'allDay': true,
@@ -408,7 +408,7 @@ void main() {
     });
 
     test('bad times fail before any ask or bridge call', () async {
-      final bad = await run('create_calendar_event', {
+      final bad = await run('calendar', {'action': 'create',
         'title': 'X',
         'start': 'nope',
       });
@@ -420,8 +420,8 @@ void main() {
 
     test('writes off blocks creation', () async {
       final refused = await run(
-        'create_calendar_event',
-        {'title': 'X', 'start': '2026-12-12T09:00:00'},
+        'calendar',
+        {'action': 'create', 'title': 'X', 'start': '2026-12-12T09:00:00'},
         settings: Settings(allowWrites: false),
       );
       expect(refused.content, contains('Writes are disabled'));
@@ -482,7 +482,7 @@ void main() {
     });
 
     test('list_calendars shows primary and writability', () async {
-      final r = await run('list_calendars', {});
+      final r = await run('calendar', {'action': 'list'});
       expect(r.isError, isFalse);
       expect(r.content, contains('Personal (a@gmail.com)'));
       expect(r.content, contains('primary writable'));
@@ -491,12 +491,12 @@ void main() {
     });
 
     test('search results carry the event id', () async {
-      final r = await run('calendar_search', {'query': 'dentist'});
+      final r = await run('calendar', {'action': 'search', 'query': 'dentist'});
       expect(r.content, contains('[id 77]'));
     });
 
     test('create forwards the chosen calendar name', () async {
-      final created = await run('create_calendar_event', {
+      final created = await run('calendar', {'action': 'create',
         'title': 'Standup',
         'start': '2026-12-12T09:00:00',
         'calendar': 'Work',
@@ -508,19 +508,19 @@ void main() {
     test('delete asks first; cancel never reaches the bridge', () async {
       confirmAnswer = false;
       final refused =
-          await run('delete_calendar_event', {'eventId': '77'});
+          await run('calendar', {'action': 'delete', 'eventId': '77'});
       expect(refused.content, contains('Cancelled by the user.'));
       expect(deleteCall, isNull);
     });
 
     test('delete forwards the id', () async {
-      final deleted = await run('delete_calendar_event', {'eventId': '77'});
+      final deleted = await run('calendar', {'action': 'delete', 'eventId': '77'});
       expect(deleted.content, contains('Deleted event 77.'));
       expect(deleteCall?.args['eventId'], '77');
     });
 
     test('delete rejects a non-numeric id before asking', () async {
-      final bad = await run('delete_calendar_event', {'eventId': 'abc'});
+      final bad = await run('calendar', {'action': 'delete', 'eventId': 'abc'});
       expect(bad.isError, isTrue);
       expect(bad.content, contains('eventId must be numeric'));
       expect(confirms, isEmpty);

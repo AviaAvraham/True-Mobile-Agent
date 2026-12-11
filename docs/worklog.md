@@ -898,4 +898,6 @@ User's uncommitted fix, synced and verified:
   (bridge errors list available/writable calendars on mismatch), and
   `delete_calendar_event` deletes by id (search/upcoming results now carry
   `[id N]`; recurring series delete whole). Gated like other destructive
-  writes.
+  writes. (All of it then consolidated into one `calendar` tool with an
+  `action` parameter — upcoming/search/list/create/delete — per user:
+  breaking change, no legacy-name aliases for old macros.)

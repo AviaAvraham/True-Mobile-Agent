@@ -878,6 +878,124 @@ Future<ToolResult> _calendar(
   }
 }
 
+
+Future<ToolResult> _listCalendars(ToolContext ctx) async {
+  try {
+    if (!await Device.calendarAccess()) {
+      return ToolResult.error(
+        'Calendar access is not granted. Ask the user to allow '
+        'Calendar in Settings, then try again.',
+      );
+    }
+    final calendars = await Device.calendars();
+    if (calendars.isEmpty) return ToolResult.ok('No visible calendars.');
+    final lines = calendars.map((c) {
+      final account = (c['account'] as String? ?? '').trim();
+      final tags = [
+        if (c['primary'] == true) 'primary',
+        if (c['writable'] == true) 'writable' else 'read-only',
+      ].join(' ');
+      return '- ${c['name']}'
+          '${account.isEmpty ? '' : ' ($account)'}  $tags  [id ${c['id']}]';
+    }).join('\n');
+    return ToolResult.ok('${calendars.length} calendar(s)\n$lines');
+  } on DeviceException catch (e) {
+    return ToolResult.error(e.message);
+  }
+}
+
+Future<ToolResult> _createCalendarEvent(
+    Map<String, dynamic> args, ToolContext ctx) async {
+  final writeGuard = _writeGuard(ctx);
+  if (writeGuard != null) return writeGuard;
+  final title = (args['title'] as String? ?? '').trim();
+  if (title.isEmpty) return ToolResult.error('title is required');
+  final allDay = args['allDay'] == true;
+  final startRaw = (args['start'] as String? ?? '').trim();
+  final startParsed = DateTime.tryParse(startRaw);
+  if (startParsed == null) {
+    return ToolResult.error(
+        'start must be ISO 8601 (e.g. 2026-12-12T09:00:00), got "$startRaw"');
+  }
+  final endRaw = (args['end'] as String? ?? '').trim();
+  final endParsed = endRaw.isEmpty ? null : DateTime.tryParse(endRaw);
+  if (endRaw.isNotEmpty && endParsed == null) {
+    return ToolResult.error(
+        'end must be ISO 8601 (e.g. 2026-12-12T10:00:00), got "$endRaw"');
+  }
+  final int startMs;
+  final int endMs;
+  if (allDay) {
+    // All-day convention: UTC midnights, end exclusive.
+    startMs =
+        DateTime.utc(startParsed.year, startParsed.month, startParsed.day)
+            .millisecondsSinceEpoch;
+    final endDate = endParsed ?? startParsed.add(const Duration(days: 1));
+    endMs = DateTime.utc(endDate.year, endDate.month, endDate.day)
+        .millisecondsSinceEpoch;
+    if (endMs <= startMs) {
+      return ToolResult.error('end must be after start');
+    }
+  } else {
+    startMs = startParsed.millisecondsSinceEpoch;
+    endMs = (endParsed ?? startParsed.add(const Duration(hours: 1)))
+        .millisecondsSinceEpoch;
+    if (endMs <= startMs) {
+      return ToolResult.error('end must be after start');
+    }
+  }
+  final location = (args['location'] as String? ?? '').trim();
+  final calendarName = (args['calendar'] as String? ?? '').trim();
+  final ok = await ctx.ask(
+    'Create calendar event?',
+    '$title\n$startRaw → ${endRaw.isEmpty ? (allDay ? 'one day' : '+1h') : endRaw}'
+    '${location.isEmpty ? '' : '\n$location'}'
+    '${calendarName.isEmpty ? '' : '\nCalendar: $calendarName'}',
+    flagged: true,
+  );
+  if (!ok) return ToolResult.ok('Cancelled by the user.');
+  try {
+    final created = await Device.calendarInsert(
+      title: title,
+      description: (args['description'] as String? ?? '').trim(),
+      location: location,
+      startMs: startMs,
+      endMs: endMs,
+      allDay: allDay,
+      timeZoneId: (args['timeZone'] as String? ?? '').trim(),
+      calendarName: calendarName,
+    );
+    return ToolResult.ok(
+        'Created "$title" in calendar "${created['calendar']}" (id ${created['id']}).');
+  } on DeviceException catch (e) {
+    return ToolResult.error(e.message);
+  }
+}
+
+Future<ToolResult> _deleteCalendarEvent(
+    Map<String, dynamic> args, ToolContext ctx) async {
+  final writeGuard = _writeGuard(ctx);
+  if (writeGuard != null) return writeGuard;
+  final rawId = (args['eventId'] ?? '').toString().trim();
+  final id = int.tryParse(rawId);
+  if (id == null) {
+    return ToolResult.error(
+        'eventId must be numeric (from calendar search results), got "$rawId"');
+  }
+  final ok = await ctx.ask(
+    'Delete calendar event?',
+    'Event id $id will be permanently deleted.',
+    flagged: true,
+  );
+  if (!ok) return ToolResult.ok('Cancelled by the user.');
+  try {
+    await Device.calendarDelete(id.toString());
+    return ToolResult.ok('Deleted event $id.');
+  } on DeviceException catch (e) {
+    return ToolResult.error(e.message);
+  }
+}
+
 // ---- tools -----------------------------------------------------------------
 
 /// Tools that need the accessibility service. Hidden on platforms without it.
@@ -2037,182 +2155,47 @@ List<ToolDef> buildTools(
       },
     ),
     ToolDef(
-      name: 'calendar_upcoming',
-      description: 'Read the phone calendar from now through the next few days. '
-          'Read-only: you can look, never create or edit events. Needs calendar '
-          'access granted by the user.',
-      parameters: _obj({
-        'days': _int('How many days ahead, default 7, max 60', min: 1, max: 60),
-        'max': _int('Max events, default 20, max 100', min: 1, max: 100),
-      }),
-      run: (args, ctx) => _calendar(args, defaultDays: 7),
-    ),
-    ToolDef(
-      name: 'calendar_search',
-      description: 'Search calendar events by title over the next days. '
-          'Read-only. Use it for "when is my dentist appointment".',
-      parameters: _obj({
-        'query': _str('Words in the event title'),
-        'days': _int('How many days ahead, default 30', min: 1, max: 366),
-        'max': _int('Max events, default 20', min: 1, max: 100),
-      }, ['query']),
-      run: (args, ctx) => _calendar(args, defaultDays: 30),
-    ),
-    ToolDef(
-      name: 'list_calendars',
+      name: 'calendar',
       description:
-          'List the phone calendars (name, account, primary, writable). '
-          'Use to choose which calendar create_calendar_event writes to, '
-          'or to see what calendar_search/upcoming results come from.',
-      parameters: _obj({}),
-      run: (args, ctx) async {
-        try {
-          if (!await Device.calendarAccess()) {
-            return ToolResult.error(
-              'Calendar access is not granted. Ask the user to allow '
-              'Calendar in Settings, then try again.',
-            );
-          }
-          final calendars = await Device.calendars();
-          if (calendars.isEmpty) return ToolResult.ok('No visible calendars.');
-          final lines = calendars.map((c) {
-            final account = (c['account'] as String? ?? '').trim();
-            final tags = [
-              if (c['primary'] == true) 'primary',
-              if (c['writable'] == true) 'writable' else 'read-only',
-            ].join(' ');
-            return '- ${c['name']}'
-                '${account.isEmpty ? '' : ' ($account)'}  $tags  [id ${c['id']}]';
-          }).join('\n');
-          return ToolResult.ok('${calendars.length} calendar(s)\n$lines');
-        } on DeviceException catch (e) {
-          return ToolResult.error(e.message);
-        }
-      },
-    ),
-    ToolDef(
-      name: 'create_calendar_event',
-      description:
-          'Create an event in the phone calendar (local provider, any synced '
-          'account). Local time unless you give an offset or timeZone. Asks '
-          'the user to confirm first. For Google calendars with guests or '
-          'reminders, use the Google Calendar MCP via use_mcp instead.',
+          'The phone calendar, one tool: action=upcoming lists the next '
+          'days (days/max), action=search finds events by title words '
+          '(query, days/max), action=list shows calendars to choose from, '
+          'action=create adds an event (title/start/end ISO 8601, optional '
+          'description/location/allDay/timeZone/calendar name; asks first), '
+          'action=delete removes one event by id from search results '
+          '(asks first). Google calendars with guests/reminders: use_mcp.',
       parameters: _obj({
-        'title': _str('Event title'),
-        'start': _str(
-            'Start as ISO 8601: 2026-12-12T09:00:00, or a date for allDay'),
-        'end': _str('End as ISO 8601 (optional: +1 hour, or +1 day allDay)'),
-        'description': _str('Optional notes'),
-        'location': _str('Optional location'),
-        'allDay': _bool('All-day event; start/end are calendar dates'),
-        'timeZone':
-            _str('Optional IANA timezone id, e.g. Asia/Jerusalem'),
-        'calendar': _str(
-            'Calendar display name from list_calendars (optional; default primary writable)'),
+        'action': _enum('What to do', ['upcoming', 'search', 'list', 'create', 'delete']),
+        'query': _str('search: words in the event title'),
+        'days': _int('upcoming/search: days ahead', min: 1, max: 366),
+        'max': _int('upcoming/search: max events', min: 1, max: 100),
+        'title': _str('create: event title'),
+        'start': _str('create: start ISO 8601, e.g. 2026-12-12T09:00:00 (or a date when allDay)'),
+        'end': _str('create: end ISO 8601 (optional: +1 hour, or +1 day allDay)'),
+        'description': _str('create: optional notes'),
+        'location': _str('create: optional location'),
+        'allDay': _bool('create: all-day event; start/end are calendar dates'),
+        'timeZone': _str('create: optional IANA timezone id, e.g. Asia/Jerusalem'),
+        'calendar': _str('create: calendar display name from action=list (optional; default primary writable)'),
+        'eventId': _str('delete: event id from search results ([id N])'),
       }, [
-        'title',
-        'start'
+        'action'
       ]),
       run: (args, ctx) async {
-        final writeGuard = _writeGuard(ctx);
-        if (writeGuard != null) return writeGuard;
-        final title = (args['title'] as String? ?? '').trim();
-        if (title.isEmpty) return ToolResult.error('title is required');
-        final allDay = args['allDay'] == true;
-        final startRaw = (args['start'] as String? ?? '').trim();
-        final startParsed = DateTime.tryParse(startRaw);
-        if (startParsed == null) {
-          return ToolResult.error(
-              'start must be ISO 8601 (e.g. 2026-12-12T09:00:00), got "$startRaw"');
+        switch ((args['action'] as String? ?? '').trim()) {
+          case 'upcoming':
+            return _calendar(args, defaultDays: 7);
+          case 'search':
+            return _calendar(args, defaultDays: 30);
+          case 'list':
+            return _listCalendars(ctx);
+          case 'create':
+            return _createCalendarEvent(args, ctx);
+          case 'delete':
+            return _deleteCalendarEvent(args, ctx);
         }
-        final endRaw = (args['end'] as String? ?? '').trim();
-        final endParsed = endRaw.isEmpty ? null : DateTime.tryParse(endRaw);
-        if (endRaw.isNotEmpty && endParsed == null) {
-          return ToolResult.error(
-              'end must be ISO 8601 (e.g. 2026-12-12T10:00:00), got "$endRaw"');
-        }
-        final int startMs;
-        final int endMs;
-        if (allDay) {
-          // All-day convention: UTC midnights, end exclusive.
-          startMs =
-              DateTime.utc(startParsed.year, startParsed.month, startParsed.day)
-                  .millisecondsSinceEpoch;
-          final endDate = endParsed ?? startParsed.add(const Duration(days: 1));
-          endMs = DateTime.utc(endDate.year, endDate.month, endDate.day)
-              .millisecondsSinceEpoch;
-          if (endMs <= startMs) {
-            return ToolResult.error('end must be after start');
-          }
-        } else {
-          startMs = startParsed.millisecondsSinceEpoch;
-          endMs = (endParsed ?? startParsed.add(const Duration(hours: 1)))
-              .millisecondsSinceEpoch;
-          if (endMs <= startMs) {
-            return ToolResult.error('end must be after start');
-          }
-        }
-        final location = (args['location'] as String? ?? '').trim();
-        final calendarName = (args['calendar'] as String? ?? '').trim();
-        final ok = await ctx.ask(
-          'Create calendar event?',
-          '$title\n$startRaw → ${endRaw.isEmpty ? (allDay ? 'one day' : '+1h') : endRaw}'
-          '${location.isEmpty ? '' : '\n$location'}'
-          '${calendarName.isEmpty ? '' : '\nCalendar: $calendarName'}',
-          flagged: true,
-        );
-        if (!ok) return ToolResult.ok('Cancelled by the user.');
-        try {
-          final created = await Device.calendarInsert(
-            title: title,
-            description: (args['description'] as String? ?? '').trim(),
-            location: location,
-            startMs: startMs,
-            endMs: endMs,
-            allDay: allDay,
-            timeZoneId: (args['timeZone'] as String? ?? '').trim(),
-            calendarName: calendarName,
-          );
-          return ToolResult.ok(
-              'Created "$title" in calendar "${created['calendar']}" (id ${created['id']}).');
-        } on DeviceException catch (e) {
-          return ToolResult.error(e.message);
-        }
-      },
-    ),
-    ToolDef(
-      name: 'delete_calendar_event',
-      description:
-          'Delete one calendar event by id (ids are shown as [id N] in '
-          'calendar_search/calendar_upcoming results). Deleting a recurring '
-          'event removes the whole series. Asks the user to confirm.',
-      destructive: true,
-      parameters: _obj({
-        'eventId': _str('Event id from calendar_search results'),
-      }, [
-        'eventId'
-      ]),
-      run: (args, ctx) async {
-        final writeGuard = _writeGuard(ctx);
-        if (writeGuard != null) return writeGuard;
-        final rawId = (args['eventId'] ?? '').toString().trim();
-        final id = int.tryParse(rawId);
-        if (id == null) {
-          return ToolResult.error(
-              'eventId must be numeric (from calendar_search results), got "$rawId"');
-        }
-        final ok = await ctx.ask(
-          'Delete calendar event?',
-          'Event id $id will be permanently deleted.',
-          flagged: true,
-        );
-        if (!ok) return ToolResult.ok('Cancelled by the user.');
-        try {
-          await Device.calendarDelete(id.toString());
-          return ToolResult.ok('Deleted event $id.');
-        } on DeviceException catch (e) {
-          return ToolResult.error(e.message);
-        }
+        return ToolResult.error(
+            'action must be one of: upcoming, search, list, create, delete');
       },
     ),
     ToolDef(
