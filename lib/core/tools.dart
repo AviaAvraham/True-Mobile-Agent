@@ -12,7 +12,6 @@ import 'permissions.dart';
 import 'routines.dart';
 import 'memory.dart';
 import 'models.dart';
-import 'runtime_config.dart';
 import 'settings.dart';
 import 'snapshot.dart';
 
@@ -2151,49 +2150,6 @@ List<ToolDef> buildTools(
         await Future<void>.delayed(
             Duration(milliseconds: (seconds * 1000).round()));
         return ToolResult.ok('Waited ${seconds.toStringAsFixed(1)}s');
-      },
-    ),
-    ToolDef(
-      name: 'configure_agent',
-      description:
-          'Change your own runtime settings: system prompt, model, step limit, '
-          'image support. Saved to agent-config.json and applied to the next message. '
-          'Use it when the user asks you to behave differently from now on. '
-          'Write access and delete confirmations are deliberately not yours to change.',
-      parameters: _obj({
-        'systemPrompt': _str('Extra standing instructions for yourself'),
-        'model': _str('Model id to switch to'),
-        'maxSteps': _int('Tool round-trips per message', min: 1, max: 80),
-        'vision': _bool('The new model can see images'),
-        'accent': _str('Accent colour as #RRGGBB, to restyle the app'),
-      }),
-      run: (args, ctx) async {
-        final patch = <String, dynamic>{};
-        for (final key in [
-          'systemPrompt',
-          'model',
-          'maxSteps',
-          'vision',
-          'accent'
-        ]) {
-          if (args[key] != null) patch[key] = args[key];
-        }
-        if (patch.isEmpty) return ToolResult.error('Nothing to change.');
-        final ok = await ctx.ask(
-          'Change my settings?',
-          patch.entries.map((e) => '${e.key}=${e.value}').join(', '),
-          flagged: false,
-        );
-        if (!ok) return ToolResult.ok('Cancelled by the user.');
-        try {
-          await RuntimeConfig.write(patch);
-        } on FileSystemException catch (e) {
-          return ToolResult.error(
-              'Could not write agent-config.json: ${e.message}');
-        }
-        return ToolResult.ok(
-          'Applied from the next message: ${patch.entries.map((e) => '${e.key}=${e.value}').join(', ')}',
-        );
       },
     ),
     ToolDef(

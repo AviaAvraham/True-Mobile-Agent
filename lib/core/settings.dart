@@ -8,8 +8,8 @@ import 'secrets.dart';
 
 /// How much the agent may do without asking.
 ///
-/// Chosen by the user only. Nothing the agent can write (agent-config.json,
-/// configure_agent) touches this: it is the permission gate itself.
+/// Chosen by the user only. Nothing the agent can write
+/// (agent-config.json) touches this: it is the permission gate itself.
 enum PermissionMode {
   /// Every side effect that changes the phone asks first.
   manual,

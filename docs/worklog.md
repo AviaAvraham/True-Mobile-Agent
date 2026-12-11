@@ -884,3 +884,7 @@ User's uncommitted fix, synced and verified:
   beyond `use_mcp` itself. No match returns the available wire names.
   System prompt updated to teach the flow.
 - Host: analyze clean, 343 tests (new use_mcp activation/filter cases).
+- `configure_agent` removed entirely (systemPrompt/model/maxSteps/vision/
+  accent all dropped per user): the agent no longer edits its own runtime
+  config. The agent-config.json read path (RuntimeConfig.apply, About
+  override listing) stays for hand-edits; the prompt bullet is gone.
