@@ -815,3 +815,24 @@ User's uncommitted fix, synced and verified:
   main phone (`7LQO5XVG5PBYFAXK`, 2511FPC34G) with grants re-run; installed
   `base.apk` hash equals dist. Live Google proof still owed on the phone
   (bundled client needs the debug SHA-1 registered).
+
+## Inline transcript rendering (2026-12-11)
+
+- The per-turn `TurnSummary` (whole-turn "Used/Running · N tools, N
+  commands, N thoughts" header + panel card) is replaced by flat
+  chronological entries: user bubble, assistant body, thinking block, and
+  one collapsed muted line per run of consecutive tool calls
+  (`+ 5 commands`, `+ 1 command, 1 tool`, `· N failed` suffix), expanded
+  on tap to the existing per-call rows. Reasoning renders as its own
+  inline "Thinking" line (auto-open while streaming). Usage + copy live
+  on the last body segment of each turn; the old per-turn token total in
+  the header is gone (per-reply usage line remains).
+- `web_eval` gating is local now: inert scripts (arithmetic, DOM reads,
+  comparisons) never prompt; identity/network/mutation patterns
+  hard-flag into the ask. The Auto classifier no longer judges JS (its
+  prompt defined any code execution as RISKY, so everything asked).
+- Host verification: `flutter analyze` clean, `flutter test` 335 passed
+  (`test/turn_summary_test.dart` rewritten as `inline_transcript_test.dart`).
+  Debug APK: `dist\mobile-agent-debug.apk`, SHA-256 `34CF6C6A…`. Installed
+  on the main phone (`7LQO5XVG5PBYFAXK`) with grants re-run; installed
+  `base.apk` hash equals dist.
