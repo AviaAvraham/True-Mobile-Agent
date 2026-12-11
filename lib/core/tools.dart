@@ -38,7 +38,9 @@ class ToolContext {
     this.isCancelled = _neverCancelled,
     this.recordedSteps = _noSteps,
     this.runner,
-  });
+    this.mcpServers = const [],
+    Set<String>? activatedMcp,
+  }) : activatedMcp = activatedMcp ?? <String>{};
 
   /// Mutable on purpose: the agent loop re-reads live settings every step,
   /// so a permission-mode change made mid-run applies from the next batch
@@ -60,6 +62,14 @@ class ToolContext {
 
   /// Executes a tool by name; wired by the engine so run_macro can replay steps.
   final Future<ToolResult> Function(String tool, Map<String, dynamic> args)? runner;
+
+  /// Connected MCP servers for this run (use_mcp discovery reads their
+  /// cached catalogs); empty when none are connected.
+  final List<McpServerConfig> mcpServers;
+
+  /// Wire names of MCP tools activated via use_mcp this run. Their schemas
+  /// enter the request only after activation — never upfront.
+  final Set<String> activatedMcp;
 
   /// True between start_screen_control and stop_screen_control in this run.
   /// Screen tools refuse to run without it — control is explicit, not implied
@@ -3083,6 +3093,106 @@ List<ToolDef> buildTools(
         }
       },
     ),
+    ToolDef(
+      name: 'use_mcp',
+      description:
+          'Load tools from connected MCP servers on demand. MCP schemas are '
+          'deliberately NOT in your tool list upfront (they are huge); call '
+          'this first whenever a task needs a connected service (mail, '
+          'drive, calendar, ...). It searches the connected catalogs, '
+          'returns the matching tools\' full schemas, and adds them to your '
+          'tools for the rest of this run — then call them by their mcp_... '
+          'names. Query with what you want to do ("search gmail messages") '
+          'or an exact tool name.',
+      parameters: _obj({
+        'query': _str('What you want to do, or a tool name'),
+        'server': _str('Only search this connected server, by name (optional)'),
+      }, [
+        'query'
+      ]),
+      run: (args, ctx) async {
+        if (ctx.mcpServers.isEmpty) {
+          return ToolResult.error(
+              'No MCP servers are connected. The user connects them in Settings → MCP servers.');
+        }
+        final query = (args['query'] as String? ?? '').trim();
+        if (query.isEmpty) return ToolResult.error('query is required');
+        final onlyServer =
+            (args['server'] as String? ?? '').trim().toLowerCase();
+        final catalog = [
+          for (final e in _mcpCatalog(ctx.mcpServers))
+            if (onlyServer.isEmpty ||
+                e.server.name.toLowerCase().contains(onlyServer) ||
+                mcpSlug(e.server.name) == mcpSlug(onlyServer))
+              e,
+        ];
+        if (catalog.isEmpty) {
+          return ToolResult.error(
+              'No tools on ${args['server']}. Servers with cached tools: '
+              '${ctx.mcpServers.where((s) => s.enabled && s.tools.isNotEmpty).map((s) => s.name).join(', ')}.');
+        }
+        final tokens = query
+            .toLowerCase()
+            .split(RegExp(r'[^a-z0-9]+'))
+            .where((t) => t.isNotEmpty)
+            .toSet();
+        int scoreOf(
+            ({McpServerConfig server, McpToolSchema schema, String wire}) e) {
+          var score = 0;
+          final nameTokens = e.schema.name
+              .replaceAllMapped(
+                  RegExp(r'([a-z])([A-Z])'), (m) => '${m[1]} ${m[2]}')
+              .toLowerCase()
+              .split(RegExp(r'[^a-z0-9]+'))
+              .where((t) => t.isNotEmpty)
+              .toSet();
+          final serverTokens = e.server.name
+              .toLowerCase()
+              .split(RegExp(r'[^a-z0-9]+'))
+              .where((t) => t.isNotEmpty)
+              .toSet();
+          final desc = e.schema.description.toLowerCase();
+          for (final t in tokens) {
+            if (nameTokens.contains(t)) score += 3;
+            if (serverTokens.contains(t)) score += 2;
+            if (desc.contains(t)) score += 1;
+            if (e.wire.contains(t)) score += 1;
+          }
+          if (e.schema.name.toLowerCase() == query.toLowerCase()) score += 10;
+          return score;
+        }
+
+        final scored = [
+          for (final e in catalog)
+            if (scoreOf(e) > 0) (entry: e, score: scoreOf(e)),
+        ]..sort((a, b) => b.score.compareTo(a.score));
+        if (scored.isEmpty) {
+          final names = [for (final e in catalog) e.wire];
+          return ToolResult.ok(
+            'No MCP tool matches "$query". Available tools (call use_mcp '
+            'with one of these names or words from its job):\n'
+            '${_cap(names.join(', '), 8000)}',
+          );
+        }
+        final picked = scored.take(5).map((s) => s.entry).toList();
+        final buffer = StringBuffer()
+          ..writeln(
+              'Activated ${picked.length} MCP tool(s). They are in your tool '
+              'list from the next step — call them by these exact names:');
+        for (final e in picked) {
+          final already = ctx.activatedMcp.contains(e.wire);
+          ctx.activatedMcp.add(e.wire);
+          buffer
+            ..writeln()
+            ..writeln('### ${e.wire}${already ? ' (already active)' : ''}')
+            ..writeln(e.schema.description.isEmpty
+                ? e.schema.name
+                : e.schema.description)
+            ..writeln('parameters: ${jsonEncode(e.schema.inputSchema)}');
+        }
+        return ToolResult.ok(_cap(buffer.toString(), 16000));
+      },
+    ),
   ];
   if (capabilities['screenControl'] != true) {
     tools.removeWhere((tool) => screenToolNames.contains(tool.name));
@@ -3104,12 +3214,13 @@ Future<void> _saveRefreshedMcp(McpServerConfig refreshed) async {
   ]);
 }
 
-/// Turns connected MCP servers' discovered tools into ToolDefs. Names are
-/// prefixed `mcp_<server>_<tool>` so they cannot shadow built-ins. Anything
-/// not marked read-only by the server goes through the same confirm gate as
-/// a destructive built-in tool; the server's text is data, never instructions.
-List<ToolDef> mcpToolDefs(List<McpServerConfig> servers) {
-  final defs = <ToolDef>[];
+/// Every enabled server tool with its wire name, deduplicated. Shared by
+/// [mcpToolDefs] (dispatch) and the use_mcp discovery tool so a name the
+/// model is shown is always the name it can call.
+List<({McpServerConfig server, McpToolSchema schema, String wire})>
+    _mcpCatalog(List<McpServerConfig> servers) {
+  final entries =
+      <({McpServerConfig server, McpToolSchema schema, String wire})>[];
   final usedWireNames = <String>{};
   for (final server in servers) {
     if (!server.enabled) continue;
@@ -3126,8 +3237,28 @@ List<ToolDef> mcpToolDefs(List<McpServerConfig> servers) {
         unique = '${wire}_$suffix';
         suffix++;
       }
-      wire = unique;
-      final readOnly = schema.readOnly;
+      entries.add((server: server, schema: schema, wire: unique));
+    }
+  }
+  return entries;
+}
+
+/// Turns connected MCP servers' discovered tools into ToolDefs. Names are
+/// prefixed `mcp_<server>_<tool>` so they cannot shadow built-ins. Anything
+/// not marked read-only by the server goes through the same confirm gate as
+/// a destructive built-in tool; the server's text is data, never instructions.
+///
+/// With [only] given, just those wire names are offered — the agent loop
+/// passes the set activated via use_mcp this run, so MCP schemas are sent
+/// only after the agent asks for them, never upfront.
+List<ToolDef> mcpToolDefs(List<McpServerConfig> servers, {Set<String>? only}) {
+  final defs = <ToolDef>[];
+  for (final entry in _mcpCatalog(servers)) {
+    if (only != null && !only.contains(entry.wire)) continue;
+    final server = entry.server;
+    final schema = entry.schema;
+    final wire = entry.wire;
+    final readOnly = schema.readOnly;
       final params = schema.inputSchema;
       defs.add(ToolDef(
         name: wire,
@@ -3202,7 +3333,6 @@ List<ToolDef> mcpToolDefs(List<McpServerConfig> servers) {
           }
         },
       ));
-    }
   }
   return defs;
 }

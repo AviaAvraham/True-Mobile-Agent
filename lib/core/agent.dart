@@ -174,8 +174,9 @@ class Agent {
     var settings = await hooks.settings();
     final baseTools = buildTools(capabilities: hooks.capabilities);
     final mcpServers = await McpStore().load();
-    final tools = [...baseTools, ...mcpToolDefs(mcpServers)];
-    final byName = {for (final tool in tools) tool.name: tool};
+    // MCP schemas join the request only after use_mcp activation this run
+    // (ToolContext.activatedMcp); byName is rebuilt each step to match.
+    var byName = <String, ToolDef>{};
     final baseByName = {for (final tool in baseTools) tool.name: tool};
     final device = await _deviceInfo();
 
@@ -190,6 +191,7 @@ class Agent {
       storageRoot: device['storageRoot'] as String? ?? '/storage/emulated/0',
       isCancelled: hooks.isCancelled,
       recordedSteps: () => executed,
+      mcpServers: mcpServers,
       runner: (name, args) async {
         if (name == 'run_macro' || name == 'save_macro') {
           return ToolResult.error('Macros cannot call other macros.');
@@ -289,7 +291,12 @@ class Agent {
         AssistantTurn turn;
         try {
           final prepared = _prepare(wire);
-          final toolSchemas = [for (final tool in tools) tool.schema];
+          final activeTools = [
+            ...baseTools,
+            ...mcpToolDefs(mcpServers, only: ctx.activatedMcp),
+          ];
+          byName = {for (final tool in activeTools) tool.name: tool};
+          final toolSchemas = [for (final tool in activeTools) tool.schema];
           turn = await _askWithFallback(
             settings,
             prepared,

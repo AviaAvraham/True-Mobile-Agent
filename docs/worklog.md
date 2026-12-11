@@ -870,3 +870,17 @@ User's uncommitted fix, synced and verified:
   running, so every step popped open and fought the user's collapse tap.
   Both now default collapsed (the spinner still signals live); only an
   explicit tap opens them, persisted per entry id.
+
+## Dynamic MCP tool loading (2026-12-11)
+
+- A 1+1 prompt cost 86,911 prompt tokens: system (~2k) + built-in schemas
+  (~7k, measured) + ~78k of connected Google MCP schemas resent every
+  request. MCP schemas are no longer sent upfront.
+- New built-in `use_mcp(query, server?)`: searches the cached catalogs
+  (name/server/description scoring), returns the top matches' full
+  schemas, and activates their wire names in the run's ToolContext. The
+  agent loop rebuilds its tool list per step, so activated `mcp_*` tools
+  join from the next step; nothing MCP-shaped is in the first request
+  beyond `use_mcp` itself. No match returns the available wire names.
+  System prompt updated to teach the flow.
+- Host: analyze clean, 343 tests (new use_mcp activation/filter cases).

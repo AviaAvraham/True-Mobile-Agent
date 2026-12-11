@@ -572,4 +572,85 @@ void main() {
       expect(confirms, 1);
     });
   });
+
+  group('use_mcp dynamic loading', () {
+    ToolContext ctxFor(List<McpServerConfig> servers) => ToolContext(
+          settings: Settings(),
+          confirm: (_, __) async => true,
+          storageRoot: '/tmp',
+          mcpServers: servers,
+        );
+
+    const gmail = McpServerConfig(
+      id: 'gmail',
+      name: 'Gmail',
+      endpoint: 'https://gmailmcp.googleapis.com/mcp/v1',
+      tools: [
+        McpToolSchema(
+          name: 'search_messages',
+          description: 'Search mail messages by query',
+          inputSchema: {
+            'type': 'object',
+            'properties': {
+              'query': {'type': 'string'},
+            },
+            'required': ['query'],
+          },
+        ),
+        McpToolSchema(name: 'send_message', description: 'Send an email'),
+      ],
+    );
+    const drive = McpServerConfig(
+      id: 'drive',
+      name: 'Drive',
+      endpoint: 'https://drivemcp.googleapis.com/mcp/v1',
+      tools: [
+        McpToolSchema(name: 'list_files', description: 'List drive files'),
+      ],
+    );
+
+    Future<ToolResult> useMcp(ToolContext ctx, Map<String, dynamic> args) =>
+        buildTools().firstWhere((t) => t.name == 'use_mcp').run(args, ctx);
+
+    test('query activates matches; only-filtered defs expose just those',
+        () async {
+      final ctx = ctxFor(const [gmail, drive]);
+      final result =
+          await useMcp(ctx, {'query': 'search gmail messages'});
+      expect(result.isError, isFalse);
+      expect(result.content, contains('mcp_gmail_search_messages'));
+      expect(result.content, contains('"query"'));
+      expect(ctx.activatedMcp, contains('mcp_gmail_search_messages'));
+      expect(ctx.activatedMcp, isNot(contains('mcp_drive_list_files')));
+
+      final defs = mcpToolDefs([gmail, drive], only: ctx.activatedMcp);
+      expect(defs.map((d) => d.name),
+          contains('mcp_gmail_search_messages'));
+      expect(defs.map((d) => d.name),
+          isNot(contains('mcp_drive_list_files')));
+    });
+
+    test('server filter narrows the search', () async {
+      final ctx = ctxFor(const [gmail, drive]);
+      final result =
+          await useMcp(ctx, {'query': 'list files', 'server': 'Drive'});
+      expect(result.content, contains('mcp_drive_list_files'));
+      expect(ctx.activatedMcp, {'mcp_drive_list_files'});
+    });
+
+    test('no match lists available wire names and activates nothing',
+        () async {
+      final ctx = ctxFor(const [gmail, drive]);
+      final result = await useMcp(ctx, {'query': 'zzzqqq'});
+      expect(result.isError, isFalse);
+      expect(result.content, contains('mcp_gmail_search_messages'));
+      expect(ctx.activatedMcp, isEmpty);
+    });
+
+    test('no connected servers is a plain error', () async {
+      final result = await useMcp(ctxFor(const []), {'query': 'anything'});
+      expect(result.isError, isTrue);
+      expect(result.content, contains('No MCP servers are connected'));
+    });
+  });
 }
