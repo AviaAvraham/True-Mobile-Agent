@@ -425,9 +425,9 @@ class _ChatScreenState extends State<ChatScreen> {
                         conversationId: app.thread.id,
                         contentSize: transcriptContentSize(app.messages) +
                             (app.running ? 28 : 0),
-                        // One entry per user bubble or whole agent turn:
-                        // the tool rows and reasoning of a turn collapse
-                        // into its TurnSummary instead of spamming the list.
+                        // Flat chronological entries: user bubbles, answer
+                        // bodies, thinking blocks and collapsed tool runs
+                        // interleave the way they happened.
                         child: ListView.builder(
                           controller: _scroll,
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
@@ -440,20 +440,34 @@ class _ChatScreenState extends State<ChatScreen> {
                               return _StatusLine(status: app.status);
                             }
                             final entry = entries[index];
-                            final user = entry.userMessage;
-                            if (user != null) {
-                              return MessageView(
-                                message: user,
-                                // Only user messages are editable
-                                // history; a reply never gets the pencil.
-                                onEdit: (m) => _startEdit(app, m),
-                              );
+                            switch (entry.kind) {
+                              case TranscriptEntryKind.user:
+                                return MessageView(
+                                  key: ValueKey(entry.id),
+                                  message: entry.message!,
+                                  // Only user messages are editable
+                                  // history; a reply never gets the pencil.
+                                  onEdit: (m) => _startEdit(app, m),
+                                );
+                              case TranscriptEntryKind.body:
+                                return MessageView(
+                                  key: ValueKey(entry.id),
+                                  message: entry.message!,
+                                  showUsage: app.settings.showToolDetails &&
+                                      entry.isLastBodyOfTurn,
+                                  showCopy: entry.isLastBodyOfTurn,
+                                );
+                              case TranscriptEntryKind.thinking:
+                                return ThinkingInline(
+                                  key: ValueKey('think-${entry.id}'),
+                                  message: entry.message!,
+                                );
+                              case TranscriptEntryKind.tools:
+                                return ToolActivityGroup(
+                                  key: ValueKey('tools-${entry.id}'),
+                                  calls: entry.tools,
+                                );
                             }
-                            return TurnSummary(
-                              key: ValueKey(entry.turn!.id),
-                              group: entry.turn!,
-                              showUsage: app.settings.showToolDetails,
-                            );
                           },
                         ),
                       ),

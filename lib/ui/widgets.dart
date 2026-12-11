@@ -66,10 +66,10 @@ class MarkdownView extends StatelessWidget {
   }
 }
 
-/// Expanded/collapsed choice the user made by tapping a turn header, keyed
-/// by group id so it survives rebuilds, list reshuffles and remounts. A
-/// missing entry means "auto": open while the turn is live and no answer
-/// text has arrived, collapsed afterwards until tapped.
+/// Expanded/collapsed choice the user made by tapping an inline activity
+/// or thinking line, keyed by entry id so it survives rebuilds, list
+/// reshuffles and remounts. A missing entry means "auto": open while the
+/// entry is live (streaming/running), collapsed afterwards until tapped.
 final Map<String, bool> _turnPanelForced = {};
 
 /// What one row of the turn-summary panel represents.
@@ -155,80 +155,117 @@ String? _commandFromArgs(String? args) {
   return null;
 }
 
-/// One assistant turn: every assistant and tool message between two user
-/// messages, in transcript order.
-class TurnGroup {
-  const TurnGroup({required this.id, required this.messages});
+/// One entry in the flat transcript: a user bubble, one assistant body,
+/// one thinking block, or one run of consecutive tool calls. Entries render
+/// in transcript order — answer text and activity interleave the way they
+/// happened, each activity run collapsing to a single muted line.
+enum TranscriptEntryKind { user, body, thinking, tools }
 
-  /// Id of the turn's first message; stable while the turn grows.
-  final String id;
-  final List<ChatMessage> messages;
-}
-
-/// A chat-list entry: one user bubble, or one whole agent turn.
 class TranscriptEntry {
-  const TranscriptEntry._(this.userMessage, this.turn);
-  factory TranscriptEntry.user(ChatMessage message) =>
-      TranscriptEntry._(message, null);
-  factory TranscriptEntry.turn(TurnGroup group) => TranscriptEntry._(null, group);
+  const TranscriptEntry._(
+    this.kind,
+    this.message,
+    this.tools,
+    this.isLastBodyOfTurn,
+  );
 
-  final ChatMessage? userMessage;
-  final TurnGroup? turn;
+  factory TranscriptEntry.user(ChatMessage message) =>
+      TranscriptEntry._(TranscriptEntryKind.user, message, const [], false);
+  factory TranscriptEntry.body(ChatMessage message,
+          {required bool isLastBodyOfTurn}) =>
+      TranscriptEntry._(
+          TranscriptEntryKind.body, message, const [], isLastBodyOfTurn);
+  factory TranscriptEntry.thinking(ChatMessage message) => TranscriptEntry._(
+      TranscriptEntryKind.thinking, message, const [], false);
+  factory TranscriptEntry.toolsGroup(List<ChatMessage> calls) =>
+      TranscriptEntry._(TranscriptEntryKind.tools, null, calls, false);
+
+  final TranscriptEntryKind kind;
+
+  /// The user, assistant-body or thinking-owner message; null for tools.
+  final ChatMessage? message;
+
+  /// Consecutive tool-result messages for a tools entry; empty otherwise.
+  final List<ChatMessage> tools;
+
+  /// Last body segment of its turn: usage line and copy action live there.
+  final bool isLastBodyOfTurn;
+
+  /// Stable list key: first message of the entry.
+  String get id =>
+      kind == TranscriptEntryKind.tools ? tools.first.id : message!.id;
 }
 
-/// Splits a transcript into user bubbles and per-turn groups. System
-/// messages render nowhere and are dropped.
+bool _entryHasBody(ChatMessage m) =>
+    m.text.isNotEmpty || m.streaming || m.images.isNotEmpty;
+
+/// Flattens a transcript into chronological entries. Consecutive tool
+/// results collapse into one tools entry; an assistant message's reasoning
+/// becomes its own thinking entry just before its body. System messages
+/// render nowhere and are dropped.
 List<TranscriptEntry> splitTranscript(List<ChatMessage> messages) {
-  final entries = <TranscriptEntry>[];
-  var group = <ChatMessage>[];
-  void closeGroup() {
-    if (group.isEmpty) return;
-    entries.add(TranscriptEntry.turn(
-      TurnGroup(id: group.first.id, messages: List.of(group)),
-    ));
-    group = <ChatMessage>[];
+  // Pre-pass: the last body segment of each turn owns usage + copy.
+  final lastBodyIds = <String>{};
+  String? candidate;
+  void closeTurn() {
+    if (candidate != null) lastBodyIds.add(candidate!);
+    candidate = null;
   }
 
-  for (final message in messages) {
-    switch (message.role) {
-      case Role.user:
-        closeGroup();
-        entries.add(TranscriptEntry.user(message));
-      case Role.system:
-        break;
-      case Role.assistant:
-      case Role.tool:
-        group.add(message);
+  for (final m in messages) {
+    if (m.role == Role.user) {
+      closeTurn();
+    } else if (m.role == Role.assistant && _entryHasBody(m)) {
+      candidate = m.id;
     }
   }
-  closeGroup();
+  closeTurn();
+
+  final entries = <TranscriptEntry>[];
+  var pending = <ChatMessage>[];
+  void flushTools() {
+    if (pending.isEmpty) return;
+    entries.add(TranscriptEntry.toolsGroup(List.of(pending)));
+    pending = <ChatMessage>[];
+  }
+
+  for (final m in messages) {
+    switch (m.role) {
+      case Role.system:
+        break;
+      case Role.user:
+        flushTools();
+        entries.add(TranscriptEntry.user(m));
+      case Role.assistant:
+        if (m.reasoning.trim().isNotEmpty) {
+          flushTools();
+          entries.add(TranscriptEntry.thinking(m));
+        }
+        if (_entryHasBody(m)) {
+          flushTools();
+          entries.add(TranscriptEntry.body(m,
+              isLastBodyOfTurn: lastBodyIds.contains(m.id)));
+        }
+      case Role.tool:
+        pending.add(m);
+    }
+  }
+  flushTools();
   return entries;
 }
 
-/// Panel rows for one turn, in transcript order: one per tool call, one
-/// per assistant message that carried reasoning.
-List<TurnActivity> turnActivities(TurnGroup group) {
-  final activities = <TurnActivity>[];
-  for (final message in group.messages) {
-    if (message.role == Role.tool) {
-      final isCommand = message.toolName == 'run_command';
-      activities.add(TurnActivity(
-        kind: isCommand ? TurnActivityKind.command : TurnActivityKind.tool,
-        message: message,
-        command: isCommand ? _commandFromArgs(message.toolArgs) : null,
-      ));
-    } else if (message.reasoning.trim().isNotEmpty) {
-      activities.add(
-          TurnActivity(kind: TurnActivityKind.thought, message: message));
-    }
-  }
-  return activities;
-}
-
-List<String> _countParts(int tools, int commands, int thoughts) => <String>[
-      if (tools > 0) _count(tools, 'tool', 'tools'),
-      if (commands > 0) _count(commands, 'command', 'commands'),
-      if (thoughts > 0) _count(thoughts, 'thought', 'thoughts'),
+/// Panel rows for one run of consecutive tool calls.
+List<TurnActivity> toolActivities(List<ChatMessage> calls) => [
+      for (final message in calls)
+        TurnActivity(
+          kind: message.toolName == 'run_command'
+              ? TurnActivityKind.command
+              : TurnActivityKind.tool,
+          message: message,
+          command: message.toolName == 'run_command'
+              ? _commandFromArgs(message.toolArgs)
+              : null,
+        ),
     ];
 
 String _count(int n, String one, String many) =>
@@ -249,34 +286,16 @@ String _compactNumber(double value) {
       : rounded.toStringAsFixed(1);
 }
 
-/// The summary header for a turn: `Used 12 tools, 8 commands, 2 thoughts`.
-/// Zero categories are dropped, singulars are correct, and a failed call
-/// appends `· 1 failed` so collapsing never hides a failure. While the
-/// turn is live the prefix reads `Running · …` instead. Token counts are
-/// deliberately not shown here (they live at the bottom of the reply) —
-/// the parameters remain for callers/tests that format them elsewhere.
-String turnHeaderLine({
-  int tools = 0,
-  int commands = 0,
-  int thoughts = 0,
-  int failed = 0,
-  bool running = false,
-  int? tokensIn,
-  int? tokensOut,
-  int? tokensCached,
-}) {
-  final parts = _countParts(tools, commands, thoughts);
+/// The collapsed line for one run of tool calls: `+ 5 commands`,
+/// `+ 1 command, 1 tool`, with a failed suffix so collapsing never hides
+/// a failure (`· 1 failed`).
+String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
+  final parts = <String>[
+    if (commands > 0) _count(commands, 'command', 'commands'),
+    if (tools > 0) _count(tools, 'tool', 'tools'),
+  ];
   if (parts.isEmpty) return '';
-  final counts = parts.join(', ');
-  final failedPart = failed > 0 ? ' · $failed failed' : '';
-  final tokenPart = tokensIn == null || tokensOut == null
-      ? ''
-      : ' · ${formatTokens(tokensIn)} in'
-          '${tokensCached != null && tokensCached > 0 ? ' (${formatTokens(tokensCached)} cached)' : ''}'
-          ' / ${formatTokens(tokensOut)} out';
-  return running
-      ? 'Running · $counts$failedPart$tokenPart'
-      : 'Used $counts$failedPart$tokenPart';
+  return '+ ${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
 }
 
 /// The expanded output of one tool call: the single renderer every detail
@@ -347,38 +366,108 @@ class ToolOutputBlock extends StatelessWidget {
   }
 }
 
-/// One collapsible summary per assistant turn: every tool call, shell
-/// command and reasoning block between two user messages behind a single
-/// header line, with the answer rendered underneath as before.
-class TurnSummary extends StatefulWidget {
-  const TurnSummary({super.key, required this.group, this.showUsage = false});
+/// One reasoning block, inline where it happened: a muted "Thinking" line
+/// that expands to the reasoning. Open while streaming (unless the user
+/// collapsed it), collapsed afterwards.
+class ThinkingInline extends StatefulWidget {
+  const ThinkingInline({super.key, required this.message});
 
-  final TurnGroup group;
-
-  /// Token usage line under the answer, as in [MessageView].
-  final bool showUsage;
+  final ChatMessage message;
 
   @override
-  State<TurnSummary> createState() => _TurnSummaryState();
+  State<ThinkingInline> createState() => _ThinkingInlineState();
 }
 
-class _TurnSummaryState extends State<TurnSummary> {
-  /// Panel rows whose detail block is open, by activity index.
+class _ThinkingInlineState extends State<ThinkingInline> {
+  String get _key => 'think:${widget.message.id}';
+  bool get _expanded => _turnPanelForced[_key] ?? widget.message.streaming;
+
+  void _toggle() => setState(() => _turnPanelForced[_key] = !_expanded);
+
+  @override
+  Widget build(BuildContext context) {
+    final streaming = widget.message.streaming;
+    final expanded = _expanded;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10, right: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Semantics(
+            button: true,
+            label: 'Thinking, ${expanded ? 'expanded' : 'collapsed'}',
+            onTap: _toggle,
+            excludeSemantics: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: _toggle,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 28),
+                child: Row(
+                  children: [
+                    Icon(Icons.psychology_outlined, size: 14, color: kDim),
+                    const SizedBox(width: 7),
+                    const Text(
+                      'Thinking',
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontStyle: FontStyle.italic,
+                        color: kDim,
+                      ),
+                    ),
+                    if (streaming) ...[
+                      const SizedBox(width: 8),
+                      SizedBox(
+                        width: 11,
+                        height: 11,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 1.3, color: kAccent),
+                      ),
+                    ],
+                    const Spacer(),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 16, color: kDim),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (expanded)
+            Container(
+              margin: const EdgeInsets.only(top: 6),
+              padding: const EdgeInsets.only(left: 10),
+              decoration: const BoxDecoration(
+                border: Border(left: BorderSide(color: kLine, width: 2)),
+              ),
+              child: MarkdownView(widget.message.reasoning, color: kDim),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// One run of consecutive tool calls, inline in the flow: a single muted
+/// line (`+ 5 commands`) that expands to the per-call rows. Open while its
+/// calls are running, collapsed afterwards; the choice persists by the
+/// run's first message id.
+class ToolActivityGroup extends StatefulWidget {
+  const ToolActivityGroup({super.key, required this.calls});
+
+  final List<ChatMessage> calls;
+
+  @override
+  State<ToolActivityGroup> createState() => _ToolActivityGroupState();
+}
+
+class _ToolActivityGroupState extends State<ToolActivityGroup> {
   final Set<int> _openRows = {};
 
-  bool get _live => widget.group.messages.any((message) =>
-      message.streaming ||
-      (message.role == Role.tool && message.text == 'running…'));
+  String get _key => 'tools:${widget.calls.first.id}';
+  bool get _live => widget.calls.any((m) => m.text == 'running…');
+  bool get _expanded => _turnPanelForced[_key] ?? _live;
 
-  /// The first answer token collapses the panel for the rest of the turn.
-  bool get _answerStarted => widget.group.messages.any((message) =>
-      message.role == Role.assistant && message.text.trim().isNotEmpty);
-
-  bool get _expanded =>
-      _turnPanelForced[widget.group.id] ?? (_live && !_answerStarted);
-
-  void _togglePanel() =>
-      setState(() => _turnPanelForced[widget.group.id] = !_expanded);
+  void _toggle() => setState(() => _turnPanelForced[_key] = !_expanded);
 
   void _toggleRow(int index) => setState(() {
         if (!_openRows.remove(index)) _openRows.add(index);
@@ -386,193 +475,97 @@ class _TurnSummaryState extends State<TurnSummary> {
 
   @override
   Widget build(BuildContext context) {
-    final activities = turnActivities(widget.group);
-    var tools = 0, commands = 0, thoughts = 0, failed = 0;
-    for (final activity in activities) {
-      switch (activity.kind) {
-        case TurnActivityKind.tool:
-          tools++;
-        case TurnActivityKind.command:
-          commands++;
-        case TurnActivityKind.thought:
-          thoughts++;
+    final activities = toolActivities(widget.calls);
+    var tools = 0, commands = 0, failed = 0;
+    for (final a in activities) {
+      if (a.kind == TurnActivityKind.command) {
+        commands++;
+      } else {
+        tools++;
       }
-      if (activity.failed) failed++;
+      if (a.failed) failed++;
     }
-
-    // Inline flow: bodies and activity panels render in transcript order,
-    // so tools run after streamed text appear after it — not hoisted above
-    // the answer. Usage + copy live only on the LAST body segment: earlier
-    // segments of the same turn stay clean.
-    var lastBodyIndex = -1;
-    for (var i = 0; i < widget.group.messages.length; i++) {
-      final m = widget.group.messages[i];
-      if (m.role != Role.assistant) continue;
-      if (m.text.isNotEmpty ||
-          m.streaming ||
-          m.images.isNotEmpty ||
-          (widget.showUsage && (m.usage?.total ?? 0) > 0)) {
-        lastBodyIndex = i;
-      }
-    }
-    final activityById = <String, TurnActivity>{
-      for (final a in activities) a.message.id: a,
-    };
-    final flow = <Widget>[];
-    var flowStarted = false;
-    void gap() {
-      if (flowStarted) flow.add(const SizedBox(height: 10));
-    }
-
-    final pending = <TurnActivity>[];
-    var pendingStart = 0;
-    void flush() {
-      if (pending.isEmpty) return;
-      if (_expanded) {
-        gap();
-        flow.add(_panel(pending, pendingStart));
-        flowStarted = true;
-      }
-      pending.clear();
-    }
-
-    for (var i = 0; i < widget.group.messages.length; i++) {
-      final message = widget.group.messages[i];
-      final activity = activityById[message.id];
-      if (message.role == Role.tool) {
-        if (activity != null) {
-          if (pending.isEmpty) pendingStart = activities.indexOf(activity);
-          pending.add(activity);
-        }
-        continue;
-      }
-      if (message.role != Role.assistant) continue;
-      if (activity != null && activity.kind == TurnActivityKind.thought) {
-        if (pending.isEmpty) pendingStart = activities.indexOf(activity);
-        pending.add(activity);
-      }
-      flush();
-      final isLastBody = i == lastBodyIndex;
-      final hasContent = message.text.isNotEmpty ||
-          message.streaming ||
-          message.images.isNotEmpty ||
-          (isLastBody && widget.showUsage && (message.usage?.total ?? 0) > 0);
-      if (!hasContent) continue;
-      gap();
-      flow.add(_AssistantBody(
-        message: message,
-        showUsage: widget.showUsage && isLastBody,
-        showCopy: isLastBody,
-      ));
-      flowStarted = true;
-    }
-    flush();
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 14, right: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (activities.isNotEmpty)
-            _header(tools, commands, thoughts, failed),
-          ...flow,
-        ],
-      ),
-    );
-  }
-
-  Widget _header(
-    int tools,
-    int commands,
-    int thoughts,
-    int failed,
-  ) {
+    final line =
+        toolGroupLine(tools: tools, commands: commands, failed: failed);
     final expanded = _expanded;
-    final line = turnHeaderLine(
-      tools: tools,
-      commands: commands,
-      thoughts: thoughts,
-      failed: failed,
-      running: _live,
-    );
-    final parts = _countParts(tools, commands, thoughts);
-    final spans = <TextSpan>[
-      TextSpan(text: _live ? 'Running · ' : 'Used '),
-      for (var i = 0; i < parts.length; i++) ...[
-        TextSpan(
-          text: parts[i].split(' ').first,
-          style: const TextStyle(color: kText),
-        ),
-        TextSpan(
-            text:
-                ' ${parts[i].split(' ').last}${i < parts.length - 1 ? ', ' : ''}'),
-      ],
-      if (failed > 0) ...[
-        const TextSpan(text: ' · '),
-        TextSpan(text: '$failed', style: const TextStyle(color: kText)),
-        const TextSpan(text: ' failed'),
-      ],
-    ];
-    return Semantics(
-      button: true,
-      label: '$line, ${expanded ? 'expanded' : 'collapsed'}',
-      onTap: _togglePanel,
-      excludeSemantics: true,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(6),
-        onTap: _togglePanel,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 28),
-          child: Row(
-            children: [
-              if (_live) ...[
-                SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(
-                      strokeWidth: 1.3, color: kAccent),
-                ),
-                const SizedBox(width: 8),
-              ],
-              Expanded(
-                child: Text.rich(
-                  TextSpan(
-                    style: const TextStyle(fontSize: 13, color: kDim),
-                    children: spans,
-                  ),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              const SizedBox(width: 4),
-              Icon(
-                expanded ? Icons.expand_less : Icons.expand_more,
-                size: 16,
-                color: kDim,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _panel(List<TurnActivity> activities, [int startIndex = 0]) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-      decoration: BoxDecoration(
-        color: kPanel,
-        borderRadius: BorderRadius.circular(14),
-      ),
+    final failedSpan = failed > 0
+        ? <InlineSpan>[
+            const TextSpan(text: ' · '),
+            TextSpan(
+                text: '$failed', style: const TextStyle(color: kDanger)),
+            const TextSpan(text: ' failed'),
+          ]
+        : const <InlineSpan>[];
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10, right: 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (var i = 0; i < activities.length; i++)
-            _TurnActivityRow(
-              activity: activities[i],
-              open: _openRows.contains(startIndex + i),
-              onToggle: () => _toggleRow(startIndex + i),
+          Semantics(
+            button: true,
+            label: '$line, ${expanded ? 'expanded' : 'collapsed'}',
+            onTap: _toggle,
+            excludeSemantics: true,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(6),
+              onTap: _toggle,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 28),
+                child: Row(
+                  children: [
+                    if (_live) ...[
+                      SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                            strokeWidth: 1.3, color: kAccent),
+                      ),
+                      const SizedBox(width: 8),
+                    ],
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          style: const TextStyle(fontSize: 13, color: kDim),
+                          children: [
+                            TextSpan(
+                                text: toolGroupLine(
+                                    tools: tools, commands: commands)),
+                            ...failedSpan,
+                          ],
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                        size: 16, color: kDim),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (expanded)
+            Container(
+              width: double.infinity,
+              margin: const EdgeInsets.only(top: 6),
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+              decoration: BoxDecoration(
+                color: kPanel,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var i = 0; i < activities.length; i++)
+                    _TurnActivityRow(
+                      activity: activities[i],
+                      open: _openRows.contains(i),
+                      onToggle: () => _toggleRow(i),
+                    ),
+                ],
+              ),
             ),
         ],
       ),
@@ -737,11 +730,16 @@ class MessageView extends StatelessWidget {
     super.key,
     required this.message,
     this.showUsage = false,
+    this.showCopy = true,
     this.onEdit,
   });
 
   final ChatMessage message;
   final bool showUsage;
+
+  /// Copy action on an assistant body; the host shows it only on the last
+  /// body segment of a turn.
+  final bool showCopy;
 
   /// Pencil action for a user message: the host fills the composer.
   final ValueChanged<ChatMessage>? onEdit;
@@ -754,12 +752,14 @@ class MessageView extends StatelessWidget {
       case Role.assistant:
         return Padding(
           padding: EdgeInsets.only(bottom: 14, right: 8),
-          child: _AssistantBody(message: message, showUsage: showUsage),
+          child: _AssistantBody(
+              message: message, showUsage: showUsage, showCopy: showCopy),
         );
       case Role.system:
       case Role.tool:
-        // The transcript renders tool calls inside TurnSummary groups; a
-        // stray message has nothing to show on its own.
+        // The transcript renders these as their own entries (dropped
+        // system lines, grouped tool runs); a stray message has nothing
+        // to show on its own.
         return SizedBox.shrink();
     }
   }
@@ -873,8 +873,7 @@ Widget _iconButton({
 
 /// The visible body of one assistant message: markdown answer, streaming
 /// cursor, images, usage line and the copy action. Reasoning is not here —
-/// it belongs to the turn-summary panel. Shared by [MessageView] and
-/// [TurnSummary] so both render replies identically.
+/// it renders as its own inline Thinking entry.
 class _AssistantBody extends StatelessWidget {
   const _AssistantBody({
     required this.message,
