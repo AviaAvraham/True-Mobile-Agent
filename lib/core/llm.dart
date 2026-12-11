@@ -191,6 +191,25 @@ class ResponsesAccumulator {
         _seedFromItem(chunk['item'], replaceArgs: false);
         return null;
       case 'response.output_item.done':
+        final doneItem = chunk['item'];
+        if (doneItem is Map &&
+            doneItem['type'] == 'reasoning' &&
+            _reasoning.isEmpty) {
+          // Fallback: some gateways only attach the summary to the
+          // completed reasoning item instead of streaming deltas.
+          final summary = doneItem['summary'];
+          if (summary is List) {
+            for (final part in summary) {
+              if (part is Map &&
+                  part['text'] is String &&
+                  (part['text'] as String).isNotEmpty) {
+                _reasoning.write(part['text']);
+                lastReasoningDelta = part['text'] as String;
+              }
+            }
+          }
+          return null;
+        }
         _seedFromItem(chunk['item'], replaceArgs: true);
         return null;
       case 'response.function_call_arguments.delta':
@@ -815,6 +834,11 @@ class LlmClient {
       'stream': true,
       if (settings.temperature != null) 'temperature': settings.temperature,
       if (maxTokens != null) 'max_output_tokens': maxTokens,
+      // Stateless Responses, mirroring OpenCode's statelessResponses: this
+      // exact pair is what makes the gateway stream readable reasoning
+      // summaries when tools are attached (either alone suppresses them).
+      'store': false,
+      'include': ['reasoning.encrypted_content'],
       if (includeReasoning)
         'reasoning': {
           'effort': (effort != null && effort.isNotEmpty) ? effort : 'medium',

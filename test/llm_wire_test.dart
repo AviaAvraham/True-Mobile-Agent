@@ -240,6 +240,8 @@ void main() {
       {'role': 'user', 'content': 'hi'},
     ]);
     expect(sent['reasoning'], {'effort': 'medium', 'summary': 'auto'});
+    expect(sent['store'], isFalse);
+    expect(sent['include'], ['reasoning.encrypted_content']);
     expect((sent['tools'] as List).single['name'], 'read_file');
   });
 
@@ -295,6 +297,28 @@ void main() {
     expect(turn.usage?.prompt, 100);
     expect(turn.usage?.cached, 40);
     expect(turn.usage?.reasoning, 15);
+  });
+
+  test('ResponsesAccumulator reads summary from the done reasoning item',
+      () async {
+    final acc = ResponsesAccumulator();
+    acc.feed({
+      'type': 'response.output_item.done',
+      'item': {
+        'type': 'reasoning',
+        'summary': [
+          {'type': 'summary_text', 'text': 'only on done'},
+        ],
+        'encrypted_content': 'opaque',
+      },
+    });
+    acc.feed({
+      'type': 'response.output_text.delta',
+      'delta': 'answer',
+    });
+    final turn = acc.build();
+    expect(turn.reasoning, 'only on done');
+    expect(turn.text, 'answer');
   });
 
   test('stream keeps reasoning_content on its own channel', () async {
