@@ -146,6 +146,11 @@ void main() {
         },
         {'id': 'text-embedding-3-small', 'type': 'embedding'},
         {'id': 'jev-1.14', 'type': 'decision', 'capabilities': {}},
+        {
+          'id': 'muse-ember-1.1-free',
+          'type': 'chat',
+          'recommended_api': 'responses',
+        },
       ],
     });
 
@@ -166,6 +171,130 @@ void main() {
     expect(models.firstWhere((m) => m.id == 'text-embedding-3-small').chat,
         isFalse);
     expect(models.firstWhere((m) => m.id == 'jev-1.14').chat, isFalse);
+
+    final muse = models.firstWhere((m) => m.id == 'muse-ember-1.1-free');
+    expect(muse.responses, isTrue);
+    expect(glm.responses, isFalse);
+  });
+
+  test('a Responses-routed model posts to /responses with summary reasoning',
+      () async {
+    reply = jsonEncode({
+      'status': 'completed',
+      'output': [
+        {
+          'type': 'reasoning',
+          'summary': [
+            {'type': 'summary_text', 'text': 'seventeen times twenty-four'},
+          ],
+        },
+        {
+          'type': 'message',
+          'content': [
+            {'type': 'output_text', 'text': '408'},
+          ],
+        },
+        {
+          'type': 'function_call',
+          'call_id': 'call_9',
+          'name': 'read_file',
+          'arguments': '{"path": "/sd"}',
+        },
+      ],
+      'usage': {
+        'input_tokens': 100,
+        'output_tokens': 20,
+        'input_tokens_details': {'cached_tokens': 40},
+        'output_tokens_details': {'reasoning_tokens': 15},
+      },
+    });
+    final routed = base().copyWith(responsesModels: const {'model/a'});
+    final turn = await client(routed).chat(
+      messages: const [
+        {'role': 'system', 'content': 'be brief'},
+        {'role': 'user', 'content': 'hi'},
+      ],
+      tools: const [
+        {
+          'type': 'function',
+          'function': {
+            'name': 'read_file',
+            'description': 'read',
+            'parameters': {'type': 'object'},
+          },
+        },
+      ],
+    );
+    expect(turn.reasoning, 'seventeen times twenty-four');
+    expect(turn.text, '408');
+    expect(turn.toolCalls.single.name, 'read_file');
+    expect(turn.toolCalls.single.id, 'call_9');
+    expect(turn.usage?.prompt, 100);
+    expect(turn.usage?.cached, 40);
+    expect(turn.usage?.reasoning, 15);
+
+    final sent = requests.single;
+    expect(sent.containsKey('messages'), isFalse);
+    expect(sent['instructions'], 'be brief');
+    expect(sent['input'], [
+      {'role': 'user', 'content': 'hi'},
+    ]);
+    expect(sent['reasoning'], {'effort': 'medium', 'summary': 'auto'});
+    expect((sent['tools'] as List).single['name'], 'read_file');
+  });
+
+  test('ResponsesAccumulator folds summary, text and call deltas', () async {
+    final acc = ResponsesAccumulator();
+    acc.feed({
+      'type': 'response.reasoning_summary_text.delta',
+      'delta': 'thinking ',
+    });
+    expect(acc.lastReasoningDelta, 'thinking ');
+    acc.feed({
+      'type': 'response.output_item.added',
+      'item': {
+        'id': 'fc_1',
+        'type': 'function_call',
+        'call_id': 'call_9',
+        'name': 'read_file',
+        'arguments': '',
+      },
+    });
+    acc.feed({
+      'type': 'response.function_call_arguments.delta',
+      'item_id': 'fc_1',
+      'delta': '{"path":',
+    });
+    acc.feed({
+      'type': 'response.function_call_arguments.delta',
+      'item_id': 'fc_1',
+      'delta': '"/sd"}',
+    });
+    final textDelta = acc.feed({
+      'type': 'response.output_text.delta',
+      'delta': 'done',
+    });
+    expect(textDelta, 'done');
+    acc.feed({
+      'type': 'response.completed',
+      'response': {
+        'status': 'completed',
+        'usage': {
+          'input_tokens': 100,
+          'output_tokens': 20,
+          'input_tokens_details': {'cached_tokens': 40},
+          'output_tokens_details': {'reasoning_tokens': 15},
+        },
+      },
+    });
+    final turn = acc.build();
+    expect(turn.reasoning, 'thinking ');
+    expect(turn.text, 'done');
+    expect(turn.toolCalls.single.id, 'call_9');
+    expect(turn.toolCalls.single.arguments, '{"path":"/sd"}');
+    expect(turn.usage?.prompt, 100);
+    expect(turn.usage?.cached, 40);
+    expect(turn.usage?.reasoning, 15);
   });
 
   test('stream keeps reasoning_content on its own channel', () async {

@@ -297,6 +297,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     try {
       catalog = await LlmClient(settings).modelsDetailed();
+      // Persist which models route over the Responses API so the transport
+      // choice survives restarts, before any catalog load this session.
+      final responsesIds = {
+        for (final m in catalog)
+          if (m.responses) m.id,
+      };
+      if (responsesIds.length != settings.responsesModels.length ||
+          !responsesIds.containsAll(settings.responsesModels)) {
+        settings = settings.copyWith(responsesModels: responsesIds);
+        await _settingsStore.save(settings);
+      }
       if (catalog.isEmpty) catalogError = 'The provider returned no models.';
     } on LlmException catch (e) {
       catalogError = e.message;

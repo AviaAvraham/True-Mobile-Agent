@@ -294,6 +294,7 @@ class ModelInfo {
     this.vision = false,
     this.kind = 'chat',
     this.training = false,
+    this.responses = false,
   });
 
   final String id;
@@ -314,6 +315,12 @@ class ModelInfo {
   /// The provider trains on requests to this model. Workspaces that have not
   /// opted in get a 400, so the picker warns instead of hiding the row.
   final bool training;
+
+  /// The provider's recommended API for this model is the OpenAI Responses
+  /// API (`recommended_api == 'responses'`, e.g. muse-ember on OpenCode Go).
+  /// Responses models encrypt their reasoning on the chat endpoint; over
+  /// `/responses` the reasoning summary arrives as readable text.
+  final bool responses;
 
   bool get reasoning => efforts.isNotEmpty;
   bool get chat => kind == 'chat' && tools;

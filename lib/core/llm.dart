@@ -156,6 +156,141 @@ class StreamAccumulator {
   }
 }
 
+/// Accumulates an OpenAI Responses stream into one turn. Reasoning arrives
+/// as summary-text deltas (the readable form; on the chat endpoint these
+/// same models send only encrypted reasoning blobs), text as output-text
+/// deltas, and function calls stream arguments by item id.
+class ResponsesAccumulator {
+  final StringBuffer _text = StringBuffer();
+  final StringBuffer _reasoning = StringBuffer();
+  final Map<String, _CallBuilder> _calls = {};
+  String? finishReason;
+  Usage? usage;
+
+  /// Reasoning text from the event just fed, if any.
+  String? lastReasoningDelta;
+
+  String? feed(Map<String, dynamic> chunk) {
+    lastReasoningDelta = null;
+    final type = chunk['type'] as String? ?? '';
+    switch (type) {
+      case 'response.reasoning_summary_text.delta':
+      case 'response.reasoning_text.delta':
+        final delta = chunk['delta'] as String? ?? '';
+        if (delta.isNotEmpty) {
+          _reasoning.write(delta);
+          lastReasoningDelta = delta;
+        }
+        return null;
+      case 'response.output_text.delta':
+        final delta = chunk['delta'] as String? ?? '';
+        if (delta.isEmpty) return null;
+        _text.write(delta);
+        return delta;
+      case 'response.output_item.added':
+        _seedFromItem(chunk['item'], replaceArgs: false);
+        return null;
+      case 'response.output_item.done':
+        _seedFromItem(chunk['item'], replaceArgs: true);
+        return null;
+      case 'response.function_call_arguments.delta':
+        final builder = _calls[chunk['item_id']?.toString() ?? ''];
+        final delta = chunk['delta'] as String? ?? '';
+        if (builder != null && delta.isNotEmpty) {
+          builder.arguments.write(delta);
+        }
+        return null;
+      case 'response.completed':
+      case 'response.incomplete':
+        final response = chunk['response'];
+        if (response is Map) {
+          usage = _responsesUsage(response['usage']);
+          if (response['status'] == 'incomplete') finishReason = 'length';
+        }
+        return null;
+      case 'response.failed':
+        final response = chunk['response'];
+        throw LlmException(
+            _errorText(response is Map ? response['error'] : chunk['error']));
+      case 'error':
+        throw LlmException(_errorText(chunk['error'] ?? chunk));
+    }
+    return null;
+  }
+
+  void _seedFromItem(Object? raw, {required bool replaceArgs}) {
+    if (raw is! Map || raw['type'] != 'function_call') return;
+    final builder =
+        _calls.putIfAbsent(raw['id']?.toString() ?? '', _CallBuilder.new);
+    final callId = raw['call_id'] as String?;
+    if (callId != null && callId.isNotEmpty) builder.id = callId;
+    final name = raw['name'] as String?;
+    if (name != null && name.isNotEmpty) {
+      builder.name
+        ..clear()
+        ..write(name);
+    }
+    final args = raw['arguments'] as String?;
+    if (args != null &&
+        args.isNotEmpty &&
+        (replaceArgs || builder.arguments.isEmpty)) {
+      builder.arguments
+        ..clear()
+        ..write(args);
+    }
+  }
+
+  AssistantTurn build() {
+    final calls = <ToolCall>[
+      for (final (index, b) in _calls.values.indexed)
+        ToolCall(
+          id: b.id.isEmpty ? 'call_$index' : b.id,
+          name: b.name.toString(),
+          arguments:
+              b.arguments.isEmpty ? '{}' : b.arguments.toString(),
+        ),
+    ];
+    return AssistantTurn(
+      text: _text.toString(),
+      reasoning: _reasoning.toString(),
+      toolCalls: calls,
+      finishReason:
+          finishReason ?? (calls.isNotEmpty ? 'tool_calls' : 'stop'),
+      usage: usage,
+    );
+  }
+}
+
+/// Usage from a Responses payload (`input_tokens`/`output_tokens`),
+/// reshaped into the chat-completions keys [Usage.fromJson] reads.
+Usage? _responsesUsage(Object? raw) {
+  if (raw is! Map) return null;
+  final inDetails = raw['input_tokens_details'];
+  final outDetails = raw['output_tokens_details'];
+  return Usage.fromJson({
+    'prompt_tokens': raw['input_tokens'],
+    'completion_tokens': raw['output_tokens'],
+    if (inDetails is Map && inDetails['cached_tokens'] is num)
+      'prompt_tokens_details': {'cached_tokens': inDetails['cached_tokens']},
+    if (outDetails is Map && outDetails['reasoning_tokens'] is num)
+      'completion_tokens_details': {
+        'reasoning_tokens': outDetails['reasoning_tokens'],
+      },
+  });
+}
+
+String _errorText(Object? error) {
+  if (error is Map) {
+    final message = error['message'];
+    if (message is String) return message;
+    return jsonEncode(error);
+  }
+  return error.toString();
+}
+
+String _snip(String text) =>
+    text.length <= 400 ? text : '${text.substring(0, 400)}...';
+
 class _CallBuilder {
   String id = '';
   final StringBuffer name = StringBuffer();
@@ -178,6 +313,19 @@ class LlmClient {
 
   final Settings settings;
   final String? sessionId;
+
+  /// Responses-routed model ids from the most recent /models fetch this
+  /// process (the persisted copy lives in Settings.responsesModels).
+  static final Set<String> _catalogResponsesIds = {};
+
+  /// OpenCode Go routes some models (muse-ember, grok, gpt-luna…) over the
+  /// Responses API: on chat completions their reasoning arrives only as
+  /// encrypted blobs, while `/responses` with a summary request returns
+  /// readable reasoning text. Other providers/models stay on chat.
+  bool get _useResponses =>
+      settings.provider == 'opencode' &&
+      (settings.responsesModels.contains(settings.model) ||
+          _catalogResponsesIds.contains(settings.model));
 
   Uri _uri(String path) {
     var base = settings.baseUrl.trim();
@@ -247,6 +395,33 @@ class LlmClient {
     final maxTokens =
         settings.maxTokens ?? (kMaxTokens > 0 ? kMaxTokens : null);
     final effort = settings.effortFor(settings.model);
+    if (_useResponses) {
+      var emittedAny = false;
+      try {
+        return await _chatViaResponses(
+          messages,
+          tools,
+          (delta) {
+            emittedAny = true;
+            onDelta?.call(delta);
+          },
+          (reasoning) {
+            emittedAny = true;
+            onReasoning?.call(reasoning);
+          },
+          withEffort: withEffort,
+          effort: effort,
+          maxTokens: maxTokens,
+        );
+      } on LlmException catch (e) {
+        // A route-level reject (unknown endpoint/parameter shape) before
+        // anything streamed falls through to chat completions below; a
+        // mid-stream failure stays an error, never a duplicate answer.
+        final routeRejected =
+            e.status == 400 || e.status == 404 || e.status == 422;
+        if (!routeRejected || emittedAny) rethrow;
+      }
+    }
     final body = <String, dynamic>{
       'model': settings.model,
       'messages': messages,
@@ -355,6 +530,296 @@ class LlmClient {
     return turn;
   }
 
+  /// One turn over the OpenAI Responses API (`/responses`): the transport
+  /// the Go gateway routes its Responses models over, and the only one that
+  /// returns readable reasoning (summary text) for them.
+  Future<AssistantTurn> _chatViaResponses(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools,
+    void Function(String)? onDelta,
+    void Function(String)? onReasoning, {
+    required bool withEffort,
+    required String? effort,
+    required int? maxTokens,
+  }) async {
+    var emitted = false;
+    void emitDelta(String d) {
+      emitted = true;
+      onDelta?.call(d);
+    }
+
+    void emitReasoning(String r) {
+      emitted = true;
+      onReasoning?.call(r);
+    }
+
+    Future<AssistantTurn> attempt(bool includeReasoning) async {
+      final body = _responsesRequestBody(
+        messages,
+        tools,
+        effort: withEffort ? effort : null,
+        maxTokens: maxTokens,
+        includeReasoning: includeReasoning,
+      );
+      final http = HttpClient()..connectionTimeout = const Duration(seconds: 30);
+      try {
+        final request = await http.postUrl(_uri('/responses'));
+        _headers().forEach(request.headers.set);
+        request.add(utf8.encode(jsonEncode(body)));
+        final response =
+            await request.close().timeout(const Duration(seconds: 90));
+        if (response.statusCode < 200 || response.statusCode >= 300) {
+          final text = await response.transform(utf8.decoder).join();
+          final retryAfter =
+              int.tryParse(response.headers.value('retry-after') ?? '');
+          throw LlmException(
+            _friendlyError(response.statusCode, text),
+            status: response.statusCode,
+            retryAfter: retryAfter,
+          );
+        }
+        final mime = response.headers.contentType?.mimeType ?? '';
+        if (settings.stream && mime.contains('event-stream')) {
+          return await _readResponsesStream(response, emitDelta, emitReasoning);
+        }
+        final raw = await response
+            .transform(utf8.decoder)
+            .join()
+            .timeout(const Duration(seconds: 120));
+        return _parseResponsesWhole(raw);
+      } on TimeoutException {
+        throw LlmException(
+            'The provider stopped responding. Try again, or turn streaming off in Settings.');
+      } on SocketException catch (e) {
+        throw LlmException(
+            'Network error: ${e.message}. Check the base URL and your connection.');
+      } on HandshakeException catch (e) {
+        throw LlmException('TLS error: ${e.message}');
+      } finally {
+        http.close(force: false);
+      }
+    }
+
+    try {
+      return await attempt(true);
+    } on LlmException catch (e) {
+      // A model/gateway that rejects the reasoning object gets one retry
+      // without it: the summary text is lost, the turn is not.
+      final mentionsReasoning = e.message.toLowerCase().contains('reasoning') ||
+          e.message.toLowerCase().contains('effort');
+      if (!emitted && e.status == 400 && mentionsReasoning) {
+        return attempt(false);
+      }
+      rethrow;
+    }
+  }
+
+  Future<AssistantTurn> _readResponsesStream(
+    HttpClientResponse response,
+    void Function(String)? onDelta,
+    void Function(String)? onReasoning,
+  ) async {
+    final acc = ResponsesAccumulator();
+    final lines = response
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .timeout(const Duration(seconds: 120));
+    await for (final line in lines) {
+      if (!line.startsWith('data:')) continue;
+      final payload = line.substring(5).trim();
+      if (payload.isEmpty || payload == '[DONE]') continue;
+      Map<String, dynamic> chunk;
+      try {
+        chunk = Map<String, dynamic>.from(jsonDecode(payload) as Map);
+      } catch (_) {
+        continue;
+      }
+      final delta = acc.feed(chunk);
+      final reasoning = acc.lastReasoningDelta;
+      if (reasoning != null && reasoning.isNotEmpty) {
+        onReasoning?.call(reasoning);
+      }
+      if (delta != null) onDelta?.call(delta);
+    }
+    final turn = acc.build();
+    if (turn.text.isEmpty && turn.toolCalls.isEmpty) {
+      throw LlmException(
+          'The provider streamed an empty response. Try turning streaming off in Settings.');
+    }
+    return turn;
+  }
+
+  AssistantTurn _parseResponsesWhole(String raw) {
+    Map<String, dynamic> json;
+    try {
+      json = Map<String, dynamic>.from(jsonDecode(raw) as Map);
+    } catch (_) {
+      throw LlmException(
+          'Provider returned something that is not JSON: ${_snip(raw)}');
+    }
+    if (json['status'] == 'failed') {
+      throw LlmException(_errorText(json['error']));
+    }
+    final error = json['error'];
+    if (error != null) throw LlmException(_errorText(error));
+    final reasoning = StringBuffer();
+    final text = StringBuffer();
+    final calls = <ToolCall>[];
+    final output = json['output'];
+    if (output is List) {
+      for (final item in output) {
+        if (item is! Map) continue;
+        switch (item['type']) {
+          case 'reasoning':
+            // Summary parts carry the readable text; some gateways put
+            // reasoning_text parts under `content` instead. Encrypted
+            // reasoning (`encrypted_content`) is opaque by design — skip.
+            for (final key in ['summary', 'content']) {
+              final parts = item[key];
+              if (parts is List) {
+                for (final part in parts) {
+                  if (part is Map && part['text'] is String) {
+                    reasoning.write(part['text']);
+                  }
+                }
+              }
+            }
+          case 'message':
+            final content = item['content'];
+            if (content is List) {
+              for (final part in content) {
+                if (part is Map && part['text'] is String) {
+                  text.write(part['text']);
+                }
+              }
+            }
+          case 'function_call':
+            calls.add(ToolCall(
+              id: (item['call_id'] as String?) ?? 'call_${calls.length}',
+              name: item['name'] as String? ?? '',
+              arguments: item['arguments'] is String
+                  ? item['arguments'] as String
+                  : '{}',
+            ));
+        }
+      }
+    }
+    return AssistantTurn(
+      text: text.toString(),
+      reasoning: reasoning.toString(),
+      toolCalls: calls,
+      finishReason: json['status'] == 'incomplete'
+          ? 'length'
+          : (calls.isNotEmpty ? 'tool_calls' : 'stop'),
+      usage: _responsesUsage(json['usage']),
+    );
+  }
+
+  /// Chat-wire messages/tools reshaped for `/responses`: system text folds
+  /// into `instructions`, tool calls/results become typed input items,
+  /// image parts become `input_image`.
+  Map<String, dynamic> _responsesRequestBody(
+    List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>> tools, {
+    required String? effort,
+    required int? maxTokens,
+    required bool includeReasoning,
+  }) {
+    String textOf(Object? content) {
+      if (content is String) return content;
+      if (content is List) {
+        final buf = StringBuffer();
+        for (final part in content) {
+          if (part is Map && part['text'] is String) buf.write(part['text']);
+        }
+        return buf.toString();
+      }
+      return '';
+    }
+
+    final instructions = StringBuffer();
+    final input = <Map<String, dynamic>>[];
+    for (final m in messages) {
+      final role = m['role'] as String? ?? 'user';
+      if (role == 'system') {
+        final text = textOf(m['content']).trim();
+        if (text.isNotEmpty) {
+          if (instructions.isNotEmpty) instructions.write('\n\n');
+          instructions.write(text);
+        }
+      } else if (role == 'tool') {
+        input.add({
+          'type': 'function_call_output',
+          'call_id': m['tool_call_id'] ?? '',
+          'output': textOf(m['content']),
+        });
+      } else if (role == 'assistant') {
+        final text = textOf(m['content']);
+        if (text.isNotEmpty) {
+          input.add({'role': 'assistant', 'content': text});
+        }
+        final calls = m['tool_calls'];
+        if (calls is List) {
+          for (final call in calls) {
+            if (call is! Map) continue;
+            final fn = call['function'] is Map ? call['function'] as Map : const {};
+            input.add({
+              'type': 'function_call',
+              'call_id': call['id'] ?? '',
+              'name': fn['name'] ?? '',
+              'arguments': fn['arguments'] ?? '{}',
+            });
+          }
+        }
+      } else {
+        final content = m['content'];
+        if (content is List) {
+          input.add({
+            'role': 'user',
+            'content': [
+              for (final part in content)
+                if (part is Map && part['type'] == 'image_url')
+                  {
+                    'type': 'input_image',
+                    'image_url':
+                        (part['image_url'] as Map?)?['url'] ?? '',
+                  }
+                else if (part is Map)
+                  {'type': 'input_text', 'text': part['text'] ?? ''},
+            ],
+          });
+        } else {
+          input.add({'role': 'user', 'content': textOf(content)});
+        }
+      }
+    }
+    return {
+      'model': settings.model,
+      if (instructions.isNotEmpty) 'instructions': instructions.toString(),
+      'input': input,
+      if (tools.isNotEmpty)
+        'tools': [
+          for (final t in tools)
+            {
+              'type': 'function',
+              'name': (t['function'] as Map?)?['name'] ?? '',
+              'description': (t['function'] as Map?)?['description'] ?? '',
+              'parameters': (t['function'] as Map?)?['parameters'] ??
+                  {'type': 'object'},
+            },
+        ],
+      if (tools.isNotEmpty) 'tool_choice': 'auto',
+      'stream': settings.stream,
+      if (settings.temperature != null) 'temperature': settings.temperature,
+      if (maxTokens != null) 'max_output_tokens': maxTokens,
+      if (includeReasoning)
+        'reasoning': {
+          'effort': (effort != null && effort.isNotEmpty) ? effort : 'medium',
+          'summary': 'auto',
+        },
+    };
+  }
+
   AssistantTurn _parseWhole(String raw) {    Map<String, dynamic> json;
     try {
       json = Map<String, dynamic>.from(jsonDecode(raw) as Map);
@@ -461,9 +926,15 @@ class LlmClient {
           vision: inputs.any((value) => value.toString().startsWith('image/')),
           kind: item['type'] is String ? (item['type'] as String).toLowerCase() : 'chat',
           training: item['go'] is Map && (item['go'] as Map)['training'] == true,
+          responses: item['recommended_api'] == 'responses',
         ));
       }
       models.sort((a, b) => a.id.compareTo(b.id));
+      if (settings.provider == 'opencode') {
+        _catalogResponsesIds
+          ..clear()
+          ..addAll([for (final m in models) if (m.responses) m.id]);
+      }
       return models;
     } finally {
       http.close(force: false);
@@ -529,15 +1000,4 @@ class LlmClient {
     }
   }
 
-  String _errorText(Object? error) {
-    if (error is Map) {
-      final message = error['message'];
-      if (message is String) return message;
-      return jsonEncode(error);
-    }
-    return error.toString();
-  }
-
-  String _snip(String text) =>
-      text.length <= 400 ? text : '${text.substring(0, 400)}...';
 }

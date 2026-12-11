@@ -853,3 +853,16 @@ User's uncommitted fix, synced and verified:
   clean, 337 tests. If the selected model emits no reasoning in any
   shape, no client can render it — qwen3.8-flash / glm-5.3-flash are
   probe-verified to emit `reasoning_content`.
+- Root cause found by probing: the phone's model, muse-ember-1.1-free,
+  is a Responses-API model in the provider catalog
+  (`recommended_api == 'responses'`). On chat completions it sends
+  reasoning ONLY as encrypted `reasoning_details` blobs
+  (unreadable); over `/responses` with `reasoning.summary=='auto'` the
+  same reasoning arrives as readable summary-text deltas — how the
+  OpenCode TUI shows it. Fix: ModelInfo parses `recommended_api`;
+  Settings persists the Responses-routed model set on every catalog
+  load; LlmClient routes those models over `/responses` (input/instructions
+  mapping, function_call items, summary deltas, usage reshape) with
+  fallbacks (drop reasoning param on 400, then chat completions) when
+  nothing has streamed yet. Live-probed: tool round-trip over
+  `/responses` completes. Host: analyze clean, 339 tests.

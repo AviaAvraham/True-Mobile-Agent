@@ -103,6 +103,7 @@ class RuntimeConfig {
       recentModels: base.recentModels,
       favoriteModels: base.favoriteModels,
       effortByModel: base.effortByModel,
+      responsesModels: base.responsesModels,
     );
   }
 

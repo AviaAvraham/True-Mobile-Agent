@@ -140,6 +140,7 @@ class Settings {
     this.recentModels = const [],
     this.favoriteModels = const [],
     this.effortByModel = const {},
+    this.responsesModels = const {},
   })  : permissionMode = permissionMode ??
             (autoApproveShell == true
                 ? PermissionMode.unrestricted
@@ -187,6 +188,13 @@ class Settings {
   final Map<String, String> effortByModel;
 
   String? effortFor(String id) => effortByModel[id];
+
+  /// Model ids the provider catalog routes over the Responses API
+  /// (`recommended_api == 'responses'`). Learned from /models on every
+  /// catalog load and persisted here; empty until the first load.
+  final Set<String> responsesModels;
+
+  bool usesResponses(String id) => responsesModels.contains(id);
 
   /// A copy with the reasoning effort for [modelId] set. A null or empty
   /// [level] removes the override, which is how "Default" is stored.
@@ -245,6 +253,7 @@ class Settings {
     List<String>? recentModels,
     List<String>? favoriteModels,
     Map<String, String>? effortByModel,
+    Set<String>? responsesModels,
   }) =>
       Settings(
         provider: provider ?? this.provider,
@@ -274,6 +283,7 @@ class Settings {
         recentModels: recentModels ?? this.recentModels,
         favoriteModels: favoriteModels ?? this.favoriteModels,
         effortByModel: effortByModel ?? this.effortByModel,
+        responsesModels: responsesModels ?? this.responsesModels,
       );
   Map<String, dynamic> toJson() => {
         'provider': provider,
@@ -298,6 +308,7 @@ class Settings {
         'recentModels': recentModels,
         'favoriteModels': favoriteModels,
         'effortByModel': effortByModel,
+        'responsesModels': responsesModels.toList(),
       };
 
   factory Settings.fromJson(Map<String, dynamic> json) {
@@ -346,6 +357,10 @@ class Settings {
         for (final entry in (json['effortByModel'] as Map? ?? const {}).entries)
           if (entry.value is String && (entry.value as String).isNotEmpty)
             entry.key.toString(): entry.value as String,
+      },
+      responsesModels: {
+        for (final model in (json['responsesModels'] as List? ?? const []))
+          if (model is String && model.isNotEmpty) model,
       },
     );
   }
