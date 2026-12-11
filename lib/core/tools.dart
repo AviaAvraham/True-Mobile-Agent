@@ -841,7 +841,7 @@ String _scrollDetail(String raw) {
   }
 }
 
-/// Shared body for calendar_search.
+/// Shared body for calendar_upcoming and calendar_search.
 Future<ToolResult> _calendar(
   Map<String, dynamic> args, {
   required int defaultDays,
@@ -2035,6 +2035,17 @@ List<ToolDef> buildTools(
           return ToolResult.error(e.message);
         }
       },
+    ),
+    ToolDef(
+      name: 'calendar_upcoming',
+      description: 'Read the phone calendar from now through the next few days. '
+          'Read-only: you can look, never create or edit events. Needs calendar '
+          'access granted by the user.',
+      parameters: _obj({
+        'days': _int('How many days ahead, default 7, max 60', min: 1, max: 60),
+        'max': _int('Max events, default 20, max 100', min: 1, max: 100),
+      }),
+      run: (args, ctx) => _calendar(args, defaultDays: 7),
     ),
     ToolDef(
       name: 'calendar_search',

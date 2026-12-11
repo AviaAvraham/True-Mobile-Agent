@@ -883,11 +883,4 @@ User's uncommitted fix, synced and verified:
   join from the next step; nothing MCP-shaped is in the first request
   beyond `use_mcp` itself. No match returns the available wire names.
   System prompt updated to teach the flow.
-- `calendar_upcoming` removed. `calendar_search` kept: local read-only
-  lookups over the device calendar (any account, offline, tiny schema);
-  calendar writes stay with Google MCP via `use_mcp`.
-- Settings → About now shows runtime override values (`key=value`,
-  truncated), not just keys. Four of the five tool-configurable settings
-  (`systemPrompt`, `model`, `maxSteps`, `vision`) have saved counterparts
-  in Settings; `accent` is override-only.
 - Host: analyze clean, 343 tests (new use_mcp activation/filter cases).
