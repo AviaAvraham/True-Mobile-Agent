@@ -906,3 +906,7 @@ User's uncommitted fix, synced and verified:
   reads by calendar id, errors list available names. Delete likewise
   requires it: the bridge verifies the event's calendar matches the named
   one and refuses otherwise.
+- Thinking blocks restyled back to the pre-inline Thought row (psychology
+  icon, "Thought" label, mono first-line preview, tap expands reasoning
+  in ToolOutputBlock) after the separate fancy block was rejected;
+  collapsed-by-default unchanged.

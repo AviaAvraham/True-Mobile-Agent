@@ -366,9 +366,10 @@ class ToolOutputBlock extends StatelessWidget {
   }
 }
 
-/// One reasoning block, inline where it happened: a muted "Thinking" line
-/// that expands to the reasoning on tap. Collapsed by default (streaming
-/// included); the choice persists by message id.
+/// One reasoning block as a Thought row — the same visuals as a tool row
+/// (icon, label, one-line mono preview; tap expands the full reasoning in
+/// the shared output block), inline where it happened. Collapsed by
+/// default (streaming included); the choice persists by message id.
 class ThinkingInline extends StatefulWidget {
   const ThinkingInline({super.key, required this.message});
 
@@ -380,72 +381,73 @@ class ThinkingInline extends StatefulWidget {
 
 class _ThinkingInlineState extends State<ThinkingInline> {
   String get _key => 'think:${widget.message.id}';
-
-  // Collapsed by default, streaming included: auto-opening every step's
-  // reasoning fought the user's own collapse tap. Only an explicit tap
-  // (persisted in the forced map) opens it.
   bool get _expanded => _turnPanelForced[_key] ?? false;
 
   void _toggle() => setState(() => _turnPanelForced[_key] = !_expanded);
 
   @override
   Widget build(BuildContext context) {
-    final streaming = widget.message.streaming;
+    final message = widget.message;
+    final streaming = message.streaming;
     final expanded = _expanded;
+    final preview = _budget(_oneLine(message.reasoning.split('\n').first));
     return Padding(
       padding: const EdgeInsets.only(bottom: 10, right: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Semantics(
-            button: true,
-            label: 'Thinking, ${expanded ? 'expanded' : 'collapsed'}',
-            onTap: _toggle,
-            excludeSemantics: true,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
+      child: Semantics(
+        button: true,
+        label: 'Thought: $preview, ${expanded ? 'expanded' : 'collapsed'}',
+        onTap: _toggle,
+        excludeSemantics: true,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            InkWell(
+              borderRadius: BorderRadius.circular(8),
               onTap: _toggle,
               child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 28),
+                constraints: const BoxConstraints(minHeight: 32),
                 child: Row(
                   children: [
-                    Icon(Icons.psychology_outlined, size: 14, color: kDim),
-                    const SizedBox(width: 7),
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: streaming
+                          ? CircularProgressIndicator(
+                              strokeWidth: 1.3, color: kAccent)
+                          : Icon(Icons.psychology_outlined,
+                              size: 16, color: kDim),
+                    ),
+                    const SizedBox(width: 10),
                     const Text(
-                      'Thinking',
+                      'Thought',
                       style: TextStyle(
-                        fontSize: 13,
-                        fontStyle: FontStyle.italic,
-                        color: kDim,
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: kText,
                       ),
                     ),
-                    if (streaming) ...[
-                      const SizedBox(width: 8),
-                      SizedBox(
-                        width: 11,
-                        height: 11,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 1.3, color: kAccent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        preview,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        softWrap: false,
+                        style: kMono.copyWith(fontSize: 12, color: kDim),
                       ),
-                    ],
-                    const Spacer(),
-                    Icon(expanded ? Icons.expand_less : Icons.expand_more,
-                        size: 16, color: kDim),
+                    ),
                   ],
                 ),
               ),
             ),
-          ),
-          if (expanded)
-            Container(
-              margin: const EdgeInsets.only(top: 6),
-              padding: const EdgeInsets.only(left: 10),
-              decoration: const BoxDecoration(
-                border: Border(left: BorderSide(color: kLine, width: 2)),
+            if (expanded)
+              ToolOutputBlock(
+                message: message,
+                text: message.reasoning,
+                args: '',
               ),
-              child: MarkdownView(widget.message.reasoning, color: kDim),
-            ),
-        ],
+          ],
+        ),
       ),
     );
   }
