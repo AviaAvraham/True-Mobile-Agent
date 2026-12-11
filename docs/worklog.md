@@ -893,3 +893,9 @@ User's uncommitted fix, synced and verified:
   other writes (confirm ask + allowWrites) and bridged as `calendarInsert`.
   Manifest/grant script now carry WRITE_CALENDAR; Settings calendar row
   requests read+write. Google-heavy calendars stay with MCP via `use_mcp`.
+- Calendar choice + delete: `list_calendars` (name/account/primary/
+  writable), `create_calendar_event` accepts a `calendar` display name
+  (bridge errors list available/writable calendars on mismatch), and
+  `delete_calendar_event` deletes by id (search/upcoming results now carry
+  `[id N]`; recurring series delete whole). Gated like other destructive
+  writes.

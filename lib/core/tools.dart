@@ -869,7 +869,8 @@ Future<ToolResult> _calendar(
       final calendar = (event['calendar'] as String? ?? '').trim();
       return '- ${event['start']}$allDay  ${event['title']}'
           '${calendar.isEmpty ? '' : ' — $calendar'}'
-          '${location.isEmpty ? '' : ' @ $location'}';
+          '${location.isEmpty ? '' : ' @ $location'}'
+          '${event['eventId'] == null ? '' : '  [id ${event['eventId']}]'}';
     }).join('\n');
     return ToolResult.ok('${events.length} event(s)\n$lines');
   } on DeviceException catch (e) {
@@ -2058,6 +2059,38 @@ List<ToolDef> buildTools(
       run: (args, ctx) => _calendar(args, defaultDays: 30),
     ),
     ToolDef(
+      name: 'list_calendars',
+      description:
+          'List the phone calendars (name, account, primary, writable). '
+          'Use to choose which calendar create_calendar_event writes to, '
+          'or to see what calendar_search/upcoming results come from.',
+      parameters: _obj({}),
+      run: (args, ctx) async {
+        try {
+          if (!await Device.calendarAccess()) {
+            return ToolResult.error(
+              'Calendar access is not granted. Ask the user to allow '
+              'Calendar in Settings, then try again.',
+            );
+          }
+          final calendars = await Device.calendars();
+          if (calendars.isEmpty) return ToolResult.ok('No visible calendars.');
+          final lines = calendars.map((c) {
+            final account = (c['account'] as String? ?? '').trim();
+            final tags = [
+              if (c['primary'] == true) 'primary',
+              if (c['writable'] == true) 'writable' else 'read-only',
+            ].join(' ');
+            return '- ${c['name']}'
+                '${account.isEmpty ? '' : ' ($account)'}  $tags  [id ${c['id']}]';
+          }).join('\n');
+          return ToolResult.ok('${calendars.length} calendar(s)\n$lines');
+        } on DeviceException catch (e) {
+          return ToolResult.error(e.message);
+        }
+      },
+    ),
+    ToolDef(
       name: 'create_calendar_event',
       description:
           'Create an event in the phone calendar (local provider, any synced '
@@ -2074,6 +2107,8 @@ List<ToolDef> buildTools(
         'allDay': _bool('All-day event; start/end are calendar dates'),
         'timeZone':
             _str('Optional IANA timezone id, e.g. Asia/Jerusalem'),
+        'calendar': _str(
+            'Calendar display name from list_calendars (optional; default primary writable)'),
       }, [
         'title',
         'start'
@@ -2118,10 +2153,12 @@ List<ToolDef> buildTools(
           }
         }
         final location = (args['location'] as String? ?? '').trim();
+        final calendarName = (args['calendar'] as String? ?? '').trim();
         final ok = await ctx.ask(
           'Create calendar event?',
           '$title\n$startRaw → ${endRaw.isEmpty ? (allDay ? 'one day' : '+1h') : endRaw}'
-          '${location.isEmpty ? '' : '\n$location'}',
+          '${location.isEmpty ? '' : '\n$location'}'
+          '${calendarName.isEmpty ? '' : '\nCalendar: $calendarName'}',
           flagged: true,
         );
         if (!ok) return ToolResult.ok('Cancelled by the user.');
@@ -2134,9 +2171,45 @@ List<ToolDef> buildTools(
             endMs: endMs,
             allDay: allDay,
             timeZoneId: (args['timeZone'] as String? ?? '').trim(),
+            calendarName: calendarName,
           );
           return ToolResult.ok(
               'Created "$title" in calendar "${created['calendar']}" (id ${created['id']}).');
+        } on DeviceException catch (e) {
+          return ToolResult.error(e.message);
+        }
+      },
+    ),
+    ToolDef(
+      name: 'delete_calendar_event',
+      description:
+          'Delete one calendar event by id (ids are shown as [id N] in '
+          'calendar_search/calendar_upcoming results). Deleting a recurring '
+          'event removes the whole series. Asks the user to confirm.',
+      destructive: true,
+      parameters: _obj({
+        'eventId': _str('Event id from calendar_search results'),
+      }, [
+        'eventId'
+      ]),
+      run: (args, ctx) async {
+        final writeGuard = _writeGuard(ctx);
+        if (writeGuard != null) return writeGuard;
+        final rawId = (args['eventId'] ?? '').toString().trim();
+        final id = int.tryParse(rawId);
+        if (id == null) {
+          return ToolResult.error(
+              'eventId must be numeric (from calendar_search results), got "$rawId"');
+        }
+        final ok = await ctx.ask(
+          'Delete calendar event?',
+          'Event id $id will be permanently deleted.',
+          flagged: true,
+        );
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
+        try {
+          await Device.calendarDelete(id.toString());
+          return ToolResult.ok('Deleted event $id.');
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
         }

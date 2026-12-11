@@ -429,6 +429,105 @@ void main() {
     });
   });
 
+  group('calendar choice and delete', () {
+    ({String method, Map<String, dynamic> args})? deleteCall;
+    Map<String, dynamic>? insertArgs;
+
+    setUp(() {
+      deleteCall = null;
+      insertArgs = null;
+      deviceReply = (method, args) {
+        switch (method) {
+          case 'calendarAccess':
+            return true;
+          case 'calendars':
+            return [
+              {
+                'id': '1',
+                'name': 'Personal',
+                'account': 'a@gmail.com',
+                'primary': true,
+                'writable': true,
+              },
+              {
+                'id': '2',
+                'name': 'Work',
+                'account': 'w@corp.example',
+                'primary': false,
+                'writable': false,
+              },
+            ];
+          case 'calendar':
+            return [
+              {
+                'title': 'Dentist',
+                'start': '2026-12-12 09:00',
+                'end': '2026-12-12 10:00',
+                'allDay': false,
+                'location': 'Clinic',
+                'calendar': 'Personal',
+                'description': '',
+                'eventId': '77',
+              },
+            ];
+          case 'calendarInsert':
+            insertArgs = args;
+            return {'ok': true, 'id': '43', 'calendar': 'Work'};
+          case 'calendarDelete':
+            deleteCall = (method: method, args: args);
+            return {'ok': true, 'id': args['eventId'], 'deleted': 1};
+        }
+        return null;
+      };
+    });
+
+    test('list_calendars shows primary and writability', () async {
+      final r = await run('list_calendars', {});
+      expect(r.isError, isFalse);
+      expect(r.content, contains('Personal (a@gmail.com)'));
+      expect(r.content, contains('primary writable'));
+      expect(r.content, contains('Work (w@corp.example)'));
+      expect(r.content, contains('read-only'));
+    });
+
+    test('search results carry the event id', () async {
+      final r = await run('calendar_search', {'query': 'dentist'});
+      expect(r.content, contains('[id 77]'));
+    });
+
+    test('create forwards the chosen calendar name', () async {
+      final created = await run('create_calendar_event', {
+        'title': 'Standup',
+        'start': '2026-12-12T09:00:00',
+        'calendar': 'Work',
+      });
+      expect(created.isError, isFalse);
+      expect(insertArgs?['calendarName'], 'Work');
+    });
+
+    test('delete asks first; cancel never reaches the bridge', () async {
+      confirmAnswer = false;
+      final refused =
+          await run('delete_calendar_event', {'eventId': '77'});
+      expect(refused.content, contains('Cancelled by the user.'));
+      expect(deleteCall, isNull);
+    });
+
+    test('delete forwards the id', () async {
+      final deleted = await run('delete_calendar_event', {'eventId': '77'});
+      expect(deleted.content, contains('Deleted event 77.'));
+      expect(deleteCall?.args['eventId'], '77');
+    });
+
+    test('delete rejects a non-numeric id before asking', () async {
+      final bad = await run('delete_calendar_event', {'eventId': 'abc'});
+      expect(bad.isError, isTrue);
+      expect(bad.content, contains('eventId must be numeric'));
+      expect(confirms, isEmpty);
+      expect(deleteCall, isNull);
+    });
+  });
+
   group('ui_do', () {
     test('rejects malformed steps JSON without touching the bridge', () async {
       final result = await run('ui_do', {'steps': '{"op":"tap"'});

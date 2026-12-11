@@ -190,6 +190,14 @@ object DeviceBridge {
                 (args["endMillis"] as? Number)?.toLong() ?: 0L,
                 boolArg(args, "allDay", false),
                 strArg(args, "timeZoneId", ""),
+                strArg(args, "calendarName", ""),
+            )
+
+            "calendars" -> calendars(activity)
+
+            "calendarDelete" -> calendarDelete(
+                activity,
+                strArg(args, "eventId", ""),
             )
 
             "deviceInfo" -> deviceInfo(activity)
@@ -1182,6 +1190,7 @@ object DeviceBridge {
             android.provider.CalendarContract.Instances.EVENT_LOCATION,
             android.provider.CalendarContract.Instances.CALENDAR_DISPLAY_NAME,
             android.provider.CalendarContract.Instances.DESCRIPTION,
+            android.provider.CalendarContract.Instances.EVENT_ID,
         )
         val needle = query.trim()
         val selection =
@@ -1215,6 +1224,7 @@ object DeviceBridge {
                         "calendar" to (rows.getString(5) ?: ""),
                         "description" to description.take(200),
                         "startMillis" to rows.getLong(1),
+                        "eventId" to rows.getLong(7).toString(),
                     ),
                 )
             }
@@ -1223,9 +1233,10 @@ object DeviceBridge {
     }
 
     /**
-     * Creates one event in the first writable calendar (primary preferred,
-     * else highest access level). Needs WRITE_CALENDAR; the Dart tool asks
-     * the user before calling, this only enforces the platform permission.
+     * Creates one event in a writable calendar: the named one when
+     * [calendarName] is given, else the primary (else highest access
+     * level). Needs WRITE_CALENDAR; the Dart tool asks the user before
+     * calling, this only enforces the platform permission.
      */
     private fun calendarInsert(
         activity: Activity,
@@ -1236,6 +1247,7 @@ object DeviceBridge {
         endMs: Long,
         allDay: Boolean,
         timeZoneId: String,
+        calendarName: String,
     ): Map<String, Any?> {
         if (activity.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) !=
             PackageManager.PERMISSION_GRANTED
@@ -1250,9 +1262,9 @@ object DeviceBridge {
             throw IllegalArgumentException("end must be after start")
         }
         val resolver = activity.contentResolver
-        var chosenId: Long? = null
-        var chosenName = ""
-        var bestScore = -1
+        val editorAccess = android.provider.CalendarContract.Calendars.CAL_ACCESS_EDITOR
+        data class CalRow(val id: Long, val name: String, val primary: Boolean, val access: Int)
+        val visible = ArrayList<CalRow>()
         val projection = arrayOf(
             android.provider.CalendarContract.Calendars._ID,
             android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
@@ -1268,20 +1280,42 @@ object DeviceBridge {
         )
         cursor?.use { rows ->
             while (rows.moveToNext()) {
-                val access = rows.getInt(3)
-                if (access < android.provider.CalendarContract.Calendars.CAL_ACCESS_EDITOR) {
-                    continue
-                }
-                val score = (if (rows.getInt(2) == 1) 1000 else 0) + access
-                if (score > bestScore) {
-                    bestScore = score
-                    chosenId = rows.getLong(0)
-                    chosenName = rows.getString(1) ?: ""
-                }
+                visible.add(
+                    CalRow(
+                        rows.getLong(0),
+                        rows.getString(1) ?: "",
+                        rows.getInt(2) == 1,
+                        rows.getInt(3),
+                    ),
+                )
             }
         }
-        val calendarId = chosenId
-            ?: throw IllegalStateException("No writable calendar on this phone.")
+        val writable = visible.filter { it.access >= editorAccess }
+        val chosen: CalRow = when {
+            calendarName.isNotBlank() -> {
+                val wanted = calendarName.trim()
+                val match = visible.firstOrNull {
+                    it.name.equals(wanted, ignoreCase = true)
+                } ?: throw IllegalStateException(
+                    "No calendar named '$wanted'. Available: " +
+                        visible.joinToString(", ") { it.name },
+                )
+                if (match.access < editorAccess) {
+                    throw IllegalStateException(
+                        "Calendar '$wanted' is read-only. Writable calendars: " +
+                            writable.joinToString(", ") { it.name },
+                    )
+                }
+                match
+            }
+            writable.isEmpty() ->
+                throw IllegalStateException("No writable calendar on this phone.")
+            else -> writable.maxByOrNull {
+                (if (it.primary) 1000 else 0) + it.access
+            }!!
+        }
+        val calendarId = chosen.id
+        val chosenName = chosen.name
         val values = android.content.ContentValues().apply {
             put(android.provider.CalendarContract.Events.CALENDAR_ID, calendarId)
             put(android.provider.CalendarContract.Events.TITLE, title)
@@ -1312,6 +1346,69 @@ object DeviceBridge {
             "id" to uri.lastPathSegment,
             "calendar" to chosenName,
         )
+    }
+
+    /** Visible calendars for the model/user to choose from. Read-only. */
+    private fun calendars(activity: Activity): List<Map<String, Any?>> {
+        if (!calendarAccess(activity)) {
+            throw SecurityException(
+                "Calendar access is not granted. Ask the user to allow it in Settings.",
+            )
+        }
+        val editorAccess = android.provider.CalendarContract.Calendars.CAL_ACCESS_EDITOR
+        val projection = arrayOf(
+            android.provider.CalendarContract.Calendars._ID,
+            android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            android.provider.CalendarContract.Calendars.ACCOUNT_NAME,
+            android.provider.CalendarContract.Calendars.ACCOUNT_TYPE,
+            android.provider.CalendarContract.Calendars.IS_PRIMARY,
+            android.provider.CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+        )
+        val cursor = activity.contentResolver.query(
+            android.provider.CalendarContract.Calendars.CONTENT_URI,
+            projection,
+            "${android.provider.CalendarContract.Calendars.VISIBLE} = 1",
+            null,
+            null,
+        ) ?: return emptyList()
+        val out = ArrayList<Map<String, Any?>>()
+        cursor.use { rows ->
+            while (rows.moveToNext()) {
+                out.add(
+                    mapOf(
+                        "id" to rows.getLong(0).toString(),
+                        "name" to (rows.getString(1) ?: ""),
+                        "account" to (rows.getString(2) ?: ""),
+                        "type" to (rows.getString(3) ?: ""),
+                        "primary" to (rows.getInt(4) == 1),
+                        "writable" to (rows.getInt(5) >= editorAccess),
+                    ),
+                )
+            }
+        }
+        return out
+    }
+
+    /** Deletes one event (a recurring series deletes as a whole). */
+    private fun calendarDelete(activity: Activity, eventId: String): Map<String, Any?> {
+        if (activity.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException(
+                "Calendar write access is not granted. Ask the user to allow Calendar in Settings > Permissions.",
+            )
+        }
+        val id = eventId.trim().toLongOrNull()
+            ?: throw IllegalArgumentException("eventId must be numeric, got '$eventId'")
+        val uri = android.provider.CalendarContract.Events.CONTENT_URI
+            .buildUpon()
+            .appendPath(id.toString())
+            .build()
+        val deleted = activity.contentResolver.delete(uri, null, null)
+        if (deleted == 0) {
+            throw IllegalStateException("No event with id $id.")
+        }
+        return mapOf("ok" to true, "id" to id.toString(), "deleted" to deleted)
     }
 
     // ---- device ------------------------------------------------------------
