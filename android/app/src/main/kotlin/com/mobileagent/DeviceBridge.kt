@@ -199,6 +199,7 @@ object DeviceBridge {
             "calendarDelete" -> calendarDelete(
                 activity,
                 strArg(args, "eventId", ""),
+                strArg(args, "calendarName", ""),
             )
 
             "deviceInfo" -> deviceInfo(activity)
@@ -1423,8 +1424,16 @@ object DeviceBridge {
         return out
     }
 
-    /** Deletes one event (a recurring series deletes as a whole). */
-    private fun calendarDelete(activity: Activity, eventId: String): Map<String, Any?> {
+    /**
+     * Deletes one event (a recurring series deletes as a whole), but only
+     * when the event actually lives on the named calendar — the named
+     * calendar is the safety check against deleting by a stale/wrong id.
+     */
+    private fun calendarDelete(
+        activity: Activity,
+        eventId: String,
+        calendarName: String,
+    ): Map<String, Any?> {
         if (activity.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) !=
             PackageManager.PERMISSION_GRANTED
         ) {
@@ -1434,11 +1443,57 @@ object DeviceBridge {
         }
         val id = eventId.trim().toLongOrNull()
             ?: throw IllegalArgumentException("eventId must be numeric, got '$eventId'")
+        val wanted = calendarName.trim()
+        if (wanted.isEmpty()) {
+            throw IllegalArgumentException("calendar is required for delete")
+        }
+        val resolver = activity.contentResolver
+        var expectedId: Long? = null
+        resolver.query(
+            android.provider.CalendarContract.Calendars.CONTENT_URI,
+            arrayOf(android.provider.CalendarContract.Calendars._ID),
+            "${android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} = ? COLLATE NOCASE",
+            arrayOf(wanted),
+            null,
+        )?.use { rows ->
+            if (rows.moveToFirst()) expectedId = rows.getLong(0)
+        }
+        val expected = expectedId ?: throw IllegalStateException(
+            "No calendar named '$wanted'. Available: " +
+                calendars(activity).joinToString(", ") { it["name"].toString() },
+        )
         val uri = android.provider.CalendarContract.Events.CONTENT_URI
             .buildUpon()
             .appendPath(id.toString())
             .build()
-        val deleted = activity.contentResolver.delete(uri, null, null)
+        var actualId: Long? = null
+        resolver.query(
+            uri,
+            arrayOf(android.provider.CalendarContract.Events.CALENDAR_ID),
+            null,
+            null,
+            null,
+        )?.use { rows ->
+            if (rows.moveToFirst()) actualId = rows.getLong(0)
+        }
+        val actual = actualId
+            ?: throw IllegalStateException("No event with id $id.")
+        if (actual != expected) {
+            var actualName = actual.toString()
+            resolver.query(
+                android.provider.CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME),
+                "${android.provider.CalendarContract.Calendars._ID} = ?",
+                arrayOf(actual.toString()),
+                null,
+            )?.use { rows ->
+                if (rows.moveToFirst()) actualName = rows.getString(0) ?: actualName
+            }
+            throw IllegalStateException(
+                "Event $id is on calendar '$actualName', not '$wanted'. Refusing to delete.",
+            )
+        }
+        val deleted = resolver.delete(uri, null, null)
         if (deleted == 0) {
             throw IllegalStateException("No event with id $id.")
         }

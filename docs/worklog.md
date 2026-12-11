@@ -903,4 +903,6 @@ User's uncommitted fix, synced and verified:
   breaking change, no legacy-name aliases for old macros.)
   `calendar` is mandatory for upcoming/search/create (runtime-enforced,
   since flat schemas can't express per-action required): bridge filters
-  reads by calendar id, errors list available names.
+  reads by calendar id, errors list available names. Delete likewise
+  requires it: the bridge verifies the event's calendar matches the named
+  one and refuses otherwise.

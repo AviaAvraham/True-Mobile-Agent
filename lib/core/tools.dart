@@ -985,12 +985,15 @@ Future<ToolResult> _deleteCalendarEvent(
   }
   final ok = await ctx.ask(
     'Delete calendar event?',
-    'Event id $id will be permanently deleted.',
+    'Event id $id on ${(args['calendar'] as String? ?? '').trim()} will be permanently deleted.',
     flagged: true,
   );
   if (!ok) return ToolResult.ok('Cancelled by the user.');
   try {
-    await Device.calendarDelete(id.toString());
+    await Device.calendarDelete(
+      id.toString(),
+      calendarName: (args['calendar'] as String? ?? '').trim(),
+    );
     return ToolResult.ok('Deleted event $id.');
   } on DeviceException catch (e) {
     return ToolResult.error(e.message);
@@ -2177,14 +2180,17 @@ List<ToolDef> buildTools(
         'location': _str('create: optional location'),
         'allDay': _bool('create: all-day event; start/end are calendar dates'),
         'timeZone': _str('create: optional IANA timezone id, e.g. Asia/Jerusalem'),
-        'calendar': _str('Calendar display name from action=list. Required for upcoming/search/create.'),
+        'calendar': _str('Calendar display name from action=list. Required for upcoming/search/create/delete.'),
         'eventId': _str('delete: event id from search results ([id N])'),
       }, [
         'action'
       ]),
       run: (args, ctx) async {
         final action = (args['action'] as String? ?? '').trim();
-        if ((action == 'upcoming' || action == 'search' || action == 'create') &&
+        if ((action == 'upcoming' ||
+                action == 'search' ||
+                action == 'create' ||
+                action == 'delete') &&
             (args['calendar'] as String? ?? '').trim().isEmpty) {
           return ToolResult.error(
               'calendar is required for $action — call action=list to see calendar names');

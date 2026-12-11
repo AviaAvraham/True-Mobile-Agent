@@ -136,10 +136,14 @@ class Device {
     ];
   }
 
-  /// Deletes one event by id (ids come from [calendar] results).
-  static Future<Map<String, dynamic>> calendarDelete(String eventId) async =>
-      Map<String, dynamic>.from(
-          await _call('calendarDelete', {'eventId': eventId}) as Map);
+  /// Deletes one event by id (ids come from [calendar] results), verifying
+  /// bridge-side that the event lives on [calendarName] before deleting.
+  static Future<Map<String, dynamic>> calendarDelete(
+          String eventId, {String calendarName = ''}) async =>
+      Map<String, dynamic>.from(await _call('calendarDelete', {
+        'eventId': eventId,
+        'calendarName': calendarName,
+      }) as Map);
 
   static Future<Map<String, dynamic>> deviceInfo() async =>
       Map<String, dynamic>.from(await _call('deviceInfo') as Map);

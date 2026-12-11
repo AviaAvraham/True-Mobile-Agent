@@ -496,7 +496,7 @@ void main() {
     });
 
     test('upcoming/search/create require a calendar', () async {
-      for (final action in ['upcoming', 'search', 'create']) {
+      for (final action in ['upcoming', 'search', 'create', 'delete']) {
         final r = await run('calendar', {
           'action': action,
           'title': 'X',
@@ -522,19 +522,20 @@ void main() {
     test('delete asks first; cancel never reaches the bridge', () async {
       confirmAnswer = false;
       final refused =
-          await run('calendar', {'action': 'delete', 'eventId': '77'});
+          await run('calendar', {'action': 'delete', 'calendar': 'Personal', 'eventId': '77'});
       expect(refused.content, contains('Cancelled by the user.'));
       expect(deleteCall, isNull);
     });
 
     test('delete forwards the id', () async {
-      final deleted = await run('calendar', {'action': 'delete', 'eventId': '77'});
+      final deleted = await run('calendar', {'action': 'delete', 'calendar': 'Personal', 'eventId': '77'});
       expect(deleted.content, contains('Deleted event 77.'));
       expect(deleteCall?.args['eventId'], '77');
+      expect(deleteCall?.args['calendarName'], 'Personal');
     });
 
     test('delete rejects a non-numeric id before asking', () async {
-      final bad = await run('calendar', {'action': 'delete', 'eventId': 'abc'});
+      final bad = await run('calendar', {'action': 'delete', 'calendar': 'Personal', 'eventId': 'abc'});
       expect(bad.isError, isTrue);
       expect(bad.content, contains('eventId must be numeric'));
       expect(confirms, isEmpty);
