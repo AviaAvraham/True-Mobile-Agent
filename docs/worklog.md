@@ -901,3 +901,6 @@ User's uncommitted fix, synced and verified:
   writes. (All of it then consolidated into one `calendar` tool with an
   `action` parameter — upcoming/search/list/create/delete — per user:
   breaking change, no legacy-name aliases for old macros.)
+  `calendar` is mandatory for upcoming/search/create (runtime-enforced,
+  since flat schemas can't express per-action required): bridge filters
+  reads by calendar id, errors list available names.

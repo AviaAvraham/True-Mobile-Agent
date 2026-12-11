@@ -80,17 +80,21 @@ class Device {
   }
 
   /// Read-only calendar instances in [days] from [fromMillis] (default now).
+  /// [calendarName] filters to one calendar by display name (see
+  /// [calendars]); empty means all visible calendars.
   static Future<List<Map<String, dynamic>>> calendar({
     String query = '',
     int days = 7,
     int max = 20,
     int? fromMillis,
+    String calendarName = '',
   }) async {
     final raw = await _call('calendar', {
       'query': query,
       'days': days,
       'max': max,
       if (fromMillis != null) 'fromMillis': fromMillis,
+      'calendarName': calendarName,
     }) as List?;
     return [
       for (final item in raw ?? const [])

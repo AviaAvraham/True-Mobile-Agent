@@ -857,6 +857,7 @@ Future<ToolResult> _calendar(
       query: query,
       days: ((args['days'] as num?)?.toInt() ?? defaultDays).clamp(1, 366),
       max: ((args['max'] as num?)?.toInt() ?? 20).clamp(1, 100),
+      calendarName: (args['calendar'] as String? ?? '').trim(),
     );
     if (events.isEmpty) {
       return ToolResult.ok(query.isEmpty
@@ -2161,7 +2162,7 @@ List<ToolDef> buildTools(
           'days (days/max), action=search finds events by title words '
           '(query, days/max), action=list shows calendars to choose from, '
           'action=create adds an event (title/start/end ISO 8601, optional '
-          'description/location/allDay/timeZone/calendar name; asks first), '
+          'description/location/allDay/timeZone; calendar name required; asks first), '
           'action=delete removes one event by id from search results '
           '(asks first). Google calendars with guests/reminders: use_mcp.',
       parameters: _obj({
@@ -2176,13 +2177,19 @@ List<ToolDef> buildTools(
         'location': _str('create: optional location'),
         'allDay': _bool('create: all-day event; start/end are calendar dates'),
         'timeZone': _str('create: optional IANA timezone id, e.g. Asia/Jerusalem'),
-        'calendar': _str('create: calendar display name from action=list (optional; default primary writable)'),
+        'calendar': _str('Calendar display name from action=list. Required for upcoming/search/create.'),
         'eventId': _str('delete: event id from search results ([id N])'),
       }, [
         'action'
       ]),
       run: (args, ctx) async {
-        switch ((args['action'] as String? ?? '').trim()) {
+        final action = (args['action'] as String? ?? '').trim();
+        if ((action == 'upcoming' || action == 'search' || action == 'create') &&
+            (args['calendar'] as String? ?? '').trim().isEmpty) {
+          return ToolResult.error(
+              'calendar is required for $action — call action=list to see calendar names');
+        }
+        switch (action) {
           case 'upcoming':
             return _calendar(args, defaultDays: 7);
           case 'search':

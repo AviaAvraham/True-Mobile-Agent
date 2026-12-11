@@ -361,7 +361,7 @@ void main() {
 
     test('asks first; cancel never reaches the bridge', () async {
       confirmAnswer = false;
-      final refused = await run('calendar', {'action': 'create',
+      final refused = await run('calendar', {'action': 'create', 'calendar': 'Personal',
         'title': 'Dentist',
         'start': '2026-12-12T09:00:00',
         'end': '2026-12-12T10:00:00',
@@ -373,7 +373,7 @@ void main() {
 
     test('timed event forwards epoch millis and reports calendar + id',
         () async {
-      final created = await run('calendar', {'action': 'create',
+      final created = await run('calendar', {'action': 'create', 'calendar': 'Personal',
         'title': 'Dentist',
         'start': '2026-12-12T09:00:00',
         'end': '2026-12-12T10:00:00',
@@ -391,7 +391,7 @@ void main() {
 
     test('allDay date-only becomes UTC midnights, one day by default',
         () async {
-      final created = await run('calendar', {'action': 'create',
+      final created = await run('calendar', {'action': 'create', 'calendar': 'Personal',
         'title': 'Holiday',
         'start': '2026-12-25',
         'allDay': true,
@@ -408,7 +408,7 @@ void main() {
     });
 
     test('bad times fail before any ask or bridge call', () async {
-      final bad = await run('calendar', {'action': 'create',
+      final bad = await run('calendar', {'action': 'create', 'calendar': 'Personal',
         'title': 'X',
         'start': 'nope',
       });
@@ -421,7 +421,7 @@ void main() {
     test('writes off blocks creation', () async {
       final refused = await run(
         'calendar',
-        {'action': 'create', 'title': 'X', 'start': '2026-12-12T09:00:00'},
+        {'action': 'create', 'calendar': 'Personal', 'title': 'X', 'start': '2026-12-12T09:00:00'},
         settings: Settings(allowWrites: false),
       );
       expect(refused.content, contains('Writes are disabled'));
@@ -491,12 +491,26 @@ void main() {
     });
 
     test('search results carry the event id', () async {
-      final r = await run('calendar', {'action': 'search', 'query': 'dentist'});
+      final r = await run('calendar', {'action': 'search', 'calendar': 'Personal', 'query': 'dentist'});
       expect(r.content, contains('[id 77]'));
     });
 
+    test('upcoming/search/create require a calendar', () async {
+      for (final action in ['upcoming', 'search', 'create']) {
+        final r = await run('calendar', {
+          'action': action,
+          'title': 'X',
+          'start': '2026-12-12T09:00:00',
+        });
+        expect(r.isError, isTrue, reason: action);
+        expect(r.content, contains('calendar is required'), reason: action);
+      }
+      expect(confirms, isEmpty);
+    });
+
     test('create forwards the chosen calendar name', () async {
-      final created = await run('calendar', {'action': 'create',
+      final created = await run('calendar', {
+        'action': 'create',
         'title': 'Standup',
         'start': '2026-12-12T09:00:00',
         'calendar': 'Work',

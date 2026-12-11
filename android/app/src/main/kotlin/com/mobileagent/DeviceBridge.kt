@@ -179,6 +179,7 @@ object DeviceBridge {
                 intArg(args, "days", 7),
                 intArg(args, "max", 20),
                 (args["fromMillis"] as? Number)?.toLong(),
+                strArg(args, "calendarName", ""),
             )
 
             "calendarInsert" -> calendarInsert(
@@ -1173,6 +1174,7 @@ object DeviceBridge {
         days: Int,
         max: Int,
         fromMillis: Long?,
+        calendarName: String,
     ): List<Map<String, Any?>> {
         if (!calendarAccess(activity)) {
             throw SecurityException(
@@ -1193,10 +1195,42 @@ object DeviceBridge {
             android.provider.CalendarContract.Instances.EVENT_ID,
         )
         val needle = query.trim()
+        val wantedCalendar = calendarName.trim()
+        var calendarIdArg: String? = null
+        if (wantedCalendar.isNotEmpty()) {
+            val calCursor = activity.contentResolver.query(
+                android.provider.CalendarContract.Calendars.CONTENT_URI,
+                arrayOf(android.provider.CalendarContract.Calendars._ID),
+                "${android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME} = ? COLLATE NOCASE",
+                arrayOf(wantedCalendar),
+                null,
+            )
+            calCursor?.use { rows ->
+                if (rows.moveToFirst()) calendarIdArg = rows.getLong(0).toString()
+            }
+            if (calendarIdArg == null) {
+                val available = calendars(activity).joinToString(", ") {
+                    it["name"].toString()
+                }
+                throw IllegalStateException(
+                    "No calendar named '$wantedCalendar'. Available: $available",
+                )
+            }
+        }
+        val selectionParts = ArrayList<String>()
+        val selectionArgList = ArrayList<String>()
+        if (needle.isNotEmpty()) {
+            selectionParts.add("${android.provider.CalendarContract.Instances.TITLE} LIKE ?")
+            selectionArgList.add("%$needle%")
+        }
+        if (calendarIdArg != null) {
+            selectionParts.add("${android.provider.CalendarContract.Instances.CALENDAR_ID} = ?")
+            selectionArgList.add(calendarIdArg!!)
+        }
         val selection =
-            if (needle.isEmpty()) null
-            else "${android.provider.CalendarContract.Instances.TITLE} LIKE ?"
-        val selectionArgs = if (needle.isEmpty()) null else arrayOf("%$needle%")
+            if (selectionParts.isEmpty()) null else selectionParts.joinToString(" AND ")
+        val selectionArgs =
+            if (selectionArgList.isEmpty()) null else selectionArgList.toTypedArray()
         val uri = android.provider.CalendarContract.Instances.CONTENT_URI
             .buildUpon()
             .appendPath(begin.toString())
