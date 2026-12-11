@@ -190,6 +190,69 @@ void main() {
     expect(turn.text, 'answer');
   });
 
+  test('stream also reads reasoning / thinking / reasoning_details shapes',
+      () async {
+    final acc = StreamAccumulator();
+    acc.feed({
+      'choices': [
+        {
+          'delta': {'reasoning': 'openrouter style '},
+        }
+      ],
+    });
+    expect(acc.lastReasoningDelta, 'openrouter style ');
+    acc.feed({
+      'choices': [
+        {
+          'delta': {'thinking': 'thinking key '},
+        }
+      ],
+    });
+    expect(acc.lastReasoningDelta, 'thinking key ');
+    acc.feed({
+      'choices': [
+        {
+          'delta': {
+            'reasoning_details': [
+              {'type': 'reasoning.text', 'text': 'details text'},
+              {'type': 'reasoning.summary', 'summary': ' + summary'},
+            ],
+          },
+        }
+      ],
+    });
+    expect(acc.lastReasoningDelta, 'details text + summary');
+    acc.feed({
+      'choices': [
+        {
+          'delta': {'content': 'answer'},
+        }
+      ],
+    });
+    final turn = acc.build();
+    expect(turn.reasoning,
+        'openrouter style thinking key details text + summary');
+    expect(turn.text, 'answer');
+  });
+
+  test('reasoning_details do not double-count alongside string keys',
+      () async {
+    final acc = StreamAccumulator();
+    acc.feed({
+      'choices': [
+        {
+          'delta': {
+            'reasoning_content': 'counted once',
+            'reasoning_details': [
+              {'text': 'counted once'},
+            ],
+          },
+        }
+      ],
+    });
+    expect(acc.build().reasoning, 'counted once');
+  });
+
   test('wire with no tool calls and empty text is still a valid delta', () {
     final acc = StreamAccumulator();
     final delta = acc.feed({

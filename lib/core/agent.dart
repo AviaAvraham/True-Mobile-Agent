@@ -345,7 +345,7 @@ class Agent {
           usage: turn.usage,
         );
         hooks.update(messageId, (_) => assistant);
-        debugPrint('agent turn step=$step finish=${turn.finishReason} '
+        debugPrint('agent turn step=$step model=${settings.model} finish=${turn.finishReason} '
             'calls=${turn.toolCalls.length} textLen=${turn.text.length} '
             'reasoningLen=${turn.reasoning.length}');
         wire.add(assistant.toWire());

@@ -836,3 +836,20 @@ User's uncommitted fix, synced and verified:
   Debug APK: `dist\mobile-agent-debug.apk`, SHA-256 `34CF6C6A…`. Installed
   on the main phone (`7LQO5XVG5PBYFAXK`) with grants re-run; installed
   `base.apk` hash equals dist.
+
+## Thinking blocks missing on phone (2026-12-11)
+
+- Symptom: no Thinking blocks in the new inline rendering, just tools.
+  Evidence: phone logcat `agent turn … reasoningLen=0` on every turn;
+  stored threads since Dec 9 carry zero reasoning characters. The Go
+  endpoint probed directly (same UA/tools/stream_options) returns
+  `reasoning_content` for qwen3.8-flash, glm-5.3-flash and mimo-v2.6-flash,
+  so the phone's selected model/provider — kept in encrypted prefs —
+  either emits no reasoning or uses a shape the client did not read.
+- Fix: the stream accumulator and whole-response parser now also read
+  `reasoning`, `thinking`, and `reasoning_details` text parts
+  (`_reasoningTextOf` in llm.dart; string keys win to avoid double-count).
+  The agent turn log line now includes the model name. Host: analyze
+  clean, 337 tests. If the selected model emits no reasoning in any
+  shape, no client can render it — qwen3.8-flash / glm-5.3-flash are
+  probe-verified to emit `reasoning_content`.

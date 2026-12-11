@@ -18,6 +18,34 @@ class LlmException implements Exception {
   String toString() => message;
 }
 
+/// Reasoning text from one delta/message payload, across the shapes
+/// providers actually send: `reasoning_content` (DeepSeek/Qwen/OpenAI-compat
+/// gateways), `reasoning` (OpenRouter/Groq), `thinking` (some gateways),
+/// and `reasoning_details` text parts (OpenRouter). String keys win; the
+/// details list is only read when no string key carried anything, so a
+/// provider sending both does not double-count.
+String _reasoningTextOf(Map delta) {
+  final buf = StringBuffer();
+  void take(Object? v) {
+    if (v is String && v.isNotEmpty) buf.write(v);
+  }
+
+  take(delta['reasoning_content']);
+  take(delta['reasoning']);
+  take(delta['thinking']);
+  if (buf.isNotEmpty) return buf.toString();
+  final details = delta['reasoning_details'];
+  if (details is List) {
+    for (final d in details) {
+      if (d is Map) {
+        take(d['text']);
+        take(d['summary']);
+      }
+    }
+  }
+  return buf.toString();
+}
+
 /// Accumulates an SSE stream (content deltas + partial tool calls) into one turn.
 class StreamAccumulator {
   final StringBuffer _text = StringBuffer();
@@ -44,8 +72,8 @@ class StreamAccumulator {
     final delta = (choice['delta'] ?? choice['message']);
     if (delta is! Map) return null;
 
-    final reasoning = delta['reasoning_content'] ?? delta['reasoning'];
-    if (reasoning is String && reasoning.isNotEmpty) {
+    final reasoning = _reasoningTextOf(delta);
+    if (reasoning.isNotEmpty) {
       _reasoning.write(reasoning);
       lastReasoningDelta = reasoning;
     }
@@ -372,9 +400,7 @@ class LlmClient {
     }
     return AssistantTurn(
       text: text,
-      reasoning: (message['reasoning_content'] ?? message['reasoning']) is String
-          ? (message['reasoning_content'] ?? message['reasoning']) as String
-          : '',
+      reasoning: _reasoningTextOf(message),
       toolCalls: calls,
       finishReason: choice['finish_reason'] as String?,
       usage: json['usage'] is Map
