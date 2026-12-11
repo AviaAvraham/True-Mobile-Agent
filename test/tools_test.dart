@@ -345,6 +345,90 @@ void main() {
     });
   });
 
+  group('create_calendar_event', () {
+    ({String method, Map<String, dynamic> args})? insertCall;
+
+    setUp(() {
+      insertCall = null;
+      deviceReply = (method, args) {
+        if (method == 'calendarInsert') {
+          insertCall = (method: method, args: args);
+          return {'ok': true, 'id': '42', 'calendar': 'Personal'};
+        }
+        return null;
+      };
+    });
+
+    test('asks first; cancel never reaches the bridge', () async {
+      confirmAnswer = false;
+      final refused = await run('create_calendar_event', {
+        'title': 'Dentist',
+        'start': '2026-12-12T09:00:00',
+        'end': '2026-12-12T10:00:00',
+      });
+      expect(refused.content, contains('Cancelled by the user.'));
+      expect(confirms, hasLength(1));
+      expect(insertCall, isNull);
+    });
+
+    test('timed event forwards epoch millis and reports calendar + id',
+        () async {
+      final created = await run('create_calendar_event', {
+        'title': 'Dentist',
+        'start': '2026-12-12T09:00:00',
+        'end': '2026-12-12T10:00:00',
+        'location': 'Clinic',
+      });
+      expect(created.isError, isFalse);
+      expect(created.content, contains('Created "Dentist"'));
+      expect(created.content, contains('Personal'));
+      expect(insertCall?.args['startMillis'],
+          DateTime.parse('2026-12-12T09:00:00').millisecondsSinceEpoch);
+      expect(insertCall?.args['endMillis'],
+          DateTime.parse('2026-12-12T10:00:00').millisecondsSinceEpoch);
+      expect(insertCall?.args['allDay'], isNot(true));
+    });
+
+    test('allDay date-only becomes UTC midnights, one day by default',
+        () async {
+      final created = await run('create_calendar_event', {
+        'title': 'Holiday',
+        'start': '2026-12-25',
+        'allDay': true,
+      });
+      expect(created.isError, isFalse);
+      expect(
+          insertCall?.args['startMillis'],
+          DateTime.utc(2026, 12, 25).millisecondsSinceEpoch);
+      expect(
+          (insertCall!.args['endMillis'] as int) -
+              (insertCall!.args['startMillis'] as int),
+          const Duration(days: 1).inMilliseconds);
+      expect(insertCall?.args['allDay'], isTrue);
+    });
+
+    test('bad times fail before any ask or bridge call', () async {
+      final bad = await run('create_calendar_event', {
+        'title': 'X',
+        'start': 'nope',
+      });
+      expect(bad.isError, isTrue);
+      expect(bad.content, contains('start must be ISO 8601'));
+      expect(confirms, isEmpty);
+      expect(insertCall, isNull);
+    });
+
+    test('writes off blocks creation', () async {
+      final refused = await run(
+        'create_calendar_event',
+        {'title': 'X', 'start': '2026-12-12T09:00:00'},
+        settings: Settings(allowWrites: false),
+      );
+      expect(refused.content, contains('Writes are disabled'));
+      expect(insertCall, isNull);
+    });
+  });
+
   group('ui_do', () {
     test('rejects malformed steps JSON without touching the bridge', () async {
       final result = await run('ui_do', {'steps': '{"op":"tap"'});

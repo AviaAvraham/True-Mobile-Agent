@@ -888,3 +888,8 @@ User's uncommitted fix, synced and verified:
   accent all dropped per user): the agent no longer edits its own runtime
   config. The agent-config.json read path (RuntimeConfig.apply, About
   override listing) stays for hand-edits; the prompt bullet is gone.
+- `create_calendar_event`: local CalendarContract insert (primary writable
+  calendar, IANA timezone, all-day UTC-midnight convention), gated like
+  other writes (confirm ask + allowWrites) and bridged as `calendarInsert`.
+  Manifest/grant script now carry WRITE_CALENDAR; Settings calendar row
+  requests read+write. Google-heavy calendars stay with MCP via `use_mcp`.

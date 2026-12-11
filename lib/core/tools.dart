@@ -2058,6 +2058,91 @@ List<ToolDef> buildTools(
       run: (args, ctx) => _calendar(args, defaultDays: 30),
     ),
     ToolDef(
+      name: 'create_calendar_event',
+      description:
+          'Create an event in the phone calendar (local provider, any synced '
+          'account). Local time unless you give an offset or timeZone. Asks '
+          'the user to confirm first. For Google calendars with guests or '
+          'reminders, use the Google Calendar MCP via use_mcp instead.',
+      parameters: _obj({
+        'title': _str('Event title'),
+        'start': _str(
+            'Start as ISO 8601: 2026-12-12T09:00:00, or a date for allDay'),
+        'end': _str('End as ISO 8601 (optional: +1 hour, or +1 day allDay)'),
+        'description': _str('Optional notes'),
+        'location': _str('Optional location'),
+        'allDay': _bool('All-day event; start/end are calendar dates'),
+        'timeZone':
+            _str('Optional IANA timezone id, e.g. Asia/Jerusalem'),
+      }, [
+        'title',
+        'start'
+      ]),
+      run: (args, ctx) async {
+        final writeGuard = _writeGuard(ctx);
+        if (writeGuard != null) return writeGuard;
+        final title = (args['title'] as String? ?? '').trim();
+        if (title.isEmpty) return ToolResult.error('title is required');
+        final allDay = args['allDay'] == true;
+        final startRaw = (args['start'] as String? ?? '').trim();
+        final startParsed = DateTime.tryParse(startRaw);
+        if (startParsed == null) {
+          return ToolResult.error(
+              'start must be ISO 8601 (e.g. 2026-12-12T09:00:00), got "$startRaw"');
+        }
+        final endRaw = (args['end'] as String? ?? '').trim();
+        final endParsed = endRaw.isEmpty ? null : DateTime.tryParse(endRaw);
+        if (endRaw.isNotEmpty && endParsed == null) {
+          return ToolResult.error(
+              'end must be ISO 8601 (e.g. 2026-12-12T10:00:00), got "$endRaw"');
+        }
+        final int startMs;
+        final int endMs;
+        if (allDay) {
+          // All-day convention: UTC midnights, end exclusive.
+          startMs =
+              DateTime.utc(startParsed.year, startParsed.month, startParsed.day)
+                  .millisecondsSinceEpoch;
+          final endDate = endParsed ?? startParsed.add(const Duration(days: 1));
+          endMs = DateTime.utc(endDate.year, endDate.month, endDate.day)
+              .millisecondsSinceEpoch;
+          if (endMs <= startMs) {
+            return ToolResult.error('end must be after start');
+          }
+        } else {
+          startMs = startParsed.millisecondsSinceEpoch;
+          endMs = (endParsed ?? startParsed.add(const Duration(hours: 1)))
+              .millisecondsSinceEpoch;
+          if (endMs <= startMs) {
+            return ToolResult.error('end must be after start');
+          }
+        }
+        final location = (args['location'] as String? ?? '').trim();
+        final ok = await ctx.ask(
+          'Create calendar event?',
+          '$title\n$startRaw → ${endRaw.isEmpty ? (allDay ? 'one day' : '+1h') : endRaw}'
+          '${location.isEmpty ? '' : '\n$location'}',
+          flagged: true,
+        );
+        if (!ok) return ToolResult.ok('Cancelled by the user.');
+        try {
+          final created = await Device.calendarInsert(
+            title: title,
+            description: (args['description'] as String? ?? '').trim(),
+            location: location,
+            startMs: startMs,
+            endMs: endMs,
+            allDay: allDay,
+            timeZoneId: (args['timeZone'] as String? ?? '').trim(),
+          );
+          return ToolResult.ok(
+              'Created "$title" in calendar "${created['calendar']}" (id ${created['id']}).');
+        } on DeviceException catch (e) {
+          return ToolResult.error(e.message);
+        }
+      },
+    ),
+    ToolDef(
       name: 'list_apps',
       description:
           'List installed apps (label + package). Filter with a query.',

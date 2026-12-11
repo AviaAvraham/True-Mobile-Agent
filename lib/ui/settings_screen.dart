@@ -1627,7 +1627,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 actionLabel: app.calendarAccess ? 'granted' : 'grant',
                 onAction: () => _grant(PermKind.calendar),
                 detail:
-                    'calendar_upcoming / calendar_search; no OAuth, no writes',
+                    'calendar read/write; no OAuth',
               ),
               PermRow(
                 label: 'Notifications',

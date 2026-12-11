@@ -181,6 +181,17 @@ object DeviceBridge {
                 (args["fromMillis"] as? Number)?.toLong(),
             )
 
+            "calendarInsert" -> calendarInsert(
+                activity,
+                strArg(args, "title"),
+                strArg(args, "description", ""),
+                strArg(args, "location", ""),
+                (args["startMillis"] as? Number)?.toLong() ?: 0L,
+                (args["endMillis"] as? Number)?.toLong() ?: 0L,
+                boolArg(args, "allDay", false),
+                strArg(args, "timeZoneId", ""),
+            )
+
             "deviceInfo" -> deviceInfo(activity)
             "pickFile" -> pickFile(activity)
             "screenshot" -> screenshot(
@@ -775,11 +786,14 @@ object DeviceBridge {
         activity.requestPermissions(perms, REQUEST_MEDIA)
     }
 
-    // ---- calendar (read-only, phase 1) -------------------------------------
+    // ---- calendar (device provider: read + create) --------------------------
 
     private fun requestCalendar(activity: Activity) {
         activity.requestPermissions(
-            arrayOf(android.Manifest.permission.READ_CALENDAR),
+            arrayOf(
+                android.Manifest.permission.READ_CALENDAR,
+                android.Manifest.permission.WRITE_CALENDAR,
+            ),
             REQUEST_CALENDAR,
         )
     }
@@ -1206,6 +1220,98 @@ object DeviceBridge {
             }
         }
         return out
+    }
+
+    /**
+     * Creates one event in the first writable calendar (primary preferred,
+     * else highest access level). Needs WRITE_CALENDAR; the Dart tool asks
+     * the user before calling, this only enforces the platform permission.
+     */
+    private fun calendarInsert(
+        activity: Activity,
+        title: String,
+        description: String,
+        location: String,
+        startMs: Long,
+        endMs: Long,
+        allDay: Boolean,
+        timeZoneId: String,
+    ): Map<String, Any?> {
+        if (activity.checkSelfPermission(android.Manifest.permission.WRITE_CALENDAR) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            throw SecurityException(
+                "Calendar write access is not granted. Ask the user to allow Calendar in Settings > Permissions.",
+            )
+        }
+        if (title.isBlank()) throw IllegalArgumentException("title is required")
+        if (startMs <= 0L) throw IllegalArgumentException("start is required")
+        if (endMs <= startMs && !allDay) {
+            throw IllegalArgumentException("end must be after start")
+        }
+        val resolver = activity.contentResolver
+        var chosenId: Long? = null
+        var chosenName = ""
+        var bestScore = -1
+        val projection = arrayOf(
+            android.provider.CalendarContract.Calendars._ID,
+            android.provider.CalendarContract.Calendars.CALENDAR_DISPLAY_NAME,
+            android.provider.CalendarContract.Calendars.IS_PRIMARY,
+            android.provider.CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL,
+        )
+        val cursor = resolver.query(
+            android.provider.CalendarContract.Calendars.CONTENT_URI,
+            projection,
+            "${android.provider.CalendarContract.Calendars.VISIBLE} = 1",
+            null,
+            null,
+        )
+        cursor?.use { rows ->
+            while (rows.moveToNext()) {
+                val access = rows.getInt(3)
+                if (access < android.provider.CalendarContract.Calendars.CAL_ACCESS_EDITOR) {
+                    continue
+                }
+                val score = (if (rows.getInt(2) == 1) 1000 else 0) + access
+                if (score > bestScore) {
+                    bestScore = score
+                    chosenId = rows.getLong(0)
+                    chosenName = rows.getString(1) ?: ""
+                }
+            }
+        }
+        val calendarId = chosenId
+            ?: throw IllegalStateException("No writable calendar on this phone.")
+        val values = android.content.ContentValues().apply {
+            put(android.provider.CalendarContract.Events.CALENDAR_ID, calendarId)
+            put(android.provider.CalendarContract.Events.TITLE, title)
+            put(android.provider.CalendarContract.Events.DESCRIPTION, description)
+            put(android.provider.CalendarContract.Events.EVENT_LOCATION, location)
+            put(android.provider.CalendarContract.Events.DTSTART, startMs)
+            put(android.provider.CalendarContract.Events.DTEND, endMs)
+            put(
+                android.provider.CalendarContract.Events.ALL_DAY,
+                if (allDay) 1 else 0,
+            )
+            put(
+                android.provider.CalendarContract.Events.EVENT_TIMEZONE,
+                when {
+                    allDay -> "UTC"
+                    timeZoneId.isNotBlank() -> timeZoneId
+                    else -> java.util.TimeZone.getDefault().id
+                },
+            )
+            put(android.provider.CalendarContract.Events.HAS_ALARM, 0)
+        }
+        val uri = resolver.insert(
+            android.provider.CalendarContract.Events.CONTENT_URI,
+            values,
+        ) ?: throw IllegalStateException("Calendar insert failed.")
+        return mapOf(
+            "ok" to true,
+            "id" to uri.lastPathSegment,
+            "calendar" to chosenName,
+        )
     }
 
     // ---- device ------------------------------------------------------------

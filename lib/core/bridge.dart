@@ -98,6 +98,28 @@ class Device {
     ];
   }
 
+  /// Creates one event in the device calendar provider. Throws
+  /// [DeviceException] when write access is missing or no writable
+  /// calendar exists.
+  static Future<Map<String, dynamic>> calendarInsert({
+    required String title,
+    String description = '',
+    String location = '',
+    required int startMs,
+    required int endMs,
+    bool allDay = false,
+    String timeZoneId = '',
+  }) async =>
+      Map<String, dynamic>.from(await _call('calendarInsert', {
+        'title': title,
+        'description': description,
+        'location': location,
+        'startMillis': startMs,
+        'endMillis': endMs,
+        'allDay': allDay,
+        'timeZoneId': timeZoneId,
+      }) as Map);
+
   static Future<Map<String, dynamic>> deviceInfo() async =>
       Map<String, dynamic>.from(await _call('deviceInfo') as Map);
 

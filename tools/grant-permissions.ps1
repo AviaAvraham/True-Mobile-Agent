@@ -25,6 +25,7 @@ Write-Host "Granting permissions to $Package$(if ($Serial) { " on $Serial" })" -
 & $Adb @S shell pm grant $Package android.permission.READ_MEDIA_IMAGES 2>&1 | Out-Null
 & $Adb @S shell pm grant $Package android.permission.READ_MEDIA_VIDEO 2>&1 | Out-Null
 & $Adb @S shell pm grant $Package android.permission.READ_CALENDAR 2>&1 | Out-Null
+& $Adb @S shell pm grant $Package android.permission.WRITE_CALENDAR 2>&1 | Out-Null
 & $Adb @S shell pm grant $Package android.permission.ACCESS_COARSE_LOCATION 2>&1 | Out-Null
 & $Adb @S shell pm grant $Package android.permission.ACCESS_FINE_LOCATION 2>&1 | Out-Null
 & $Adb @S shell pm grant $Package android.permission.RECORD_AUDIO 2>&1 | Out-Null
