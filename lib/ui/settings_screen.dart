@@ -1627,7 +1627,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 actionLabel: app.calendarAccess ? 'granted' : 'grant',
                 onAction: () => _grant(PermKind.calendar),
                 detail:
-                    'calendar_upcoming / calendar_search; no OAuth, no writes',
+                    'calendar_search; no OAuth, no writes',
               ),
               PermRow(
                 label: 'Notifications',
@@ -1838,7 +1838,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               Text(
                 app.runtimeOverrides.isEmpty
                     ? 'No runtime overrides.'
-                    : 'Runtime overrides: ${app.runtimeOverrides.keys.join(', ')}',
+                    : 'Runtime overrides: ${app.runtimeOverrides.entries.map((e) {
+                        final v = '${e.value}';
+                        return '${e.key}=${v.length > 48 ? '${v.substring(0, 48)}…' : v}';
+                      }).join(', ')}',
                 style: kMono.copyWith(fontSize: 11),
               ),
               if (app.runtimeOverrides.isNotEmpty)
