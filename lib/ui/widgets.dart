@@ -237,7 +237,10 @@ List<TranscriptEntry> splitTranscript(List<ChatMessage> messages) {
         flushTools();
         entries.add(TranscriptEntry.user(m));
       case Role.assistant:
-        if (m.reasoning.trim().isNotEmpty) {
+        // Thinking entry when readable reasoning arrived — or when the
+        // turn spent reasoning tokens but the gateway sent no summary
+        // text (the row then says so honestly instead of vanishing).
+        if (m.reasoning.trim().isNotEmpty || (m.usage?.reasoning ?? 0) > 0) {
           flushTools();
           entries.add(TranscriptEntry.thinking(m));
         }
@@ -390,7 +393,15 @@ class _ThinkingInlineState extends State<ThinkingInline> {
     final message = widget.message;
     final streaming = message.streaming;
     final expanded = _expanded;
-    final preview = _budget(_oneLine(message.reasoning.split('\n').first));
+    final tokens = message.usage?.reasoning ?? 0;
+    final hasText = message.reasoning.trim().isNotEmpty;
+    final preview = hasText
+        ? _budget(_oneLine(message.reasoning.split('\n').first))
+        : 'summary unavailable · $tokens reasoning tokens';
+    final detail = hasText
+        ? message.reasoning
+        : 'The gateway spent $tokens reasoning tokens on this turn but '
+            'sent no readable summary for it.';
     return Padding(
       padding: const EdgeInsets.only(bottom: 10, right: 8),
       child: Semantics(
@@ -443,7 +454,7 @@ class _ThinkingInlineState extends State<ThinkingInline> {
             if (expanded)
               ToolOutputBlock(
                 message: message,
-                text: message.reasoning,
+                text: detail,
                 args: '',
               ),
           ],

@@ -876,7 +876,10 @@ User's uncommitted fix, synced and verified:
   summary deltas flow alongside tool calls (live-probed, and the
   completed reasoning item also carries the summary). The transport
   always sends that pair; the accumulator also reads summary text off
-  the done reasoning item as a fallback.
+  the done reasoning item as a fallback. Delivery remains sporadic
+  gateway-side (some turns spend reasoning tokens yet send no summary
+  text): those turns now render an honest Thought row from usage —
+  "summary unavailable · N reasoning tokens" — instead of no row.
 - Inline Thinking/tool lines defaulted to auto-open while streaming/
   running, so every step popped open and fought the user's collapse tap.
   Both now default collapsed (the spinner still signals live); only an
