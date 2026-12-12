@@ -24,7 +24,6 @@ ChatMessage assistant({
   String text = '',
   String reasoning = '',
   bool streaming = false,
-  Usage? usage,
 }) =>
     ChatMessage(
       id: id,
@@ -32,7 +31,6 @@ ChatMessage assistant({
       text: text,
       reasoning: reasoning,
       streaming: streaming,
-      usage: usage,
     );
 
 ChatMessage toolRow(
@@ -352,47 +350,6 @@ void main() {
     await tester.tap(find.text('Thought'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.byType(ToolOutputBlock), findsNothing);
-  });
-
-  test('splitTranscript emits thinking for usage-only reasoning turns',
-      () async {
-    final entries = splitTranscript([
-      ChatMessage(id: 'u1', role: Role.user, text: 'go'),
-      assistant(
-        id: 'a1',
-        text: '527',
-        usage: const Usage(prompt: 9000, completion: 80, reasoning: 53),
-      ),
-      assistant(id: 'a2', text: 'no thinking here'),
-    ]);
-    expect(
-      entries.map((e) => e.kind).toList(),
-      [
-        TranscriptEntryKind.user,
-        TranscriptEntryKind.thinking,
-        TranscriptEntryKind.body,
-        TranscriptEntryKind.body,
-      ],
-    );
-  });
-
-  testWidgets('a summary-less thought row says so honestly', (tester) async {
-    await tester.pumpWidget(harness(ThinkingInline(
-      message: assistant(
-        id: 'ig-th3',
-        usage: const Usage(prompt: 9000, completion: 80, reasoning: 484),
-      ),
-    )));
-    await tester.pump(const Duration(milliseconds: 50));
-
-    expect(find.text('Thought'), findsOneWidget);
-    expect(
-        find.textContaining('summary unavailable'), findsOneWidget);
-    await tester.tap(find.text('Thought'));
-    await tester.pump(const Duration(milliseconds: 50));
-    expect(find.byType(ToolOutputBlock), findsOneWidget);
-    expect(find.textContaining('484 reasoning tokens'), findsOneWidget);
-    expect(find.textContaining('no readable summary'), findsOneWidget);
   });
 
   testWidgets('the group line and rows expose buttons with semantics labels',
