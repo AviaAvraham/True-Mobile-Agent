@@ -243,6 +243,17 @@ void main() {
     expect(sent['store'], isFalse);
     expect(sent['include'], ['reasoning.encrypted_content']);
     expect((sent['tools'] as List).single['name'], 'read_file');
+
+    // Routing follows the catalog id, not the provider preset: a custom
+    // provider carrying the same model id still takes /responses.
+    await client(routed.copyWith(provider: 'custom')).chat(
+      messages: const [
+        {'role': 'user', 'content': 'hi'},
+      ],
+      tools: const [],
+    );
+    expect(requests.last.containsKey('input'), isTrue);
+    expect(requests.last.containsKey('messages'), isFalse);
   });
 
   test('ResponsesAccumulator folds summary, text and call deltas', () async {

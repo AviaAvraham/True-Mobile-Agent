@@ -876,7 +876,9 @@ User's uncommitted fix, synced and verified:
   summary deltas flow alongside tool calls (live-probed, and the
   completed reasoning item also carries the summary). The transport
   always sends that pair; the accumulator also reads summary text off
-  the done reasoning item as a fallback.
+  the done reasoning item as a fallback. Routing is catalog-driven per
+  model id (not gated on the opencode preset), so custom presets pointing
+  at the same gateway align too; a route reject falls back to chat.
 - Inline Thinking/tool lines defaulted to auto-open while streaming/
   running, so every step popped open and fought the user's collapse tap.
   Both now default collapsed (the spinner still signals live); only an

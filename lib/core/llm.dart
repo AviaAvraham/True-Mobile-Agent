@@ -340,11 +340,12 @@ class LlmClient {
   /// OpenCode Go routes some models (muse-ember, grok, gpt-luna…) over the
   /// Responses API: on chat completions their reasoning arrives only as
   /// encrypted blobs, while `/responses` with a summary request returns
-  /// readable reasoning text. Other providers/models stay on chat.
+  /// readable reasoning text. Routing follows the catalog's
+  /// `recommended_api` per model id, whatever preset carries it — a route
+  /// reject falls back to chat completions in [_chatOnce].
   bool get _useResponses =>
-      settings.provider == 'opencode' &&
-      (settings.responsesModels.contains(settings.model) ||
-          _catalogResponsesIds.contains(settings.model));
+      settings.responsesModels.contains(settings.model) ||
+      _catalogResponsesIds.contains(settings.model);
 
   Uri _uri(String path) {
     var base = settings.baseUrl.trim();
@@ -957,11 +958,9 @@ class LlmClient {
         ));
       }
       models.sort((a, b) => a.id.compareTo(b.id));
-      if (settings.provider == 'opencode') {
-        _catalogResponsesIds
-          ..clear()
-          ..addAll([for (final m in models) if (m.responses) m.id]);
-      }
+      _catalogResponsesIds
+        ..clear()
+        ..addAll([for (final m in models) if (m.responses) m.id]);
       return models;
     } finally {
       http.close(force: false);
