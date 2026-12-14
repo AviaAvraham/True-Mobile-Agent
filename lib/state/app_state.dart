@@ -12,6 +12,7 @@ import '../core/models.dart';
 import '../core/runtime_config.dart';
 import '../core/settings.dart';
 import '../core/store.dart';
+import '../core/tools.dart' show formatCommandResult;
 import '../ui/theme.dart';
 
 class PendingConfirm {
@@ -34,6 +35,41 @@ class QueuedMessage {
   /// Thread the message was typed in. Queue drainage only delivers to its
   /// own thread — a mid-run thread switch must not steal it into another chat.
   final String threadId;
+}
+
+/// One live streamed run_command: the transcript row that shows it, the
+/// thread object that owns the row (held directly: events keep landing after
+/// the run ended and the user switched chats), and the slot the tool call
+/// races against.
+class _CommandJob {
+  _CommandJob({
+    required this.rowId,
+    required this.thread,
+    required this.completer,
+  });
+
+  final String rowId;
+  final ChatThread thread;
+  final Completer<int?> completer;
+
+  /// Native job id, bound when termuxStarted arrives.
+  int? jobId;
+
+  /// Set when the user moved the command to the background.
+  bool detached = false;
+
+  /// Set when the completion event landed.
+  bool done = false;
+
+  /// Set when the run was stopped: late output/done events must not
+  /// resurrect the row.
+  bool stopped = false;
+
+  /// Streamed tail shown on the row while it runs (head dropped past 12k).
+  String tail = '';
+
+  /// Last store write for this row; output events are throttled against it.
+  DateTime lastPersist = DateTime.fromMillisecondsSinceEpoch(0);
 }
 
 class AppState extends ChangeNotifier {
@@ -84,6 +120,158 @@ class AppState extends ChangeNotifier {
 
   /// Threads deleted while a run could still persist them back to disk.
   final Set<String> _deletedThreadIds = {};
+
+  /// run_command rows reserved by the agent loop, awaiting their native job
+  /// id. Keyed by row id; the agent loop runs one command at a time.
+  final Map<String, _CommandJob> _pendingCommands = {};
+
+  /// Streamed command jobs by native job id; a job is removed by its done
+  /// event (or a stop) and never outlives it.
+  final Map<int, _CommandJob> _commandJobs = {};
+
+  // ---- streamed Termux command jobs ---------------------------------------
+
+  /// AgentHooks.beginCommand: reserves [rowId] for the run_command in
+  /// flight. termuxStarted re-keys the slot by native job id; the tool
+  /// completes it with null when the bridge settles first, which drops the
+  /// reservation (nothing ever streamed).
+  Completer<int?> beginCommand(String rowId) {
+    final slot = _CommandJob(
+      rowId: rowId,
+      thread: _runThread ?? thread,
+      completer: Completer<int?>(),
+    );
+    _pendingCommands[rowId] = slot;
+    unawaited(slot.completer.future.then((jobId) {
+      if (jobId == null) _pendingCommands.remove(rowId);
+    }));
+    return slot.completer;
+  }
+
+  /// Native push: a streamed command actually started in Termux. Binds the
+  /// pending row slot to the native job id so output events can find it.
+  void onTermuxStarted(int jobId) {
+    if (_commandJobs.containsKey(jobId)) return;
+    if (_pendingCommands.isEmpty) return;
+    // Single-flight: the agent loop runs one run_command at a time, so the
+    // newest reservation is the one this start belongs to.
+    final rowId = _pendingCommands.keys.last;
+    final slot = _pendingCommands.remove(rowId)!;
+    slot.jobId = jobId;
+    _commandJobs[jobId] = slot;
+    // A stop between the reservation and this push must still win: the row
+    // was already rewritten and late events must not resurrect it.
+    if (!running) slot.stopped = true;
+    _updateCommandRow(slot, (message) => message.copyWith(toolJobId: jobId));
+    notifySoon();
+  }
+
+  /// Native push: new streamed output for a running command. The row shows
+  /// the live tail while it runs, on the same persist path every row change
+  /// uses — it works after the run ended too, through the job's thread.
+  void onTermuxOutput(int jobId, String delta) {
+    final job = _commandJobs[jobId];
+    if (job == null || job.stopped || job.done) return;
+    job.tail = _capCommandTail('${job.tail}$delta');
+    _refreshCommandRow(job);
+    notifySoon();
+    _persistCommandJob(job);
+  }
+
+  /// Native push: a streamed command finished. The row gets the final
+  /// formatted result; a backgrounded command also posts a visible note in
+  /// the thread so the completion is seen even after the agent moved on.
+  Future<void> onTermuxDone(int jobId, Map<String, dynamic> result) async {
+    final job = _commandJobs.remove(jobId);
+    if (job == null) return;
+    job.done = true;
+    if (!job.stopped) {
+      final formatted = formatCommandResult(result);
+      final capped = formatted.length > 12000
+          ? '${formatted.substring(0, 12000)}\n[truncated]'
+          : formatted;
+      _updateCommandRow(
+        job,
+        (message) => message.copyWith(
+          text: capped,
+          isError: result['ok'] != true,
+        ),
+      );
+      if (job.detached) {
+        final exit = result['exit_code'];
+        final tail = job.tail.length > 3000
+            ? job.tail.substring(job.tail.length - 3000)
+            : job.tail;
+        job.thread.messages.add(ChatMessage(
+          id: _newId(),
+          role: Role.assistant,
+          text: '[background command] finished, exit $exit\n$tail',
+        ));
+      }
+    }
+    await _persistThread(job.thread);
+    if (identical(job.thread, thread)) {
+      notifyListeners();
+    } else {
+      notifySoon();
+    }
+  }
+
+  /// "Move to background": the command keeps running in Termux, the tool call
+  /// returns early through its slot, and the finish arrives later as an
+  /// event plus a notification. Idempotent: a second tap on an already
+  /// backgrounded row changes nothing.
+  Future<void> backgroundCommand(int jobId) async {
+    final job = _commandJobs[jobId];
+    if (job == null || job.done || job.stopped || job.detached) return;
+    job.detached = true;
+    _refreshCommandRow(job);
+    notifyListeners();
+    try {
+      await Device.detachCommand(jobId);
+    } catch (_) {}
+    if (!job.completer.isCompleted) job.completer.complete(jobId);
+  }
+
+  _CommandJob? _jobForRow(String rowId) {
+    for (final job in _commandJobs.values) {
+      if (job.rowId == rowId) return job;
+    }
+    return _pendingCommands[rowId];
+  }
+
+  /// Rewrites the job's row with its live marker plus the streamed tail.
+  void _refreshCommandRow(_CommandJob job) {
+    final marker = job.detached ? backgroundedRowText : runningRowText;
+    _updateCommandRow(
+      job,
+      (message) => message.copyWith(
+        text: job.tail.isEmpty ? marker : '$marker\n${job.tail}',
+      ),
+    );
+  }
+
+  void _updateCommandRow(
+      _CommandJob job, ChatMessage Function(ChatMessage) change) {
+    final index =
+        job.thread.messages.indexWhere((message) => message.id == job.rowId);
+    if (index < 0) return;
+    job.thread.messages[index] = change(job.thread.messages[index]);
+  }
+
+  /// Tail cap for the live row: keep the newest 12k characters.
+  static String _capCommandTail(String tail) =>
+      tail.length <= 12000 ? tail : tail.substring(tail.length - 12000);
+
+  /// Output events arrive every ~400 ms and the store rewrites the whole
+  /// thread, so persist at most every 2 s per job. The done event always
+  /// persists, so the final row text is never lost.
+  Future<void> _persistCommandJob(_CommandJob job) async {
+    final now = DateTime.now();
+    if (now.difference(job.lastPersist) < const Duration(seconds: 2)) return;
+    job.lastPersist = now;
+    await _persistThread(job.thread);
+  }
 
   /// Native push: the system runtime-permission dialog was answered. The
   /// row that armed the hook finishes its grant loop; nothing happens when
@@ -538,12 +726,19 @@ class AppState extends ChangeNotifier {
       if (message.streaming) {
         target.messages[i] = message.copyWith(streaming: false);
       }
-      if (message.role == Role.tool && message.text == 'running…') {
+      // StartsWith, not equality: a streamed row carries its output tail
+      // after the marker and must be caught the same as the bare one.
+      if (message.role == Role.tool && isRunningText(message.text)) {
         target.messages[i] = message.copyWith(
           text: '[stopped before this tool finished]',
           isError: true,
         );
       }
+    }
+    // Live streamed jobs: flag them so late output/done events from Termux
+    // cannot resurrect rows the stop just closed.
+    for (final job in _commandJobs.values) {
+      job.stopped = true;
     }
     // A queued message belongs to the interrupted conversation, not the next one.
     queued = const [];
@@ -601,7 +796,19 @@ class AppState extends ChangeNotifier {
         if (token != _runToken) return;
         final index = runThread.messages.indexWhere((m) => m.id == id);
         if (index < 0) return;
-        runThread.messages[index] = change(runThread.messages[index]);
+        final next = change(runThread.messages[index]);
+        // The "moved to background" ack lands here right after the detach;
+        // the row must stay a live streaming row (spinner + tail), so the
+        // app's own backgrounded text wins over the ack until the job ends.
+        final job = _jobForRow(id);
+        if (job != null && job.detached && !job.done && !job.stopped) {
+          final marker = job.tail.isEmpty
+              ? backgroundedRowText
+              : '$backgroundedRowText\n${job.tail}';
+          runThread.messages[index] = next.copyWith(text: marker);
+        } else {
+          runThread.messages[index] = next;
+        }
         notifySoon();
       },
       setStatus: (value) {
@@ -615,6 +822,7 @@ class AppState extends ChangeNotifier {
       sessionId: runThread.id,
       capabilities: capabilities,
       takeQueued: takeQueuedForRun,
+      beginCommand: beginCommand,
     );
 
     try {

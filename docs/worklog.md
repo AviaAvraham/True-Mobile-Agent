@@ -923,3 +923,44 @@ User's uncommitted fix, synced and verified:
   icon, "Thought" label, mono first-line preview, tap expands reasoning
   in ToolOutputBlock) after the separate fancy block was rejected;
   collapsed-by-default unchanged.
+
+## Live command preview, backgrounding, classifier carve-out (2026-12-14)
+
+- Classifier (`c428556`): auto mode no longer prompts on plain package
+  installs. The prompt's "run code of unknown origin" RISKY category now
+  means fetch-and-execute (curl|sh, fetched scripts/binaries); user-directed
+  pip/apt/npm/etc. installs in the user's own Termux env are SAFE. The
+  destructive hard-flag floor is unchanged, and every verdict now
+  debugPrints to logcat (`permission classifier: SAFE|RISKY (action="…")`).
+  Phone proof (Poco, Auto): `pip install packaging` logged SAFE and ran
+  with no prompt. (That Termux has no python installed, so the command
+  itself failed "pip: command not found" — the gate decision is the proof.)
+- Streamed `run_command`: Termux's RUN_COMMAND result only arrives at exit,
+  so streamed calls wrap the command `(cmd) 2>&1 | tee -a <log>` into
+  `/storage/emulated/0/.mobile-agent-logs/job-<id>.log`; a Kotlin poller
+  (400 ms, whole lines) pushes deltas over the device channel and the row
+  text becomes `running…\n<tail>` (12k cap), rendered live in the opened
+  row. Exit truth stays the pending-intent bundle; the wrap preserves the
+  command's own exit via `${PIPESTATUS[0]}` and suppresses tee stderr —
+  first cut used `set -o pipefail` and corrupted every streamed exit code
+  to 1 when Termux could not write the log (found on device, repaired).
+  Preview silently degrades to no-tail when Termux lacks storage access
+  (grant via `appops set com.termux MANAGE_EXTERNAL_STORAGE allow`).
+- Backgrounding: rows show elapsed (from createdAt, 1 s ticker) and an
+  archive button at >=10 s. Tapping it races the bridge future in Dart:
+  the tool returns "moved to background" at once, the agent loop continues,
+  the row keeps streaming as `running in background…`, and completion
+  posts a `command_done` notification ("Command finished, exit N") plus a
+  `[background command] finished, exit N` transcript note. AgentRunService
+  stays alive while detached jobs pend (refcounted runActive) and now
+  holds a PARTIAL_WAKE_LOCK (12 h leak timeout) so screen-off/Doze cannot
+  suspend a run. Persisted `ChatMessage.toolJobId` carries the job across
+  rebuilds. Phone proofs (Poco, debug APK `EE3E0427…`): 60-tick loop —
+  detach tap unblocked the agent mid-loop, completion note + shade
+  notification verified; opened row at 45 s shows live tick tail; tab-out
+  (Home + screen off + locked, pattern unlock after) — 30-tick run still
+  completed exit 0 with no approval dialog.
+- Side finding: after a detached job completes mid-run, the model may keep
+  polling ("still waiting for the background loop") instead of ending its
+  turn; the done-note could state completion is final. Left as a TODO.
+- Host: analyze clean, 377 tests (16 new in test/command_jobs_test.dart).

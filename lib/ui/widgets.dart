@@ -1,4 +1,5 @@
 // Dart - lib/ui/widgets.dart - shared visual pieces
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -97,7 +98,9 @@ class TurnActivity {
 
   bool get running => switch (kind) {
         TurnActivityKind.thought => message.streaming,
-        _ => message.text == 'running…',
+        // StartsWith, not equality: a streamed command row carries its
+        // output tail after the marker.
+        _ => isRunningText(message.text),
       };
 
   String get kindLabel => switch (kind) {
@@ -325,7 +328,11 @@ class ToolOutputBlock extends StatelessWidget {
   Widget build(BuildContext context) {
     final output = text ?? message.text;
     final argLine = args ?? message.toolArgs;
-    final running = output == 'running…';
+    // StartsWith, not equality: a streamed row carries its output tail.
+    final running = isRunningText(output);
+    // While running, the text itself is the live preview (marker + output so
+    // far); the bare marker stays hidden exactly as before.
+    final showOutput = !running || output != runningRowText;
     final showArgs = argLine != null && argLine.isNotEmpty && argLine != '{}';
     final cap = maxHeight ?? MediaQuery.sizeOf(context).height * 0.4;
     return Container(
@@ -350,7 +357,7 @@ class ToolOutputBlock extends StatelessWidget {
                   style: kMono.copyWith(color: kDim, fontSize: 11),
                 ),
               if (showArgs) SizedBox(height: 8),
-              if (!running)
+              if (showOutput)
                 Text(
                   output,
                   style: kMono.copyWith(
@@ -458,9 +465,17 @@ class _ThinkingInlineState extends State<ThinkingInline> {
 /// default (live included); the choice persists by the run's first
 /// message id.
 class ToolActivityGroup extends StatefulWidget {
-  const ToolActivityGroup({super.key, required this.calls});
+  const ToolActivityGroup({
+    super.key,
+    required this.calls,
+    this.onBackgroundCommand,
+  });
 
   final List<ChatMessage> calls;
+
+  /// "Move to background" handler for streamed command rows; the chat host
+  /// wires it to AppState.backgroundCommand.
+  final void Function(int jobId)? onBackgroundCommand;
 
   @override
   State<ToolActivityGroup> createState() => _ToolActivityGroupState();
@@ -470,7 +485,9 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
   final Set<int> _openRows = {};
 
   String get _key => 'tools:${widget.calls.first.id}';
-  bool get _live => widget.calls.any((m) => m.text == 'running…');
+
+  // StartsWith, not equality: a streamed command row carries its output tail.
+  bool get _live => widget.calls.any((m) => isRunningText(m.text));
 
   // Collapsed by default, live included (same reasoning as ThinkingInline:
   // the muted line + spinner already signal the running state).
@@ -572,6 +589,7 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                       activity: activities[i],
                       open: _openRows.contains(i),
                       onToggle: () => _toggleRow(i),
+                      onBackgroundCommand: widget.onBackgroundCommand,
                     ),
                 ],
               ),
@@ -582,77 +600,174 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
   }
 }
 
-class _TurnActivityRow extends StatelessWidget {
+class _TurnActivityRow extends StatefulWidget {
   const _TurnActivityRow({
     required this.activity,
     required this.open,
     required this.onToggle,
+    this.onBackgroundCommand,
   });
 
   final TurnActivity activity;
   final bool open;
   final VoidCallback onToggle;
 
+  /// Passed through from the group; rows without a streamed job never show
+  /// the action.
+  final void Function(int jobId)? onBackgroundCommand;
+
+  @override
+  State<_TurnActivityRow> createState() => _TurnActivityRowState();
+}
+
+class _TurnActivityRowState extends State<_TurnActivityRow> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(_TurnActivityRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // The message objects are rebuilt per frame; sync arming on every update
+    // rather than comparing old vs new.
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _ticker = null;
+    super.dispose();
+  }
+
+  /// One live tool/command row at a time exists in a run, so one 1s ticker
+  /// is all it takes: it repaints the elapsed label until the row settles
+  /// (then disarms) and reveals the Move-to-background offer at 10s.
+  void _syncTicker() {
+    final activity = widget.activity;
+    final need =
+        activity.kind != TurnActivityKind.thought && activity.running;
+    if (need && _ticker == null) {
+      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!need && _ticker != null) {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final activity = widget.activity;
+    final message = activity.message;
     final failed = activity.failed;
     final running = activity.running;
     final label = failed ? '${activity.kindLabel} failed' : activity.kindLabel;
     final isThought = activity.kind == TurnActivityKind.thought;
-    return Semantics(
-      button: true,
-      label: '$label: ${activity.preview}',
-      onTap: onToggle,
-      excludeSemantics: true,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          InkWell(
-            borderRadius: BorderRadius.circular(8),
-            onTap: onToggle,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 32),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 16,
-                    height: 16,
-                    child: running
-                        ? CircularProgressIndicator(
-                            strokeWidth: 1.3, color: kAccent)
-                        : Icon(activity.icon, size: 16, color: failed ? kDanger : kDim),
-                  ),
-                  const SizedBox(width: 10),
-                  Text(
-                    label,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: failed ? kDanger : kText,
+    final now = DateTime.now();
+    final elapsed =
+        running && !isThought ? formatElapsed(message.createdAt, now) : null;
+    final canBackground =
+        running && !isThought && canMoveToBackground(message, now);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            // The tappable row keeps its own semantics node; the trailing
+            // action must stay reachable outside the exclusion.
+            Expanded(
+              child: Semantics(
+                button: true,
+                label: '$label: ${activity.preview}',
+                onTap: widget.onToggle,
+                excludeSemantics: true,
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(8),
+                  onTap: widget.onToggle,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(minHeight: 32),
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: running
+                              ? CircularProgressIndicator(
+                                  strokeWidth: 1.3, color: kAccent)
+                              : Icon(activity.icon,
+                                  size: 16,
+                                  color: failed ? kDanger : kDim),
+                        ),
+                        const SizedBox(width: 10),
+                        Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: failed ? kDanger : kText,
+                          ),
+                        ),
+                        if (elapsed != null) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            elapsed,
+                            style: kMono.copyWith(
+                                fontSize: 11, color: kDim),
+                          ),
+                        ],
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            activity.preview,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                            style:
+                                kMono.copyWith(fontSize: 12, color: kDim),
+                          ),
+                        ),
+                      ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      activity.preview,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      softWrap: false,
-                      style: kMono.copyWith(fontSize: 12, color: kDim),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
+            if (canBackground)
+              Padding(
+                padding: const EdgeInsets.only(left: 2),
+                child: SizedBox(
+                  width: 30,
+                  height: 30,
+                  child: IconButton(
+                    padding: EdgeInsets.zero,
+                    iconSize: 15,
+                    visualDensity: VisualDensity.compact,
+                    tooltip: 'Move to background',
+                    onPressed: () {
+                      final jobId = message.toolJobId;
+                      if (jobId != null) {
+                        widget.onBackgroundCommand?.call(jobId);
+                      }
+                    },
+                    icon: const Icon(Icons.archive_outlined, color: kDim),
+                  ),
+                ),
+              ),
+          ],
+        ),
+        if (widget.open)
+          ToolOutputBlock(
+            message: message,
+            text: isThought ? message.reasoning : null,
+            args: isThought ? '' : null,
           ),
-          if (open)
-            ToolOutputBlock(
-              message: activity.message,
-              text: isThought ? activity.message.reasoning : null,
-              args: isThought ? '' : null,
-            ),
-        ],
-      ),
+      ],
     );
   }
 }

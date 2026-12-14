@@ -1,4 +1,5 @@
 // Dart - lib/core/agent.dart - the tool loop
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -26,6 +27,7 @@ class AgentHooks {
     this.sessionId,
     this.capabilities = const {'screenControl': true},
     this.takeQueued,
+    this.beginCommand,
   });
 
   final Future<Settings> Function() settings;
@@ -48,6 +50,13 @@ class AgentHooks {
   /// Pulls a message the user typed while this run was live. The app has
   /// already added it to the transcript; the engine only feeds it to the model.
   final ChatMessage? Function()? takeQueued;
+
+  /// Reserves a transcript row for a streamed run_command and returns the
+  /// completer the tool call races against. Completing it with a native job
+  /// id returns the tool early (command moved to background); the app also
+  /// completes it with null when the bridge settles first. Null hosts (pure
+  /// engine tests) disable streaming entirely.
+  final Completer<int?>? Function(String rowId)? beginCommand;
 }
 
 class Agent {
@@ -216,7 +225,7 @@ class Agent {
       if (message.role == Role.assistant && message.streaming) continue;
       if (message.role == Role.assistant && message.isError) continue;
       if (message.role == Role.tool &&
-          (message.text == 'running…' || message.text.isEmpty)) {
+          (isRunningText(message.text) || message.text.isEmpty)) {
         continue;
       }
       if (message.role == Role.assistant &&
@@ -448,12 +457,23 @@ class Agent {
               ).toWire());
               continue;
             }
+            // run_command alone is detachable: the app reserves the row and
+            // hands back a slot the user's Move-to-background can complete.
+            // The loop runs one tool call at a time, so a single context
+            // slot is safe; tests without the hook keep the plain call.
+            Completer<int?>? commandDetach;
+            if (call.name == 'run_command') {
+              commandDetach = hooks.beginCommand?.call(rowId);
+              ctx.commandDetach = commandDetach;
+            }
             try {
               result = await tool.run(args, ctx);
             } on DeviceException catch (e) {
               result = ToolResult.error(e.message);
             } catch (e) {
               result = ToolResult.error('$e');
+            } finally {
+              if (commandDetach != null) ctx.commandDetach = null;
             }
             // Refused steps return ok('Cancelled…') — never record those: a
             // replay would execute an action the user explicitly declined.

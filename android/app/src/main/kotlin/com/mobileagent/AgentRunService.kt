@@ -10,8 +10,11 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 class AgentRunService : Service() {
+
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -26,15 +29,65 @@ class AgentRunService : Service() {
         }
         val title = intent?.getStringExtra("title") ?: "Working on your phone"
         startForeground(NOTIFICATION_ID, notification(this, title))
+        acquireWakeLock()
         return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onDestroy() {
+        releaseWakeLock()
+        super.onDestroy()
+    }
+
+    /**
+     * Partial wake lock: the run must keep executing with the screen off or
+     * the user in another app — Doze would otherwise suspend the process
+     * between tool calls and a tab-out mid-run could stall a command for
+     * minutes. The 12h acquire timeout is leak safety, not the expected
+     * lifetime; onDestroy releases the lock while held.
+     */
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        try {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            wakeLock = pm
+                .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "mobileagent:run")
+                .apply {
+                    setReferenceCounted(false)
+                    acquire(12L * 60L * 60L * 1000L)
+                }
+        } catch (_: Throwable) {
+            // No lock: the run still works, it just may nap with the screen.
+        }
+    }
+
+    private fun releaseWakeLock() {
+        try {
+            wakeLock?.let { if (it.isHeld) it.release() }
+        } catch (_: Throwable) {
+        }
+        wakeLock = null
+    }
+
     companion object {
         private const val CHANNEL_ID = "agent_runs"
         private const val NOTIFICATION_ID = 42
         const val ACTION_STOP = "com.mobileagent.STOP"
+
+        /**
+         * True between the startRun and stopRun bridge calls. Detached Termux
+         * jobs hold the service open past stopRun; the last job's delivery may
+         * only stop the service when no agent run owns it.
+         */
+        @Volatile
+        private var runActive = false
+
+        fun setRunActive(active: Boolean) {
+            runActive = active
+        }
+
+        fun isRunActive(): Boolean = runActive
 
         fun ensureChannel(context: Context) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return

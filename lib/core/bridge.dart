@@ -138,8 +138,8 @@ class Device {
 
   /// Deletes one event by id (ids come from [calendar] results), verifying
   /// bridge-side that the event lives on [calendarName] before deleting.
-  static Future<Map<String, dynamic>> calendarDelete(
-          String eventId, {String calendarName = ''}) async =>
+  static Future<Map<String, dynamic>> calendarDelete(String eventId,
+          {String calendarName = ''}) async =>
       Map<String, dynamic>.from(await _call('calendarDelete', {
         'eventId': eventId,
         'calendarName': calendarName,
@@ -395,14 +395,23 @@ class Device {
     String command, {
     String? workdir,
     int timeoutSec = 120,
+    bool stream = false,
   }) async =>
       Map<String, dynamic>.from(
         await _call('runCommand', {
           'command': command,
           if (workdir != null) 'workdir': workdir,
           'timeoutSec': timeoutSec,
+          // Absent = plain run, byte-identical to the pre-streaming protocol.
+          if (stream) 'stream': true,
         }) as Map,
       );
+
+  /// Marks a streamed job detached: it keeps running in Termux and its
+  /// completion arrives as a termuxDone push (plus a notification) instead
+  /// of through the pending tool call.
+  static Future<void> detachCommand(int jobId) =>
+      _call('detachCommand', {'jobId': jobId});
 
   static Future<List<Map<String, dynamic>>> media(
       {String kind = 'image', int limit = 60}) async {

@@ -333,7 +333,12 @@ object DeviceBridge {
                 strArg(args, "command"),
                 strArg(args, "workdir").ifBlank { null },
                 intArg(args, "timeoutSec", 120),
+                boolArg(args, "stream", false),
             )
+
+            // Marks a streamed job detached; the run keeps going in Termux and
+            // the completion arrives as an event + notification.
+            "detachCommand" -> mapOf("ok" to TermuxBridge.detach(intArg(args, "jobId", -1)))
 
             "installApk" -> installApk(activity, strArg(args, "path"))
 
@@ -371,6 +376,7 @@ object DeviceBridge {
             "startRun" -> {
                 val ok = try {
                     AgentRunService.start(ctx, strArg(args, "title", "Working on your phone"))
+                    AgentRunService.setRunActive(true)
                     // Raise the overlay now, and let a rebind replay it later.
                     A11yService.setRunActive(true)
                     true
@@ -382,7 +388,12 @@ object DeviceBridge {
 
             "stopRun" -> {
                 A11yService.setRunActive(false)
-                AgentRunService.stop(ctx)
+                AgentRunService.setRunActive(false)
+                // Detached Termux jobs still need the process (and its wake
+                // lock) alive; the last job's delivery stops the service.
+                if (!TermuxBridge.hasDetachedJobs()) {
+                    AgentRunService.stop(ctx)
+                }
                 true
             }
 

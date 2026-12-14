@@ -75,6 +75,14 @@ class ToolContext {
   /// by the run merely existing.
   bool screenSession = false;
 
+  /// Detach slot for the run_command currently in flight. The agent loop
+  /// (which runs one tool call at a time, so a single slot is safe) sets it
+  /// around each run_command dispatch; completing it with a native job id
+  /// ends the tool call early while the command keeps running in Termux.
+  /// Null everywhere else: tests and direct callers (build_apk, self-test)
+  /// get the plain, non-streamed bridge call.
+  Completer<int?>? commandDetach;
+
   bool get canWrite => settings.allowWrites;
 
   /// Router for every confirmation: manual asks, auto classifies, unrestricted
@@ -291,6 +299,47 @@ String _humanSize(int bytes) {
 String _cap(String text, int limit) => text.length <= limit
     ? text
     : '${text.substring(0, limit)}\n[truncated, ${text.length} chars total]';
+
+/// Renders a Termux result map the way a finished command shows up in the
+/// transcript: exit code, error, stdout, stderr, truncation note. Shared by
+/// the run_command tool result and the backgrounded-completion event so both
+/// display identically.
+String formatCommandResult(Map<String, dynamic> result) {
+  final buffer = StringBuffer('');
+  final error = (result['error'] as String? ?? '').trim();
+  final exitCode = result['exit_code'];
+  final stdout = (result['stdout'] as String? ?? '').trim();
+  final stderr = (result['stderr'] as String? ?? '').trim();
+  if (exitCode != null) buffer.writeln('exit: $exitCode');
+  if (error.isNotEmpty) {
+    buffer
+      ..writeln('error:')
+      ..writeln(error);
+  }
+  if (stdout.isNotEmpty) {
+    buffer
+      ..writeln('stdout:')
+      ..writeln(stdout);
+  }
+  if (stderr.isNotEmpty) {
+    buffer
+      ..writeln('stderr:')
+      ..writeln(stderr);
+  }
+  if (result['truncated'] == true) {
+    buffer.writeln('[output truncated by Termux]');
+  }
+  return buffer.toString();
+}
+
+/// [formatCommandResult] wrapped as a tool result: an error result unless
+/// Termux reported `ok`.
+ToolResult commandToolResult(Map<String, dynamic> result) {
+  final formatted = _cap(formatCommandResult(result), 12000);
+  return result['ok'] == true
+      ? ToolResult.ok(formatted)
+      : ToolResult(formatted, isError: true);
+}
 
 const _skipDirs = {
   '.git',
@@ -2648,7 +2697,9 @@ List<ToolDef> buildTools(
       description:
           'Run a shell command through Termux on the phone, headless: no screen, no taps. '
           'Gives you python3, pip, git, gcc, ffmpeg, unzip, sqlite3 and the Android build tools. '
-          'Returns stdout, stderr and the exit code. Needs Termux installed with allow-external-apps=true.',
+          'Returns stdout, stderr and the exit code. Needs Termux installed with allow-external-apps=true. '
+          'Output streams into the chat while the command runs; if the user moves it to the '
+          'background, the tool returns at once and the completion note is added to the chat later.',
       destructive: true,
       parameters: _obj({
         'command': _str('Shell command, run with bash -lc'),
@@ -2683,43 +2734,68 @@ List<ToolDef> buildTools(
             return ToolResult.ok('Cancelled by the user.');
           }
         }
+        final workdir = (args['workdir'] as String?)?.trim().isEmpty ?? true
+            ? null
+            : (args['workdir'] as String).trim();
+        final timeoutSec =
+            ((args['timeout_s'] as num?)?.toInt() ?? 120).clamp(5, 900);
+        final detach = ctx.commandDetach;
         try {
-          final result = await Device.runCommand(
-            command,
-            workdir: (args['workdir'] as String?)?.trim().isEmpty ?? true
-                ? null
-                : (args['workdir'] as String).trim(),
-            timeoutSec:
-                ((args['timeout_s'] as num?)?.toInt() ?? 120).clamp(5, 900),
+          if (detach == null) {
+            // No detach plumbing (tests, self-test, macro replays): the
+            // plain bridge call, exactly the pre-streaming behaviour.
+            final result = await Device.runCommand(command,
+                workdir: workdir, timeoutSec: timeoutSec);
+            return commandToolResult(result);
+          }
+          // Streamed run: the bridge future and the user's Move-to-background
+          // race; whichever settles first ends the wait. The loser's late
+          // completion stays attached and is simply dropped, so a bridge
+          // error after a detach never surfaces as unhandled.
+          final settled = Completer<void>();
+          var bridgeValue = const <String, dynamic>{};
+          Object? failure;
+          int? detachedJobId;
+          unawaited(
+            Device.runCommand(command,
+                    workdir: workdir, timeoutSec: timeoutSec, stream: true)
+                .then(
+              (value) {
+                bridgeValue = value;
+                if (!settled.isCompleted) settled.complete();
+              },
+              onError: (Object error) {
+                failure = error;
+                if (!settled.isCompleted) settled.complete();
+              },
+            ),
           );
-          final buffer = StringBuffer('');
-          final error = (result['error'] as String? ?? '').trim();
-          final exitCode = result['exit_code'];
-          final stdout = (result['stdout'] as String? ?? '').trim();
-          final stderr = (result['stderr'] as String? ?? '').trim();
-          if (exitCode != null) buffer.writeln('exit: $exitCode');
-          if (error.isNotEmpty) {
-            buffer
-              ..writeln('error:')
-              ..writeln(error);
+          unawaited(detach.future.then((jobId) {
+            if (jobId != null && !settled.isCompleted) {
+              detachedJobId = jobId;
+              settled.complete();
+            }
+          }));
+          await settled.future;
+          if (detachedJobId != null) {
+            return ToolResult.ok(
+              'Command moved to background (job $detachedJobId). It keeps '
+              'running in Termux; its output stays visible in the transcript '
+              'and you will be shown a completion note when it finishes. '
+              'Continue with other work; do not re-run this command.',
+            );
           }
-          if (stdout.isNotEmpty) {
-            buffer
-              ..writeln('stdout:')
-              ..writeln(stdout);
+          final bridgeFailure = failure;
+          if (bridgeFailure != null) {
+            if (bridgeFailure is DeviceException) {
+              return ToolResult.error(bridgeFailure.message);
+            }
+            return ToolResult.error('$bridgeFailure');
           }
-          if (stderr.isNotEmpty) {
-            buffer
-              ..writeln('stderr:')
-              ..writeln(stderr);
-          }
-          if (result['truncated'] == true) {
-            buffer.writeln('[output truncated by Termux]');
-          }
-          if (result['ok'] == true) {
-            return ToolResult.ok(_cap(buffer.toString(), 12000));
-          }
-          return ToolResult(_cap(buffer.toString(), 12000), isError: true);
+          // Bridge settled first: the streamed events carry the same result
+          // to the transcript; release the app's slot reservation.
+          if (!detach.isCompleted) detach.complete(null);
+          return commandToolResult(bridgeValue);
         } on DeviceException catch (e) {
           return ToolResult.error(e.message);
         }

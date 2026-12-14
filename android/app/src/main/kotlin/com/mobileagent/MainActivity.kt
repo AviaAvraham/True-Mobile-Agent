@@ -61,12 +61,23 @@ class MainActivity : FlutterActivity() {
         A11yService.onStopRequested = {
             runOnUiThread { methodChannel.invokeMethod("controlStopped", null) }
         }
+        // Streamed Termux jobs push started/output/done from poller and
+        // broadcast threads; hop to the UI thread like every channel push.
+        // The field (not the local) is captured so a destroyed engine is not
+        // invoked after onDestroy nulled it.
+        TermuxBridge.onJobEvent = { method, args ->
+            runOnUiThread { channel?.invokeMethod(method, args) }
+        }
         methodChannel.setMethodCallHandler { call, result ->
                 val args = call.arguments as? Map<*, *> ?: emptyMap<String, Any?>()
                 if (DeviceBridge.handleAsync(this, call.method, args, result)) {
                     return@setMethodCallHandler
                 }
                 if (DeviceBridge.isBlocking(call.method)) {
+                    // One thread per call, not a shared executor: a streamed
+                    // runCommand whose caller detached (it may outlive its
+                    // timeout by minutes) occupies its own thread and can
+                    // never starve the other bridge calls.
                     thread(name = "agent-bridge") {
                         try {
                             val out = DeviceBridge.handle(this, call.method, args)
@@ -244,6 +255,7 @@ class MainActivity : FlutterActivity() {
         permWatcher = null
         appOps = null
         A11yService.onStopRequested = null
+        TermuxBridge.onJobEvent = null
         channel = null
         DeviceBridge.detach(this)
         super.onDestroy()

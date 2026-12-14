@@ -141,6 +141,7 @@ class ChatMessage {
     this.toolCallId,
     this.toolName,
     this.toolArgs,
+    this.toolJobId,
     this.isError = false,
     this.usage,
     this.streaming = false,
@@ -157,6 +158,12 @@ class ChatMessage {
   final String? toolCallId;
   final String? toolName;
   final String? toolArgs;
+
+  /// Native job id for a streamed run_command row, set when Termux accepts
+  /// the command. It is what the row's "Move to background" action targets;
+  /// null for every other tool.
+  final int? toolJobId;
+
   final bool isError;
   final Usage? usage;
   final bool streaming;
@@ -174,6 +181,7 @@ class ChatMessage {
     bool? edited,
     String? toolName,
     String? toolArgs,
+    int? toolJobId,
   }) =>
       ChatMessage(
         id: id,
@@ -185,6 +193,7 @@ class ChatMessage {
         toolCallId: toolCallId,
         toolName: toolName ?? this.toolName,
         toolArgs: toolArgs ?? this.toolArgs,
+        toolJobId: toolJobId ?? this.toolJobId,
         isError: isError ?? this.isError,
         usage: usage ?? this.usage,
         streaming: streaming ?? this.streaming,
@@ -248,6 +257,7 @@ class ChatMessage {
         if (toolCallId != null) 'toolCallId': toolCallId,
         if (toolName != null) 'toolName': toolName,
         if (toolArgs != null) 'toolArgs': toolArgs,
+        if (toolJobId != null) 'toolJobId': toolJobId,
         if (isError) 'isError': true,
         if (edited) 'edited': true,
         if (usage != null) 'usage': usage!.toJson(),
@@ -270,6 +280,7 @@ class ChatMessage {
         toolCallId: json['toolCallId'] as String?,
         toolName: json['toolName'] as String?,
         toolArgs: json['toolArgs'] as String?,
+        toolJobId: (json['toolJobId'] as num?)?.toInt(),
         isError: json['isError'] as bool? ?? false,
         edited: json['edited'] as bool? ?? false,
         usage: json['usage'] == null
@@ -279,6 +290,51 @@ class ChatMessage {
           json['createdAt'] as int? ?? DateTime.now().millisecondsSinceEpoch,
         ),
       );
+}
+
+/// Marker a tool row shows while its command is in flight. A streamed
+/// command's output tail follows on the next lines.
+const runningRowText = 'running…';
+
+/// Same, after the user moved the command to the background.
+const backgroundedRowText = 'running in background…';
+
+/// True while [text] is a live row marker (either flavour, with or without a
+/// streamed tail). First-line comparison, so ordinary tool output that merely
+/// mentions running is never mistaken for the marker.
+bool isRunningText(String text) {
+  final first = text.split('\n').first.trim();
+  return first == runningRowText || first == backgroundedRowText;
+}
+
+/// True only for the moved-to-background flavour of a live row.
+bool isBackgroundedText(String text) =>
+    text.split('\n').first.trim() == backgroundedRowText;
+
+/// Elapsed label for a live row: `12s`, `1m05s`, `2h07m`.
+String formatElapsed(DateTime from, [DateTime? now]) {
+  var seconds = (now ?? DateTime.now()).difference(from).inSeconds;
+  if (seconds < 0) seconds = 0;
+  if (seconds < 60) return '${seconds}s';
+  final minutes = seconds ~/ 60;
+  if (minutes < 60) {
+    return '${minutes}m${(seconds % 60).toString().padLeft(2, '0')}s';
+  }
+  return '${minutes ~/ 60}h${(minutes % 60).toString().padLeft(2, '0')}m';
+}
+
+/// A running streamed command can be moved to the background after this long.
+const backgroundOfferAfter = Duration(seconds: 10);
+
+/// Whether [message]'s row should show its "Move to background" action at
+/// [now]: a live streamed command (native job bound), at least
+/// [backgroundOfferAfter] old, and not already moved.
+bool canMoveToBackground(ChatMessage message, DateTime now) {
+  if (message.toolJobId == null) return false;
+  if (!isRunningText(message.text) || isBackgroundedText(message.text)) {
+    return false;
+  }
+  return now.difference(message.createdAt) >= backgroundOfferAfter;
 }
 
 /// One entry from a provider's /models list, with the only fact that matters

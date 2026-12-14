@@ -51,6 +51,16 @@ class RootView extends StatefulWidget {
   State<RootView> createState() => _RootViewState();
 }
 
+/// Reads one int field off a native event's argument map.
+int? _eventInt(Object? arguments, String key) =>
+    arguments is Map && arguments[key] is num
+        ? (arguments[key] as num).toInt()
+        : null;
+
+/// Reads one string field off a native event's argument map.
+String _eventString(Object? arguments, String key) =>
+    arguments is Map && arguments[key] is String ? arguments[key] as String : '';
+
 class _RootViewState extends State<RootView> with WidgetsBindingObserver {
   bool _dialogOpen = false;
   bool _askedNotifications = false;
@@ -79,6 +89,23 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
           final uri = call.arguments as String?;
           if (uri != null) {
             McpOAuth.deliverRedirect(uri);
+          }
+        case 'termuxStarted':
+          final jobId = _eventInt(call.arguments, 'jobId');
+          if (jobId != null) app.onTermuxStarted(jobId);
+        case 'termuxOutput':
+          final jobId = _eventInt(call.arguments, 'jobId');
+          final delta = _eventString(call.arguments, 'delta');
+          if (jobId != null && delta.isNotEmpty) {
+            app.onTermuxOutput(jobId, delta);
+          }
+        case 'termuxDone':
+          final jobId = _eventInt(call.arguments, 'jobId');
+          if (jobId != null) {
+            final args = call.arguments is Map
+                ? Map<String, dynamic>.from(call.arguments as Map)
+                : const <String, dynamic>{};
+            unawaited(app.onTermuxDone(jobId, args));
           }
       }
       return null;

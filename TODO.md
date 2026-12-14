@@ -15,6 +15,12 @@ When an item is done, delete it here and add the evidence to the work log.
   the main phone's offline language pack was not downloaded.
 - [ ] If possible, make model selection in Settings and model selection from the chat open the same menu.
 - [ ] I've made changes to screen control. Test how they work and whether they're sufficiently fast and accurate.
+- [ ] After a backgrounded command completes mid-run, the model may poll/wait
+  instead of ending its turn (seen on Poco 2026-12-14, "still waiting for the
+  background loop", step 9+). Make the `[background command] finished` note
+  terminal ("final, do not wait for it") and/or teach the prompt.
+- [ ] Verify the streamed-command preview on the main phone (needs Termux
+  storage access there too, else the tail silently stays empty).
 
 ## Finish numbered refs and ui_do
 

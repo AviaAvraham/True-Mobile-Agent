@@ -466,6 +466,8 @@ class _ChatScreenState extends State<ChatScreen> {
                                 return ToolActivityGroup(
                                   key: ValueKey('tools-${entry.id}'),
                                   calls: entry.tools,
+                                  onBackgroundCommand: (jobId) =>
+                                      app.backgroundCommand(jobId),
                                 );
                             }
                           },
