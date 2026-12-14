@@ -230,12 +230,22 @@ object TermuxBridge {
                 } catch (_: Throwable) {
                 }
                 pending.remove(id)
+                mapOf("ok" to false, "error" to "Timed out after ${timeoutSec}s. The command may still be running in Termux.")
             } else {
                 // Streamed: the registry entry stays so deliver() still
-                // completes the future and fires termuxDone (+ the detached
-                // notification) whenever the command ends.
+                // completes the future and fires termuxDone whenever the
+                // command ends. Marking the job detached here makes that
+                // completion post the notification too (a command the user
+                // walked away from must wake them), and the jobId lets Dart
+                // report backgrounding instead of an error the model would
+                // poll on. The command itself keeps running in Termux.
+                job.detached = true
+                mapOf(
+                    "ok" to false,
+                    "error" to "Timed out after ${timeoutSec}s. The command may still be running in Termux.",
+                    "jobId" to id,
+                )
             }
-            mapOf("ok" to false, "error" to "Timed out after ${timeoutSec}s. The command may still be running in Termux.")
         } catch (t: Throwable) {
             if (job == null) pending.remove(id) else jobs.remove(id)
             mapOf("ok" to false, "error" to (t.message ?: "Termux call failed"))

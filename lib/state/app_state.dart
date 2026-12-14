@@ -132,9 +132,16 @@ class AppState extends ChangeNotifier {
   // ---- streamed Termux command jobs ---------------------------------------
 
   /// AgentHooks.beginCommand: reserves [rowId] for the run_command in
-  /// flight. termuxStarted re-keys the slot by native job id; the tool
-  /// completes it with null when the bridge settles first, which drops the
-  /// reservation (nothing ever streamed).
+  /// flight. termuxStarted re-keys the slot by native job id. The tool
+  /// completes the slot with:
+  ///  - null when the bridge settled first and nothing ever streamed —
+  ///    the reservation is dropped;
+  ///  - a job id when the command went to the background — either the user
+  ///    tapped Move-to-background or the bridge timed out on a live
+  ///    streamed job (tools.dart reports the timeout that way). Routing
+  ///    both through backgroundCommand flips the row to the backgrounded
+  ///    marker and makes the [background command] completion note and the
+  ///    native notification fire; it is idempotent for the tapped path.
   Completer<int?> beginCommand(String rowId) {
     final slot = _CommandJob(
       rowId: rowId,
@@ -143,7 +150,13 @@ class AppState extends ChangeNotifier {
     );
     _pendingCommands[rowId] = slot;
     unawaited(slot.completer.future.then((jobId) {
-      if (jobId == null) _pendingCommands.remove(rowId);
+      if (jobId == null) {
+        _pendingCommands.remove(rowId);
+        return;
+      }
+      if (_commandJobs.containsKey(jobId)) {
+        unawaited(backgroundCommand(jobId));
+      }
     }));
     return slot.completer;
   }
@@ -200,15 +213,16 @@ class AppState extends ChangeNotifier {
       if (job.detached) {
         final exit = result['exit_code'];
         final title = (result['title'] as String? ?? '').trim();
-        final tail = job.tail.length > 3000
-            ? job.tail.substring(job.tail.length - 3000)
-            : job.tail;
+        // The note is a wake-up marker only — no output body. The full
+        // result lives in the tool row above, and a body here would land
+        // in history as an assistant message the model echoes back in its
+        // final reply.
         job.thread.messages.add(ChatMessage(
           id: _newId(),
           role: Role.assistant,
           text: title.isEmpty
-              ? '[background command] finished, exit $exit\n$tail'
-              : '[background command] $title finished, exit $exit\n$tail',
+              ? '[background command] finished, exit $exit'
+              : '[background command] $title finished, exit $exit',
         ));
       }
     }

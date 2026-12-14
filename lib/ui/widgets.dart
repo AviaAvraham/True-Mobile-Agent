@@ -1004,6 +1004,12 @@ class MessageView extends StatelessWidget {
       case Role.user:
         return _user(context);
       case Role.assistant:
+        // App-generated events (background command finished) render as a
+        // compact system-style note, never dressed as model prose — the
+        // message itself stays untouched and model-visible in history.
+        if (message.text.startsWith('[background command]')) {
+          return _AppNote(message.text);
+        }
         return Padding(
           padding: EdgeInsets.only(bottom: 14, right: 8),
           child: _AssistantBody(
@@ -1094,6 +1100,35 @@ class MessageView extends StatelessWidget {
                 ],
               ),
             ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AppNote extends StatelessWidget {
+  const _AppNote(this.text);
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10, right: 8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Icon(Icons.notifications_outlined, size: 13, color: kDim),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              text,
+              style: kMono.copyWith(fontSize: 11.5, color: kDim, height: 1.4),
+            ),
+          ),
         ],
       ),
     );

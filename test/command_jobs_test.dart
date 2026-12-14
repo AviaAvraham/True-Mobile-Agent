@@ -17,6 +17,7 @@ import 'package:mobile_agent/core/settings.dart';
 import 'package:mobile_agent/core/store.dart';
 import 'package:mobile_agent/core/tools.dart';
 import 'package:mobile_agent/state/app_state.dart';
+import 'package:mobile_agent/ui/theme.dart';
 import 'package:mobile_agent/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -315,12 +316,13 @@ void main() {
       // Row shows the final formatted result, not a marker.
       expect(app.thread.messages.first.text, contains('exit: 0'));
       expect(isRunningText(app.thread.messages.first.text), isFalse);
-      // The backgrounded finish note is visible in the thread.
+      // The backgrounded finish note is visible in the thread — a pure
+      // wake-up marker: no output body (the row holds the full result).
       expect(app.thread.messages, hasLength(2));
       expect(app.thread.messages.last.role, Role.assistant);
       expect(app.thread.messages.last.text,
-          startsWith('[background command] finished, exit 0'));
-      expect(app.thread.messages.last.text, contains('line one'));
+          '[background command] finished, exit 0');
+      expect(app.thread.messages.last.text.contains('line one'), isFalse);
     });
 
     test('a non-detached done rewrites the row without a note', () async {
@@ -390,7 +392,7 @@ void main() {
       await flushTimers();
       expect(
         app.thread.messages.last.text,
-        startsWith('[background command] Install packaging finished, exit 0'),
+        '[background command] Install packaging finished, exit 0',
       );
       // And a title-less payload keeps today's wording.
       app.running = true;
@@ -401,7 +403,68 @@ void main() {
       await app.onTermuxDone(1006, {'ok': true, 'exit_code': 1, 'stdout': ''});
       await flushTimers();
       expect(app.thread.messages.last.text,
-          startsWith('[background command] finished, exit 1'));
+          '[background command] finished, exit 1');
+    });
+
+    test('the done-note stays a marker: no output body, row keeps the rest',
+        () async {
+      app.running = true;
+      addRunningRow('row7');
+      app.beginCommand('row7');
+      app.onTermuxStarted(1007);
+      for (var i = 1; i <= 60; i++) {
+        app.onTermuxOutput(1007, 'tick $i\n');
+      }
+      await app.backgroundCommand(1007);
+      await app.onTermuxDone(1007, {
+        'ok': true,
+        'exit_code': 0,
+        'stdout': 'loop ended after sixty ticks',
+        'title': 'Tick loop',
+      });
+      await flushTimers();
+      // The note is exactly the wake-up line, even after sixty output
+      // events: no tail for the model to echo back in its final reply.
+      expect(app.thread.messages.last.text,
+          '[background command] Tick loop finished, exit 0');
+      expect(app.thread.messages.last.text.contains('tick'), isFalse);
+      // The row keeps the full formatted result.
+      final row = app.thread.messages.first;
+      expect(row.text, contains('loop ended after sixty ticks'));
+      expect(isRunningText(row.text), isFalse);
+    });
+
+    test('a timeout-detached job lands the backgrounded row and note',
+        () async {
+      app.running = true;
+      addRunningRow('row8');
+      final slot = app.beginCommand('row8');
+      app.onTermuxStarted(1008);
+      await flushTimers();
+
+      // tools.dart reports the streamed timeout by completing the slot
+      // with the native job id; the app routes that to backgroundCommand.
+      slot.complete(1008);
+      await flushTimers();
+
+      expect(app.thread.messages.single.text,
+          startsWith('running in background…'));
+      expect(
+        deviceCalls
+            .any((c) => c.method == 'detachCommand' && c.args['jobId'] == 1008),
+        isTrue,
+      );
+
+      await app.onTermuxDone(1008, {
+        'ok': true,
+        'exit_code': 0,
+        'stdout': 'done',
+        'title': 'Tick loop',
+      });
+      await flushTimers();
+      expect(app.thread.messages, hasLength(2));
+      expect(app.thread.messages.last.text,
+          '[background command] Tick loop finished, exit 0');
     });
   });
 
@@ -598,6 +661,72 @@ void main() {
     });
   });
 
+  group('streamed timeout backgrounding', () {
+    const timeoutMap = {
+      'ok': false,
+      'error':
+          'Timed out after 90s. The command may still be running in Termux.',
+    };
+
+    test('a streamed timeout returns the backgrounded ack, not an error',
+        () async {
+      heldBridge = Completer<Map<String, dynamic>>();
+      final detach = Completer<int?>();
+      final pending = runCommand(
+        {'command': 'sleep 900', 'timeout_s': 90, 'title': 'Tick loop'},
+        detach: detach,
+      );
+      await Future<void>.delayed(Duration.zero);
+      heldBridge!.complete({...timeoutMap, 'jobId': 1001});
+      final result = await pending;
+
+      expect(result.isError, isFalse);
+      expect(
+        result.content,
+        "Command 'Tick loop' is still running in the background "
+        '(job 1001) after 90s. It was not killed. You will be shown a '
+        '[background command] finished note (title and exit code) when '
+        'it finishes; the full output appears in the command\'s transcript '
+        'row. Do not poll its log file, do not check ps for it, and do not '
+        're-run it; end your turn or continue other work.',
+      );
+      expect(runCommandArgs()['stream'], isTrue);
+      // The slot completed with the job id: the app flips the row to the
+      // backgrounded marker and the completion note lands.
+      expect(await detach.future, 1001);
+    });
+
+    test('a streamed timeout without a job id stays the generic error',
+        () async {
+      heldBridge = Completer<Map<String, dynamic>>();
+      final detach = Completer<int?>();
+      final pending = runCommand(
+        {'command': 'sleep 900', 'title': 'Tick loop'},
+        detach: detach,
+      );
+      await Future<void>.delayed(Duration.zero);
+      heldBridge!.complete(timeoutMap);
+      final result = await pending;
+
+      expect(result.isError, isTrue);
+      expect(result.content, contains('Timed out after 90s'));
+      expect(await detach.future, isNull);
+    });
+
+    test('a non-streamed timeout is still an error result', () async {
+      heldBridge = Completer<Map<String, dynamic>>();
+      final pending =
+          runCommand({'command': 'sleep 900', 'title': 'Tick loop'});
+      await Future<void>.delayed(Duration.zero);
+      heldBridge!.complete(timeoutMap);
+      final result = await pending;
+
+      expect(result.isError, isTrue);
+      expect(result.content, contains('Timed out after 90s'));
+      expect(runCommandArgs().containsKey('stream'), isFalse);
+    });
+  });
+
   testWidgets('the title heads the collapsed header and the expanded row',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
@@ -696,6 +825,43 @@ void main() {
     expect(find.textContaining('args'), findsNothing);
     // (The non-command side keeps its args line: covered by
     // inline_transcript_test's read_file row assertion.)
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a background-command note renders as an app-side row',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ListView(
+          children: [
+            MessageView(
+              message: ChatMessage(
+                id: 'note-1',
+                role: Role.assistant,
+                text: '[background command] Tick loop finished, exit 0',
+              ),
+            ),
+            MessageView(
+              message: ChatMessage(
+                id: 'reply-1',
+                role: Role.assistant,
+                text: 'The loop finished cleanly.',
+              ),
+            ),
+          ],
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    // The app note: bell icon, dim mono text, no bubble dressing. Exactly
+    // one icon in the tree — the model reply renders with none.
+    expect(find.byIcon(Icons.notifications_outlined), findsOneWidget);
+    final noteText =
+        tester.widget<Text>(find.textContaining('[background command]'));
+    expect(noteText.style?.color, kDim);
+    expect(find.text('The loop finished cleanly.'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

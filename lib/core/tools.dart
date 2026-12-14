@@ -2804,6 +2804,30 @@ List<ToolDef> buildTools(
             }
             return ToolResult.error('$bridgeFailure');
           }
+          // Streamed timeout is not a failure: the job stays registered in
+          // Termux, its row keeps streaming and a [background command]
+          // completion note (with the full output) arrives when it ends.
+          // The native side marks the job detached and names its id here;
+          // completing the slot with that id tells the app to flip the row
+          // to the backgrounded marker so the note and notification fire.
+          // An error reply would invite the model to poll ps or the log
+          // file instead of moving on.
+          final errorText = (bridgeValue['error'] as String? ?? '').trim();
+          final timedOutJobId = (bridgeValue['jobId'] as num?)?.toInt();
+          if (bridgeValue['ok'] != true &&
+              errorText.contains('Timed out') &&
+              timedOutJobId != null) {
+            if (!detach.isCompleted) detach.complete(timedOutJobId);
+            return ToolResult.ok(
+              "Command '$title' is still running in the background "
+              '(job $timedOutJobId) after ${timeoutSec}s. It was not killed. '
+              'You will be shown a [background command] finished note '
+              '(title and exit code) when it finishes; the full output '
+              'appears in the command\'s transcript row. Do not poll its '
+              'log file, do not check ps for it, and do not re-run it; '
+              'end your turn or continue other work.',
+            );
+          }
           // Bridge settled first: the streamed events carry the same result
           // to the transcript; release the app's slot reservation.
           if (!detach.isCompleted) detach.complete(null);

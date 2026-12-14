@@ -984,3 +984,18 @@ User's uncommitted fix, synced and verified:
   previously interleaved its ticks into the next job's preview tail.
   Phone-verified: collapsed single-line header, expanded ›, opened row
   with monotonic live tail and no args/marker. Host: 391 tests.
+- Streamed timeout = backgrounded, not failure. A streamed job that hits
+  its timeout keeps running; the tool returns a non-error ack (still
+  running, will wake you, do not poll ps/log or re-run), the job is marked
+  detached (notification + note on completion), and the prompt teaches the
+  mechanism. Root incident (main phone): a 90s timeout on a background-
+  throttled 1s loop made the model improvise 8 polling calls and paste the
+  full output into its final reply. The completion note now carries NO
+  output body (`[background command] <Title> finished, exit N` only; full
+  output lives in the tool row) and renders as a dim app-side note row.
+  Phone proofs (Poco): forced 15s timeout on a 45-tick loop — ack taken,
+  zero polling calls, bodyless titled note; timestamped-gap tests show no
+  throttle on Poco in either mode when switching apps (uniform ~1.04s),
+  so attached already matches detached there. Main-phone slowdown was
+  Termux-side standby throttling (Doze-whitelisted via adb; battery
+  "No restrictions" remains the user-side lever). Host: 397 tests.
