@@ -708,7 +708,8 @@ void main() {
     });
 
     test('a dangerous command goes through the permission gate', () async {
-      final result = await run('run_command', {'command': 'rm -rf /data/x'});
+      final result = await run('run_command',
+          {'command': 'rm -rf /data/x', 'title': 'Wipe data folder'});
       expect(confirms, hasLength(1));
       expect(confirms.single.title, contains('destructive'));
       expect(confirms.single.body, contains('rm -rf /data/x'));
@@ -721,14 +722,15 @@ void main() {
 
     test('cancelling at the gate keeps the shell silent', () async {
       confirmAnswer = false;
-      final result = await run('run_command', {'command': 'reboot'});
+      final result = await run(
+          'run_command', {'command': 'reboot', 'title': 'Reboot phone'});
       expect(result.content, contains('Cancelled by the user'));
       expect(deviceCalls.where((c) => c.method == 'runCommand'), isEmpty);
     });
 
     test('unrestricted mode runs without asking', () async {
-      final result = await run(
-          'run_command', {'command': 'sudo rm -rf x'},
+      final result = await run('run_command',
+          {'command': 'sudo rm -rf x', 'title': 'Remove folder'},
           settings: Settings(permissionMode: PermissionMode.unrestricted));
       expect(confirms, isEmpty);
       expect(result.isError, isFalse);
@@ -738,7 +740,8 @@ void main() {
     test('renders a failed run as an error with the exit code', () async {
       deviceReply = (_, __) =>
           {'ok': false, 'exit_code': 2, 'stdout': '', 'stderr': 'no such file'};
-      final result = await run('run_command', {'command': 'ls /nope'});
+      final result = await run(
+          'run_command', {'command': 'ls /nope', 'title': 'List missing path'});
       expect(result.isError, isTrue);
       expect(result.content, contains('exit: 2'));
       expect(result.content, contains('no such file'));

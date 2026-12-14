@@ -334,6 +334,7 @@ object DeviceBridge {
                 strArg(args, "workdir").ifBlank { null },
                 intArg(args, "timeoutSec", 120),
                 boolArg(args, "stream", false),
+                strArg(args, "title", ""),
             )
 
             // Marks a streamed job detached; the run keeps going in Termux and

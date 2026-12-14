@@ -222,7 +222,8 @@ void main() {
       server.queue.addAll([
         for (var i = 1; i <= 6; i++)
           ScriptedTurn(toolCalls: [
-            call('call_$i', 'run_command', '{"command":"echo probe"}'),
+            call('call_$i', 'run_command',
+                '{"command":"echo probe","title":"Probe shell"}'),
           ]),
       ]);
       final appended = <ChatMessage>[];
@@ -498,7 +499,8 @@ void main() {
     test('a declined run_command never reaches the bridge', () async {
       server.queue.addAll([
         ScriptedTurn(toolCalls: [
-          call('c1', 'run_command', '{"command":"rm -rf /data"}'),
+          call('c1', 'run_command',
+              '{"command":"rm -rf /data","title":"Wipe data"}'),
         ]),
         ScriptedTurn(text: 'understood'),
       ]);
@@ -656,7 +658,7 @@ void main() {
     test('a refused step is never recorded into a macro', () async {
       server.queue.addAll([
         ScriptedTurn(toolCalls: [
-          call('c1', 'run_command', '{"command":"echo hi"}'),
+          call('c1', 'run_command', '{"command":"echo hi","title":"Echo test"}'),
         ]),
         ScriptedTurn(toolCalls: [
           call('c2', 'save_macro', '{"name":"nope"}'),

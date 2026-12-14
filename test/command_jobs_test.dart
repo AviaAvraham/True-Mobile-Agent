@@ -8,13 +8,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_agent/core/models.dart';
+import 'package:mobile_agent/core/permissions.dart';
 import 'package:mobile_agent/core/settings.dart';
 import 'package:mobile_agent/core/store.dart';
 import 'package:mobile_agent/core/tools.dart';
 import 'package:mobile_agent/state/app_state.dart';
+import 'package:mobile_agent/ui/widgets.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -53,16 +56,17 @@ void main() {
   Map<String, dynamic> runCommandArgs() =>
       deviceCalls.singleWhere((c) => c.method == 'runCommand').args;
 
-  ToolContext makeCtx({Completer<int?>? detach}) => ToolContext(
-        settings: Settings(),
+  ToolContext makeCtx({Completer<int?>? detach, Settings? settings}) =>
+      ToolContext(
+        settings: settings ?? Settings(),
         confirm: (title, body) async => true,
         storageRoot: Directory.systemTemp.path,
       )..commandDetach = detach;
 
   Future<ToolResult> runCommand(Map<String, dynamic> args,
-          {Completer<int?>? detach}) =>
+          {Completer<int?>? detach, Settings? settings}) =>
       {for (final tool in buildTools()) tool.name: tool}['run_command']!
-          .run(args, makeCtx(detach: detach));
+          .run(args, makeCtx(detach: detach, settings: settings));
 
   group('toolJobId persistence', () {
     test('round trips through json and back', () {
@@ -129,7 +133,8 @@ void main() {
 
     test('canMoveToBackground appears at 10s on a live streamed row', () {
       final base = DateTime(2026, 12, 14, 10);
-      ChatMessage row(String text, {int? jobId, Duration age = Duration.zero}) =>
+      ChatMessage row(String text,
+              {int? jobId, Duration age = Duration.zero}) =>
           ChatMessage(
             id: 'r',
             role: Role.tool,
@@ -208,7 +213,9 @@ void main() {
     test('completing the slot returns the backgrounded ack at once', () async {
       heldBridge = Completer<Map<String, dynamic>>();
       final detach = Completer<int?>();
-      final pending = runCommand({'command': 'sleep 60'}, detach: detach);
+      final pending = runCommand(
+          {'command': 'sleep 60', 'title': 'Long sleep probe'},
+          detach: detach);
       // Let the tool arm both listeners before detaching.
       await Future<void>.delayed(Duration.zero);
       detach.complete(1001);
@@ -226,7 +233,9 @@ void main() {
 
     test('bridge settling first completes the slot with null', () async {
       final detach = Completer<int?>();
-      final result = await runCommand({'command': 'echo hi'}, detach: detach);
+      final result = await runCommand(
+          {'command': 'echo hi', 'title': 'Echo test'},
+          detach: detach);
       expect(result.isError, isFalse);
       expect(result.content, contains('exit: 0'));
       expect(result.content, contains('stdout:\nout'));
@@ -236,7 +245,8 @@ void main() {
     });
 
     test('without a slot the plain pre-streaming call is kept', () async {
-      final result = await runCommand({'command': 'echo hi'});
+      final result =
+          await runCommand({'command': 'echo hi', 'title': 'Echo test'});
       expect(result.isError, isFalse);
       expect(result.content, contains('exit: 0'));
       // No stream flag on the wire at all.
@@ -364,5 +374,257 @@ void main() {
       expect(
           deviceCalls.where((c) => c.method == 'detachCommand'), hasLength(1));
     });
+
+    test('the backgrounded done-note names the command', () async {
+      app.running = true;
+      addRunningRow('row5');
+      app.beginCommand('row5');
+      app.onTermuxStarted(1005);
+      await app.backgroundCommand(1005);
+      await app.onTermuxDone(1005, {
+        'ok': true,
+        'exit_code': 0,
+        'stdout': 'done',
+        'title': 'Install packaging',
+      });
+      await flushTimers();
+      expect(
+        app.thread.messages.last.text,
+        startsWith('[background command] Install packaging finished, exit 0'),
+      );
+      // And a title-less payload keeps today's wording.
+      app.running = true;
+      addRunningRow('row6');
+      app.beginCommand('row6');
+      app.onTermuxStarted(1006);
+      await app.backgroundCommand(1006);
+      await app.onTermuxDone(1006, {'ok': true, 'exit_code': 1, 'stdout': ''});
+      await flushTimers();
+      expect(app.thread.messages.last.text,
+          startsWith('[background command] finished, exit 1'));
+    });
+  });
+
+  group('commandPreviewLines', () {
+    test('strips either marker and keeps the newest lines', () {
+      expect(
+        commandPreviewLines('running…\nline1\nline2\nline3\nline4\n'),
+        ['line2', 'line3', 'line4'],
+      );
+      expect(
+        commandPreviewLines('running in background…\nstep 1\nstep 2'),
+        ['step 1', 'step 2'],
+      );
+      expect(
+        commandPreviewLines('running…\na\nb\nc\nd\n', 2),
+        ['c', 'd'],
+      );
+    });
+
+    test('fewer than three lines keeps them all', () {
+      expect(commandPreviewLines('running…\nonly\n'), ['only']);
+      expect(commandPreviewLines('running…\ntwo\nlines'), ['two', 'lines']);
+    });
+
+    test('a bare marker or empty text has no preview', () {
+      expect(commandPreviewLines('running…'), []);
+      expect(commandPreviewLines('running in background…'), []);
+      expect(commandPreviewLines('running…\n\n\n'), []);
+      expect(commandPreviewLines(''), []);
+      expect(commandPreviewLines('   \n  \n'), []);
+    });
+
+    test('ordinary output is never stripped, only a first-line marker is', () {
+      // No marker: every line is output, capped to the newest three.
+      expect(
+        commandPreviewLines('exit: 0\nstdout:\nok\n'),
+        ['exit: 0', 'stdout:', 'ok'],
+      );
+      // The word "running" mid-text is just output.
+      expect(
+        commandPreviewLines('running the app\nstill running\n'),
+        ['running the app', 'still running'],
+      );
+      // With a marker, only the marker line goes.
+      expect(
+        commandPreviewLines('running…\nrunning the app\n'),
+        ['running the app'],
+      );
+    });
+  });
+
+  testWidgets('a live command group shows the tail preview while collapsed',
+      (tester) async {
+    var backgrounded = 0;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'c1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolArgs: '{"command": "sleep 30"}',
+              toolJobId: 1001,
+              text: 'running…\nbuilding step 2\nbuilding step 3\nalmost done\n',
+              createdAt: DateTime.now().subtract(const Duration(seconds: 30)),
+            ),
+          ],
+          onBackgroundCommand: (_) => backgrounded++,
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+
+    // Newest three lines, visible without any tap; no marker word, no args.
+    expect(find.text('building step 2'), findsOneWidget);
+    expect(find.text('building step 3'), findsOneWidget);
+    expect(find.text('almost done'), findsOneWidget);
+    expect(find.text('building step 1'), findsNothing);
+    expect(find.textContaining('running'), findsNothing);
+    expect(find.textContaining('args'), findsNothing);
+
+    // The badge offers backgrounding from the preview itself and the tap
+    // reaches the host.
+    final button = find.byTooltip('Move to background');
+    expect(button, findsOneWidget);
+    await tester.tap(button);
+    expect(backgrounded, 1);
+
+    // Unmount so the badge's ticker is cancelled before the test ends.
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a backgrounded command keeps its preview without the button',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'c1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolJobId: 1001,
+              text: 'running in background…\nstill working\n',
+              createdAt: DateTime.now().subtract(const Duration(seconds: 60)),
+            ),
+          ],
+          onBackgroundCommand: (_) => fail('already backgrounded'),
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    expect(find.text('still working'), findsOneWidget);
+    expect(find.textContaining('running'), findsNothing);
+    expect(find.byTooltip('Move to background'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a finished command shows no preview block', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'c1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolArgs: '{"command": "echo hi"}',
+              text: 'exit: 0\nstdout:\nhi',
+            ),
+          ],
+          onBackgroundCommand: (_) {},
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    // Collapsed group line only: no preview, no elapsed, no badge.
+    expect(find.text('+ 1 command'), findsOneWidget);
+    expect(find.textContaining('hi'), findsNothing);
+    expect(find.byTooltip('Move to background'), findsNothing);
+  });
+
+  group('run_command title', () {
+    test('missing or blank title errors before the bridge', () async {
+      final missing = await runCommand({'command': 'echo hi'});
+      expect(missing.isError, isTrue);
+      expect(missing.content, contains('title is required'));
+      final blank = await runCommand({'command': 'echo hi', 'title': '   '});
+      expect(blank.isError, isTrue);
+      expect(blank.content, contains('title is required'));
+      expect(deviceCalls.where((c) => c.method == 'runCommand'), isEmpty);
+    });
+
+    test('the title reaches the classifier action and the bridge', () async {
+      // Auto mode routes the action through the classifier seam; capture
+      // exactly what the gate sent it.
+      String? classified;
+      PermissionGate.classifierOverride = (settings, action) async {
+        classified = action;
+        return CommandVerdict.safe;
+      };
+      try {
+        final result = await runCommand(
+          {'command': 'ls -la', 'title': 'List build files'},
+          settings: Settings(permissionMode: PermissionMode.auto),
+        );
+        expect(result.isError, isFalse);
+        expect(classified, 'Termux shell command: List build files: ls -la');
+        expect(runCommandArgs()['title'], 'List build files');
+      } finally {
+        PermissionGate.classifierOverride = null;
+      }
+    });
+
+    test('commandTitleFromArgs round-trips with a missing-key fallback', () {
+      expect(
+        commandTitleFromArgs('{"command":"x","title":"Install packaging"}'),
+        'Install packaging',
+      );
+      expect(commandTitleFromArgs('{"command":"x"}'), isNull);
+      expect(commandTitleFromArgs('{"command":"x","title":"   "}'), isNull);
+      expect(commandTitleFromArgs(null), isNull);
+      expect(commandTitleFromArgs('not json'), isNull);
+    });
+  });
+
+  testWidgets('the command title heads the preview and the row',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'c1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolArgs: '{"command": "sleep 30", "title": "Install packaging"}',
+              toolJobId: 1001,
+              text: 'running…\ndownloading\n',
+              createdAt: DateTime.now().subtract(const Duration(seconds: 30)),
+            ),
+          ],
+          onBackgroundCommand: (_) {},
+        ),
+      ),
+    ));
+    await tester.pump();
+
+    // Collapsed: the title heads the preview block above the tail.
+    expect(find.text('Install packaging'), findsOneWidget);
+    expect(find.text('downloading'), findsOneWidget);
+
+    await tester.tap(find.text('+ 1 command'));
+    await tester.pump(const Duration(milliseconds: 50));
+    // Expanded: the row heading is the title, not the generic word.
+    expect(find.text('Install packaging'), findsOneWidget);
+    expect(find.text('Command'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

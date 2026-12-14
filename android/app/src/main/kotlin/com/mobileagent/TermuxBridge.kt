@@ -51,6 +51,7 @@ object TermuxBridge {
     class Job(
         val id: Int,
         val command: String,
+        val title: String,
         val future: CompletableFuture<Map<String, Any?>>,
         val logFile: File,
         val startMs: Long,
@@ -105,6 +106,7 @@ object TermuxBridge {
         workdir: String?,
         timeoutSec: Int,
         stream: Boolean,
+        title: String,
     ): Map<String, Any?> {
         if (command.isBlank()) return mapOf("ok" to false, "error" to "command is required")
         if (!installed(context)) {
@@ -139,7 +141,7 @@ object TermuxBridge {
                         if (file.exists() || file.createNewFile()) {
                             file.setWritable(true, false)
                             file.setReadable(true, false)
-                            Job(id, command, future, file, System.currentTimeMillis(), context.applicationContext)
+                            Job(id, command, title, future, file, System.currentTimeMillis(), context.applicationContext)
                         } else {
                             null
                         }
@@ -325,7 +327,8 @@ object TermuxBridge {
         }
         val result = resultOf(bundle) ?: noResultError()
         job.future.complete(result)
-        emit("termuxDone", mapOf("jobId" to id) + result)
+        // The title rides along so the Dart completion note can name the job.
+        emit("termuxDone", mapOf("jobId" to id, "title" to job.title) + result)
         try {
             job.logFile.delete()
         } catch (_: Throwable) {
@@ -404,7 +407,13 @@ object TermuxBridge {
                 Notification.Builder(context)
             }
             val exit = result["exit_code"] ?: "?"
-            val label = job.command.lineSequence().firstOrNull()?.take(80) ?: ""
+            // The command's own short title when it carried one; the command
+            // line otherwise.
+            val label = if (job.title.isBlank()) {
+                job.command.lineSequence().firstOrNull()?.take(80) ?: ""
+            } else {
+                job.title
+            }
             manager.notify(
                 job.id,
                 builder

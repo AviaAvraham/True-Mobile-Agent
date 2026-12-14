@@ -396,6 +396,7 @@ class Device {
     String? workdir,
     int timeoutSec = 120,
     bool stream = false,
+    String? title,
   }) async =>
       Map<String, dynamic>.from(
         await _call('runCommand', {
@@ -404,6 +405,8 @@ class Device {
           'timeoutSec': timeoutSec,
           // Absent = plain run, byte-identical to the pre-streaming protocol.
           if (stream) 'stream': true,
+          // Short label for the live preview and the completion note.
+          if (title != null && title.isNotEmpty) 'title': title,
         }) as Map,
       );
 

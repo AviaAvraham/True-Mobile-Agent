@@ -2699,25 +2699,34 @@ List<ToolDef> buildTools(
           'Gives you python3, pip, git, gcc, ffmpeg, unzip, sqlite3 and the Android build tools. '
           'Returns stdout, stderr and the exit code. Needs Termux installed with allow-external-apps=true. '
           'Output streams into the chat while the command runs; if the user moves it to the '
-          'background, the tool returns at once and the completion note is added to the chat later.',
+          'background, the tool returns at once and the completion note is added to the chat later. '
+          'Every call needs a short title (3-6 words, e.g. "Install packaging"): it heads the '
+          'live output in the chat and the completion note.',
       destructive: true,
       parameters: _obj({
         'command': _str('Shell command, run with bash -lc'),
+        'title': _str('Short label, 3-6 words, shown while it runs'),
         'workdir': _str('Working directory inside Termux, default ~'),
         'timeout_s':
             _int('Seconds to wait, default 120, max 900', min: 5, max: 900),
       }, [
-        'command'
+        'command',
+        'title'
       ]),
       run: (args, ctx) async {
         final writeGuard = _writeGuard(ctx);
         if (writeGuard != null) return writeGuard;
         final command = (args['command'] as String).trim();
         if (command.isEmpty) return ToolResult.error('command is required');
+        final title = (args['title'] as String?)?.trim() ?? '';
+        if (title.isEmpty) {
+          return ToolResult.error(
+              'title is required: give a short label for this command');
+        }
         final flagged = isDangerousCommand(command);
         final mustAsk = await PermissionGate.shouldAsk(
           ctx.settings,
-          'Termux shell command: $command',
+          'Termux shell command: $title: $command',
           flaggedByPattern: flagged,
           hardFlagged: flagged,
           isCancelled: ctx.isCancelled,
@@ -2745,7 +2754,7 @@ List<ToolDef> buildTools(
             // No detach plumbing (tests, self-test, macro replays): the
             // plain bridge call, exactly the pre-streaming behaviour.
             final result = await Device.runCommand(command,
-                workdir: workdir, timeoutSec: timeoutSec);
+                workdir: workdir, timeoutSec: timeoutSec, title: title);
             return commandToolResult(result);
           }
           // Streamed run: the bridge future and the user's Move-to-background
@@ -2758,7 +2767,10 @@ List<ToolDef> buildTools(
           int? detachedJobId;
           unawaited(
             Device.runCommand(command,
-                    workdir: workdir, timeoutSec: timeoutSec, stream: true)
+                    workdir: workdir,
+                    timeoutSec: timeoutSec,
+                    stream: true,
+                    title: title)
                 .then(
               (value) {
                 bridgeValue = value;

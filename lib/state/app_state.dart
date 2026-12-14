@@ -199,13 +199,16 @@ class AppState extends ChangeNotifier {
       );
       if (job.detached) {
         final exit = result['exit_code'];
+        final title = (result['title'] as String? ?? '').trim();
         final tail = job.tail.length > 3000
             ? job.tail.substring(job.tail.length - 3000)
             : job.tail;
         job.thread.messages.add(ChatMessage(
           id: _newId(),
           role: Role.assistant,
-          text: '[background command] finished, exit $exit\n$tail',
+          text: title.isEmpty
+              ? '[background command] finished, exit $exit\n$tail'
+              : '[background command] $title finished, exit $exit\n$tail',
         ));
       }
     }

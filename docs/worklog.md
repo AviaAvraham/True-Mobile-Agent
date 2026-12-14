@@ -964,3 +964,13 @@ User's uncommitted fix, synced and verified:
   polling ("still waiting for the background loop") instead of ending its
   turn; the done-note could state completion is final. Left as a TODO.
 - Host: analyze clean, 377 tests (16 new in test/command_jobs_test.dart).
+- Follow-up same day: the preview is now always-visible while a command
+  runs (collapsed group shows title header + last 3 output lines + elapsed
+  + background button; no "running" marker text rendered anywhere), and
+  `run_command` takes a mandatory `title` (schema-required + Dart guard).
+  Title sources: preview/row heading (parsed from toolArgs), background
+  notification body and done-note (`[background command] <title> finished`),
+  and the classifier action string (`Termux shell command: <title>: <cmd>`).
+  Phone-verified on Poco: collapsed preview at 34 s unread, detach tapped
+  from the collapsed preview, classifier log line carries the title, shade
+  notification reads "exit 0 · Tick loop test". Host: 389 tests.

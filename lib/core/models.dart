@@ -311,6 +311,44 @@ bool isRunningText(String text) {
 bool isBackgroundedText(String text) =>
     text.split('\n').first.trim() == backgroundedRowText;
 
+/// Visible preview of a live streamed command: the tail with its marker line
+/// stripped, trailing blank lines dropped, the newest [maxLines] kept.
+/// Empty when nothing has been output yet. Display-side only — the sentinel
+/// text itself is never rewritten (running detection, history filtering and
+/// stop logic all depend on it), and only a first-line marker is stripped:
+/// ordinary output that merely mentions running is kept verbatim.
+List<String> commandPreviewLines(String text, [int maxLines = 3]) {
+  var lines = text.split('\n');
+  final first = lines.first.trim();
+  if (first == runningRowText || first == backgroundedRowText) {
+    lines = lines.sublist(1);
+  }
+  while (lines.isNotEmpty && lines.last.trim().isEmpty) {
+    lines.removeLast();
+  }
+  if (lines.length > maxLines) {
+    lines = lines.sublist(lines.length - maxLines);
+  }
+  return lines;
+}
+
+/// The short label a run_command call carried in its arguments, or null when
+/// the row predates titles (or the args are not parseable). Pure: the UI uses
+/// it for the live preview header and the row heading.
+String? commandTitleFromArgs(String? args) {
+  if (args == null || args.trim().isEmpty) return null;
+  try {
+    final decoded = jsonDecode(args);
+    if (decoded is Map) {
+      final title = decoded['title'];
+      if (title is String && title.trim().isNotEmpty) {
+        return title.trim();
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 /// Elapsed label for a live row: `12s`, `1m05s`, `2h07m`.
 String formatElapsed(DateTime from, [DateTime? now]) {
   var seconds = (now ?? DateTime.now()).difference(from).inSeconds;

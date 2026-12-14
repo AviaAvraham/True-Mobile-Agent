@@ -109,6 +109,14 @@ class TurnActivity {
         TurnActivityKind.thought => 'Thought',
       };
 
+  /// Row heading: the command's short title when its arguments carried one,
+  /// else the generic kind label. Old rows keep their "Command" word.
+  String get heading => switch (kind) {
+        TurnActivityKind.command =>
+          commandTitleFromArgs(message.toolArgs) ?? kindLabel,
+        _ => kindLabel,
+      };
+
   IconData get icon => switch (kind) {
         // No brain glyph exists in Material; psychology is the closest.
         TurnActivityKind.tool => Icons.build_outlined,
@@ -301,6 +309,15 @@ String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
   return '+ ${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
 }
 
+/// Removes the live marker line from a streamed row's text: the display
+/// never shows the word "running". The sentinel itself stays in
+/// [ChatMessage.text] — only what is rendered is stripped.
+String _stripLiveMarker(String text) {
+  if (!isRunningText(text)) return text;
+  final lines = text.split('\n');
+  return lines.length <= 1 ? '' : lines.sublist(1).join('\n');
+}
+
 /// The expanded output of one tool call: the single renderer every detail
 /// view reuses. A running call shows its arguments only; a finished one
 /// shows arguments plus the full output, capped at [maxHeight] (about 40%
@@ -330,9 +347,10 @@ class ToolOutputBlock extends StatelessWidget {
     final argLine = args ?? message.toolArgs;
     // StartsWith, not equality: a streamed row carries its output tail.
     final running = isRunningText(output);
-    // While running, the text itself is the live preview (marker + output so
-    // far); the bare marker stays hidden exactly as before.
-    final showOutput = !running || output != runningRowText;
+    // A live row displays its streamed tail only, marker stripped (nothing
+    // until the first line arrives); finished rows show the full text.
+    final display = running ? _stripLiveMarker(output) : output;
+    final showOutput = display.trim().isNotEmpty;
     final showArgs = argLine != null && argLine.isNotEmpty && argLine != '{}';
     final cap = maxHeight ?? MediaQuery.sizeOf(context).height * 0.4;
     return Container(
@@ -359,7 +377,7 @@ class ToolOutputBlock extends StatelessWidget {
               if (showArgs) SizedBox(height: 8),
               if (showOutput)
                 Text(
-                  output,
+                  display,
                   style: kMono.copyWith(
                     color: message.isError ? kDanger : kText,
                     fontSize: 11.5,
@@ -511,6 +529,16 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
       }
       if (a.failed) failed++;
     }
+    // The live streamed command in this run, if any: its tail gets a
+    // default-visible preview under the group line, no expansion needed.
+    // (Non-command tools never stream, so their rows stay marker-only.)
+    TurnActivity? liveCommand;
+    for (final a in activities) {
+      if (a.kind == TurnActivityKind.command && isRunningText(a.message.text)) {
+        liveCommand = a;
+        break;
+      }
+    }
     final line =
         toolGroupLine(tools: tools, commands: commands, failed: failed);
     final expanded = _expanded;
@@ -571,6 +599,15 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
               ),
             ),
           ),
+          // Claude-code style: while a streamed command runs, its newest
+          // output lines show right under the group line — collapsed group,
+          // no taps. Hidden once expanded (the rows take over) and once the
+          // row settles.
+          if (liveCommand != null && !expanded)
+            _CommandPreview(
+              message: liveCommand.message,
+              onBackgroundCommand: widget.onBackgroundCommand,
+            ),
           if (expanded)
             Container(
               width: double.infinity,
@@ -600,7 +637,172 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
   }
 }
 
-class _TurnActivityRow extends StatefulWidget {
+/// Claude-code-style live preview under the group line: the newest output
+/// lines of the running command, visible without expanding, plus the
+/// shared elapsed/background badge. Nothing renders once the row settles.
+class _CommandPreview extends StatelessWidget {
+  const _CommandPreview({required this.message, this.onBackgroundCommand});
+
+  final ChatMessage message;
+  final void Function(int jobId)? onBackgroundCommand;
+
+  @override
+  Widget build(BuildContext context) {
+    final title = commandTitleFromArgs(message.toolArgs);
+    final lines = commandPreviewLines(message.text);
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(top: 4),
+      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
+      decoration: BoxDecoration(
+        color: kInk,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: kLine),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: lines.isEmpty && title == null
+                ? const SizedBox.shrink()
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // The command's own short title heads the preview;
+                      // old rows without one show the tail alone.
+                      if (title != null)
+                        Padding(
+                          padding: const EdgeInsets.only(bottom: 2),
+                          child: Text(
+                            title,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            softWrap: false,
+                            style: kMono.copyWith(
+                                fontSize: 11,
+                                color: kText,
+                                fontWeight: FontWeight.w600),
+                          ),
+                        ),
+                      // No marker word, no args JSON: just the tail.
+                      for (final line in lines)
+                        Text(
+                          line,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          softWrap: false,
+                          style:
+                              kMono.copyWith(fontSize: 11.5, color: kDim),
+                        ),
+                    ],
+                  ),
+          ),
+          _LiveCommandBadge(
+            message: message,
+            onBackgroundCommand: onBackgroundCommand,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Live elapsed label plus, once the offer threshold passes, the
+/// Move-to-background action. Owns the single 1s ticker that repaints it
+/// while the wrapped command row is live; both the collapsed group preview
+/// and the expanded activity row embed the same widget so the two never
+/// drift out of sync.
+class _LiveCommandBadge extends StatefulWidget {
+  const _LiveCommandBadge({
+    required this.message,
+    this.onBackgroundCommand,
+  });
+
+  final ChatMessage message;
+  final void Function(int jobId)? onBackgroundCommand;
+
+  @override
+  State<_LiveCommandBadge> createState() => _LiveCommandBadgeState();
+}
+
+class _LiveCommandBadgeState extends State<_LiveCommandBadge> {
+  Timer? _ticker;
+
+  @override
+  void initState() {
+    super.initState();
+    _syncTicker();
+  }
+
+  @override
+  void didUpdateWidget(_LiveCommandBadge oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // Message objects are rebuilt per frame; sync arming on every update
+    // rather than comparing old vs new.
+    _syncTicker();
+  }
+
+  @override
+  void dispose() {
+    _ticker?.cancel();
+    _ticker = null;
+    super.dispose();
+  }
+
+  /// One live command at a time exists in a run, so one ticker is all it
+  /// takes: it repaints the elapsed label until the row settles (then
+  /// disarms) and reveals the Move-to-background offer at 10s.
+  void _syncTicker() {
+    final need = isRunningText(widget.message.text);
+    if (need && _ticker == null) {
+      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() {});
+      });
+    } else if (!need && _ticker != null) {
+      _ticker?.cancel();
+      _ticker = null;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final message = widget.message;
+    if (!isRunningText(message.text)) return const SizedBox.shrink();
+    final now = DateTime.now();
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(
+          formatElapsed(message.createdAt, now),
+          style: kMono.copyWith(fontSize: 11, color: kDim),
+        ),
+        if (canMoveToBackground(message, now))
+          Padding(
+            padding: const EdgeInsets.only(left: 2),
+            child: SizedBox(
+              width: 30,
+              height: 30,
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                iconSize: 15,
+                visualDensity: VisualDensity.compact,
+                tooltip: 'Move to background',
+                onPressed: () {
+                  final jobId = message.toolJobId;
+                  if (jobId != null) {
+                    widget.onBackgroundCommand?.call(jobId);
+                  }
+                },
+                icon: const Icon(Icons.archive_outlined, color: kDim),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _TurnActivityRow extends StatelessWidget {
   const _TurnActivityRow({
     required this.activity,
     required this.open,
@@ -617,79 +819,29 @@ class _TurnActivityRow extends StatefulWidget {
   final void Function(int jobId)? onBackgroundCommand;
 
   @override
-  State<_TurnActivityRow> createState() => _TurnActivityRowState();
-}
-
-class _TurnActivityRowState extends State<_TurnActivityRow> {
-  Timer? _ticker;
-
-  @override
-  void initState() {
-    super.initState();
-    _syncTicker();
-  }
-
-  @override
-  void didUpdateWidget(_TurnActivityRow oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    // The message objects are rebuilt per frame; sync arming on every update
-    // rather than comparing old vs new.
-    _syncTicker();
-  }
-
-  @override
-  void dispose() {
-    _ticker?.cancel();
-    _ticker = null;
-    super.dispose();
-  }
-
-  /// One live tool/command row at a time exists in a run, so one 1s ticker
-  /// is all it takes: it repaints the elapsed label until the row settles
-  /// (then disarms) and reveals the Move-to-background offer at 10s.
-  void _syncTicker() {
-    final activity = widget.activity;
-    final need =
-        activity.kind != TurnActivityKind.thought && activity.running;
-    if (need && _ticker == null) {
-      _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-        if (mounted) setState(() {});
-      });
-    } else if (!need && _ticker != null) {
-      _ticker?.cancel();
-      _ticker = null;
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final activity = widget.activity;
+    final activity = this.activity;
     final message = activity.message;
     final failed = activity.failed;
     final running = activity.running;
-    final label = failed ? '${activity.kindLabel} failed' : activity.kindLabel;
+    final label = failed ? '${activity.heading} failed' : activity.heading;
     final isThought = activity.kind == TurnActivityKind.thought;
-    final now = DateTime.now();
-    final elapsed =
-        running && !isThought ? formatElapsed(message.createdAt, now) : null;
-    final canBackground =
-        running && !isThought && canMoveToBackground(message, now);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Row(
           children: [
             // The tappable row keeps its own semantics node; the trailing
-            // action must stay reachable outside the exclusion.
+            // badge must stay reachable outside the exclusion.
             Expanded(
               child: Semantics(
                 button: true,
                 label: '$label: ${activity.preview}',
-                onTap: widget.onToggle,
+                onTap: onToggle,
                 excludeSemantics: true,
                 child: InkWell(
                   borderRadius: BorderRadius.circular(8),
-                  onTap: widget.onToggle,
+                  onTap: onToggle,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 32),
                     child: Row(
@@ -705,22 +857,20 @@ class _TurnActivityRowState extends State<_TurnActivityRow> {
                                   color: failed ? kDanger : kDim),
                         ),
                         const SizedBox(width: 10),
-                        Text(
-                          label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: FontWeight.w600,
-                            color: failed ? kDanger : kText,
+                        // Flexible: a longer command title shrinks here
+                        // instead of pushing the preview out of the row.
+                        Flexible(
+                          child: Text(
+                            label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 12.5,
+                              fontWeight: FontWeight.w600,
+                              color: failed ? kDanger : kText,
+                            ),
                           ),
                         ),
-                        if (elapsed != null) ...[
-                          const SizedBox(width: 8),
-                          Text(
-                            elapsed,
-                            style: kMono.copyWith(
-                                fontSize: 11, color: kDim),
-                          ),
-                        ],
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
@@ -728,8 +878,7 @@ class _TurnActivityRowState extends State<_TurnActivityRow> {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             softWrap: false,
-                            style:
-                                kMono.copyWith(fontSize: 12, color: kDim),
+                            style: kMono.copyWith(fontSize: 12, color: kDim),
                           ),
                         ),
                       ],
@@ -738,30 +887,13 @@ class _TurnActivityRowState extends State<_TurnActivityRow> {
                 ),
               ),
             ),
-            if (canBackground)
-              Padding(
-                padding: const EdgeInsets.only(left: 2),
-                child: SizedBox(
-                  width: 30,
-                  height: 30,
-                  child: IconButton(
-                    padding: EdgeInsets.zero,
-                    iconSize: 15,
-                    visualDensity: VisualDensity.compact,
-                    tooltip: 'Move to background',
-                    onPressed: () {
-                      final jobId = message.toolJobId;
-                      if (jobId != null) {
-                        widget.onBackgroundCommand?.call(jobId);
-                      }
-                    },
-                    icon: const Icon(Icons.archive_outlined, color: kDim),
-                  ),
-                ),
-              ),
+            _LiveCommandBadge(
+              message: message,
+              onBackgroundCommand: onBackgroundCommand,
+            ),
           ],
         ),
-        if (widget.open)
+        if (open)
           ToolOutputBlock(
             message: message,
             text: isThought ? message.reasoning : null,
