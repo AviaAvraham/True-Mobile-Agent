@@ -157,7 +157,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('+ 1 command, 1 tool'), findsOneWidget);
-    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+    expect(find.byIcon(Icons.expand_more), findsOneWidget);
     // Collapsed by default: no rows visible.
     expect(find.text('Tool'), findsNothing);
     expect(find.text('Command'), findsNothing);
@@ -165,7 +165,7 @@ void main() {
     await tester.tap(find.text('+ 1 command, 1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.byIcon(Icons.expand_more), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
     expect(find.text('Tool'), findsOneWidget);
     expect(find.text('Command'), findsOneWidget);
     expect(find.byIcon(Icons.build_outlined), findsOneWidget);
@@ -251,7 +251,9 @@ void main() {
     // No RenderFlex overflow at 220 px.
     expect(tester.takeException(), isNull);
     final preview = tester.widget<Text>(find.textContaining('flutter build'));
-    expect(preview.maxLines, 1);
+    // Command rows may show two lines (multi-line commands are capped at
+    // their first two); a single-line command still renders as one.
+    expect(preview.maxLines, 2);
     expect(preview.overflow, TextOverflow.ellipsis);
     expect(preview.softWrap, isFalse);
   });

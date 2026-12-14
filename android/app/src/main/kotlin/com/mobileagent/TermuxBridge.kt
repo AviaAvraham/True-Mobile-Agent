@@ -137,11 +137,18 @@ object TermuxBridge {
                     // below), so nothing here is allowed to fail the run.
                     dir.setWritable(true, false)
                     dir.setReadable(true, false)
-                    File(dir, "job-$id.log").let { file ->
+                    // The name must be unique across app processes: ids
+                    // restart at 1000 in each one, so a stale orphan loop in
+                    // Termux (process died mid-run, tee still appending)
+                    // must never share a file with a fresh job — the new
+                    // poller would replay the orphan's output into the
+                    // preview. startMs makes the name unique per launch.
+                    val startMs = System.currentTimeMillis()
+                    File(dir, "job-$id-$startMs.log").let { file ->
                         if (file.exists() || file.createNewFile()) {
                             file.setWritable(true, false)
                             file.setReadable(true, false)
-                            Job(id, command, title, future, file, System.currentTimeMillis(), context.applicationContext)
+                            Job(id, command, title, future, file, startMs, context.applicationContext)
                         } else {
                             null
                         }

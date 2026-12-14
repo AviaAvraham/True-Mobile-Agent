@@ -453,7 +453,7 @@ void main() {
     });
   });
 
-  testWidgets('a live command group shows the tail preview while collapsed',
+  testWidgets('a collapsed live command is one header line with no block',
       (tester) async {
     var backgrounded = 0;
     await tester.pumpWidget(MaterialApp(
@@ -461,10 +461,10 @@ void main() {
         body: ToolActivityGroup(
           calls: [
             ChatMessage(
-              id: 'c1',
+              id: 'live-1',
               role: Role.tool,
               toolName: 'run_command',
-              toolArgs: '{"command": "sleep 30"}',
+              toolArgs: '{"command": "sleep 30", "title": "Install packaging"}',
               toolJobId: 1001,
               text: 'running…\nbuilding step 2\nbuilding step 3\nalmost done\n',
               createdAt: DateTime.now().subtract(const Duration(seconds: 30)),
@@ -477,16 +477,19 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
 
-    // Newest three lines, visible without any tap; no marker word, no args.
-    expect(find.text('building step 2'), findsOneWidget);
-    expect(find.text('building step 3'), findsOneWidget);
-    expect(find.text('almost done'), findsOneWidget);
-    expect(find.text('building step 1'), findsNothing);
+    // One collapsed header line: title + first output line, not the counts.
+    expect(find.textContaining('Install packaging · building step 2'),
+        findsOneWidget);
+    expect(find.text('+ 1 command'), findsNothing);
+    // No preview block under it: only the first line shows, never the rest.
+    expect(find.text('building step 3'), findsNothing);
+    expect(find.text('almost done'), findsNothing);
     expect(find.textContaining('running'), findsNothing);
     expect(find.textContaining('args'), findsNothing);
+    // Elapsed rides the header's trailing edge.
+    expect(find.text('30s'), findsOneWidget);
 
-    // The badge offers backgrounding from the preview itself and the tap
-    // reaches the host.
+    // Backgrounding works straight from the collapsed header.
     final button = find.byTooltip('Move to background');
     expect(button, findsOneWidget);
     await tester.tap(button);
@@ -496,16 +499,17 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('a backgrounded command keeps its preview without the button',
+  testWidgets('a backgrounded command keeps the single header line, no button',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ToolActivityGroup(
           calls: [
             ChatMessage(
-              id: 'c1',
+              id: 'bg-1',
               role: Role.tool,
               toolName: 'run_command',
+              toolArgs: '{"command": "sleep 30", "title": "Long loop"}',
               toolJobId: 1001,
               text: 'running in background…\nstill working\n',
               createdAt: DateTime.now().subtract(const Duration(seconds: 60)),
@@ -517,9 +521,10 @@ void main() {
     ));
     await tester.pump();
 
-    expect(find.text('still working'), findsOneWidget);
+    expect(find.textContaining('Long loop · still working'), findsOneWidget);
     expect(find.textContaining('running'), findsNothing);
     expect(find.byTooltip('Move to background'), findsNothing);
+    expect(find.text('1m00s'), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -530,7 +535,7 @@ void main() {
         body: ToolActivityGroup(
           calls: [
             ChatMessage(
-              id: 'c1',
+              id: 'fin-1',
               role: Role.tool,
               toolName: 'run_command',
               toolArgs: '{"command": "echo hi"}',
@@ -593,14 +598,14 @@ void main() {
     });
   });
 
-  testWidgets('the command title heads the preview and the row',
+  testWidgets('the title heads the collapsed header and the expanded row',
       (tester) async {
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
         body: ToolActivityGroup(
           calls: [
             ChatMessage(
-              id: 'c1',
+              id: 'title-1',
               role: Role.tool,
               toolName: 'run_command',
               toolArgs: '{"command": "sleep 30", "title": "Install packaging"}',
@@ -615,15 +620,82 @@ void main() {
     ));
     await tester.pump();
 
-    // Collapsed: the title heads the preview block above the tail.
-    expect(find.text('Install packaging'), findsOneWidget);
-    expect(find.text('downloading'), findsOneWidget);
+    // Collapsed: one header line, title joined with the first output.
+    expect(
+        find.textContaining('Install packaging · downloading'), findsOneWidget);
+    expect(find.text('Install packaging'), findsNothing);
 
-    await tester.tap(find.text('+ 1 command'));
+    // Expanded: the title becomes the row heading, not the generic word.
+    await tester.tap(find.textContaining('Install packaging'));
     await tester.pump(const Duration(milliseconds: 50));
-    // Expanded: the row heading is the title, not the generic word.
     expect(find.text('Install packaging'), findsOneWidget);
     expect(find.text('Command'), findsNothing);
+    // The command itself shows here, and only here.
+    expect(find.textContaining('sleep 30'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('the expanded row caps the command at its first two lines',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'caps-1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolArgs:
+                  '{"command": "echo one\\necho two\\necho three", "title": "Tick loop"}',
+              text: 'exit: 0',
+            ),
+          ],
+          onBackgroundCommand: (_) {},
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.text('+ 1 command'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    final multi = tester.widget<Text>(find.textContaining('echo one'));
+    expect(multi.data, 'echo one\necho two…');
+    expect(multi.maxLines, 2);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an opened command row shows output without an args line',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: ToolActivityGroup(
+          calls: [
+            ChatMessage(
+              id: 'open-1',
+              role: Role.tool,
+              toolName: 'run_command',
+              toolArgs: '{"command": "echo hi", "title": "Echo test"}',
+              text: 'exit: 0\nstdout:\nhi',
+            ),
+          ],
+          onBackgroundCommand: (_) {},
+        ),
+      ),
+    ));
+    await tester.pump();
+    await tester.tap(find.text('+ 1 command'));
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.text('Echo test'));
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byType(ToolOutputBlock), findsOneWidget);
+    expect(find.textContaining('stdout:'), findsOneWidget);
+    // No args JSON line for commands — the output is the block.
+    expect(find.textContaining('args'), findsNothing);
+    // (The non-command side keeps its args line: covered by
+    // inline_transcript_test's read_file row assertion.)
 
     await tester.pumpWidget(const SizedBox.shrink());
   });

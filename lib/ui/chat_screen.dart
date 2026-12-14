@@ -18,6 +18,12 @@ import 'theme.dart';
 import 'usage_screen.dart';
 import 'widgets.dart';
 
+/// The status the agent loop sets while run_command executes — the tool
+/// name with underscores as spaces (agent.dart's setStatus). Its group
+/// header already shows the live state (spinner, title, elapsed), so no
+/// trailing status row renders for it. Keep in sync if the tool is renamed.
+const _runCommandStatus = 'run command';
+
 class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key});
 
@@ -433,8 +439,15 @@ class _ChatScreenState extends State<ChatScreen> {
                           padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
                           // Live status ("thinking" / current tool) rides as
                           // the trailing transcript row, inline with the
-                          // text — not pinned above the composer.
-                          itemCount: entries.length + (app.running ? 1 : 0),
+                          // text — not pinned above the composer. A live
+                          // run_command's group header already carries the
+                          // state (spinner + title + elapsed), so its status
+                          // row is dropped instead of saying it twice.
+                          itemCount: entries.length +
+                              ((app.running &&
+                                      app.status != _runCommandStatus)
+                                  ? 1
+                                  : 0),
                           itemBuilder: (context, index) {
                             if (index >= entries.length) {
                               return _StatusLine(status: app.status);

@@ -318,6 +318,25 @@ String _stripLiveMarker(String text) {
   return lines.length <= 1 ? '' : lines.sublist(1).join('\n');
 }
 
+/// First non-empty output line of a live command row, marker stripped —
+/// the collapsed header's live snippet. Null before any output exists.
+String? _firstOutputLine(String text) {
+  if (!isRunningText(text)) return null;
+  for (final line in _stripLiveMarker(text).split('\n')) {
+    final clean = line.trim();
+    if (clean.isNotEmpty) return clean;
+  }
+  return null;
+}
+
+/// First [max] lines of a multi-line command, with an ellipsis when more
+/// follow; text with [max] lines or fewer comes back trimmed only.
+String _firstLines(String text, int max) {
+  final lines = text.split('\n');
+  if (lines.length <= max) return text.trim();
+  return '${lines.take(max).join('\n').trimRight()}…';
+}
+
 /// The expanded output of one tool call: the single renderer every detail
 /// view reuses. A running call shows its arguments only; a finished one
 /// shows arguments plus the full output, capped at [maxHeight] (about 40%
@@ -529,9 +548,8 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
       }
       if (a.failed) failed++;
     }
-    // The live streamed command in this run, if any: its tail gets a
-    // default-visible preview under the group line, no expansion needed.
-    // (Non-command tools never stream, so their rows stay marker-only.)
+    // The live streamed command in this run, if any. (Non-command tools
+    // never stream, so their rows stay marker-only.)
     TurnActivity? liveCommand;
     for (final a in activities) {
       if (a.kind == TurnActivityKind.command && isRunningText(a.message.text)) {
@@ -539,9 +557,21 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
         break;
       }
     }
+    final liveTitle =
+        liveCommand == null ? null : commandTitleFromArgs(liveCommand.message.toolArgs);
+    final liveFirstLine =
+        liveCommand == null ? null : _firstOutputLine(liveCommand.message.text);
     final line =
         toolGroupLine(tools: tools, commands: commands, failed: failed);
     final expanded = _expanded;
+    // Collapsed live header: the command's title plus its first output
+    // line, one row, instead of the counts — the expanded rows carry the
+    // command itself. Legacy rows (no title) keep the counts line.
+    final useLiveHeader =
+        liveCommand != null && !expanded && liveTitle != null;
+    final headerLabel = useLiveHeader
+        ? (liveFirstLine == null ? liveTitle : '$liveTitle · $liveFirstLine')
+        : line;
     final failedSpan = failed > 0
         ? <InlineSpan>[
             const TextSpan(text: ' · '),
@@ -555,62 +585,89 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Semantics(
-            button: true,
-            label: '$line, ${expanded ? 'expanded' : 'collapsed'}',
-            onTap: _toggle,
-            excludeSemantics: true,
-            child: InkWell(
-              borderRadius: BorderRadius.circular(6),
-              onTap: _toggle,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 28),
-                child: Row(
-                  children: [
-                    if (_live) ...[
-                      SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 1.3, color: kAccent),
-                      ),
-                      const SizedBox(width: 8),
-                    ],
-                    Expanded(
-                      child: Text.rich(
-                        TextSpan(
-                          style: const TextStyle(fontSize: 13, color: kDim),
-                          children: [
-                            TextSpan(
-                                text: toolGroupLine(
-                                    tools: tools, commands: commands)),
-                            ...failedSpan,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 28),
+            child: Row(
+              children: [
+                // The tappable line keeps its own semantics node; the
+                // trailing badge must stay reachable outside the exclusion.
+                Expanded(
+                  child: Semantics(
+                    button: true,
+                    label: '$headerLabel, ${expanded ? 'expanded' : 'collapsed'}',
+                    onTap: _toggle,
+                    excludeSemantics: true,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(6),
+                      onTap: _toggle,
+                      child: Row(
+                        children: [
+                          if (_live) ...[
+                            SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                  strokeWidth: 1.3, color: kAccent),
+                            ),
+                            const SizedBox(width: 8),
                           ],
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                          Expanded(
+                            child: Text.rich(
+                              TextSpan(
+                                style:
+                                    const TextStyle(fontSize: 13, color: kDim),
+                                children: [
+                                  if (useLiveHeader) ...[
+                                    TextSpan(
+                                      text: liveTitle,
+                                      style: const TextStyle(
+                                        fontSize: 13,
+                                        color: kText,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    if (liveFirstLine != null) ...[
+                                      const TextSpan(text: ' · '),
+                                      TextSpan(text: liveFirstLine),
+                                    ],
+                                  ] else
+                                    TextSpan(
+                                        text: toolGroupLine(
+                                            tools: tools, commands: commands)),
+                                  ...failedSpan,
+                                ],
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          Icon(
+                              expanded
+                                  ? Icons.chevron_right
+                                  : Icons.expand_more,
+                              size: 16,
+                              color: kDim),
+                        ],
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    // Disclosure convention (▶ collapsed / ▼ expanded):
-                    // the live preview renders under this line while
-                    // collapsed, so a ⌄ here read as "already expanded".
-                    Icon(expanded ? Icons.expand_more : Icons.chevron_right,
-                        size: 16, color: kDim),
-                  ],
+                  ),
                 ),
-              ),
+                // Elapsed + Move-to-background ride the header's trailing
+                // edge while collapsed and live; a fixed-width badge in a
+                // Row never wraps, the Expanded text above ellipsizes
+                // instead. Expanded state drops it: each row carries one.
+                if (liveCommand != null && !expanded)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 2),
+                    child: _LiveCommandBadge(
+                      message: liveCommand.message,
+                      onBackgroundCommand: widget.onBackgroundCommand,
+                    ),
+                  ),
+              ],
             ),
           ),
-          // Claude-code style: while a streamed command runs, its newest
-          // output lines show right under the group line — collapsed group,
-          // no taps. Hidden once expanded (the rows take over) and once the
-          // row settles.
-          if (liveCommand != null && !expanded)
-            _CommandPreview(
-              message: liveCommand.message,
-              onBackgroundCommand: widget.onBackgroundCommand,
-            ),
           if (expanded)
             Container(
               width: double.infinity,
@@ -640,80 +697,10 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
   }
 }
 
-/// Claude-code-style live preview under the group line: the newest output
-/// lines of the running command, visible without expanding, plus the
-/// shared elapsed/background badge. Nothing renders once the row settles.
-class _CommandPreview extends StatelessWidget {
-  const _CommandPreview({required this.message, this.onBackgroundCommand});
-
-  final ChatMessage message;
-  final void Function(int jobId)? onBackgroundCommand;
-
-  @override
-  Widget build(BuildContext context) {
-    final title = commandTitleFromArgs(message.toolArgs);
-    final lines = commandPreviewLines(message.text);
-    return Container(
-      width: double.infinity,
-      margin: const EdgeInsets.only(top: 4),
-      padding: const EdgeInsets.fromLTRB(10, 6, 8, 6),
-      decoration: BoxDecoration(
-        color: kInk,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: kLine),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: lines.isEmpty && title == null
-                ? const SizedBox.shrink()
-                : Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      // The command's own short title heads the preview;
-                      // old rows without one show the tail alone.
-                      if (title != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 2),
-                          child: Text(
-                            title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            softWrap: false,
-                            style: kMono.copyWith(
-                                fontSize: 11,
-                                color: kText,
-                                fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      // No marker word, no args JSON: just the tail.
-                      for (final line in lines)
-                        Text(
-                          line,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          softWrap: false,
-                          style:
-                              kMono.copyWith(fontSize: 11.5, color: kDim),
-                        ),
-                    ],
-                  ),
-          ),
-          _LiveCommandBadge(
-            message: message,
-            onBackgroundCommand: onBackgroundCommand,
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 /// Live elapsed label plus, once the offer threshold passes, the
 /// Move-to-background action. Owns the single 1s ticker that repaints it
-/// while the wrapped command row is live; both the collapsed group preview
-/// and the expanded activity row embed the same widget so the two never
+/// while the wrapped command row is live; the collapsed group header and
+/// the expanded activity row embed the same widget so the two never
 /// drift out of sync.
 class _LiveCommandBadge extends StatefulWidget {
   const _LiveCommandBadge({
@@ -829,6 +816,12 @@ class _TurnActivityRow extends StatelessWidget {
     final running = activity.running;
     final label = failed ? '${activity.heading} failed' : activity.heading;
     final isThought = activity.kind == TurnActivityKind.thought;
+    final isCommand = activity.kind == TurnActivityKind.command;
+    // The command itself is visible only here (expanded view), capped at
+    // its first two lines; every other kind keeps the one-line budget.
+    final preview = isCommand && activity.command != null
+        ? _firstLines(activity.command!, 2)
+        : activity.preview;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -839,7 +832,7 @@ class _TurnActivityRow extends StatelessWidget {
             Expanded(
               child: Semantics(
                 button: true,
-                label: '$label: ${activity.preview}',
+                label: '$label: $preview',
                 onTap: onToggle,
                 excludeSemantics: true,
                 child: InkWell(
@@ -877,8 +870,8 @@ class _TurnActivityRow extends StatelessWidget {
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            activity.preview,
-                            maxLines: 1,
+                            preview,
+                            maxLines: isCommand ? 2 : 1,
                             overflow: TextOverflow.ellipsis,
                             softWrap: false,
                             style: kMono.copyWith(fontSize: 12, color: kDim),
@@ -900,7 +893,9 @@ class _TurnActivityRow extends StatelessWidget {
           ToolOutputBlock(
             message: message,
             text: isThought ? message.reasoning : null,
-            args: isThought ? '' : null,
+            // Commands never show an args line: the title heads the row
+            // and the opened block is the output alone.
+            args: isThought || isCommand ? '' : null,
           ),
       ],
     );

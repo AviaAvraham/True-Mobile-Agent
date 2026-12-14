@@ -974,3 +974,13 @@ User's uncommitted fix, synced and verified:
   Phone-verified on Poco: collapsed preview at 34 s unread, detach tapped
   from the collapsed preview, classifier log line carries the title, shade
   notification reads "exit 0 · Tick loop test". Host: 389 tests.
+- Refinements same day: collapsed live header is a single line
+  `<Title> · <first output line>` + elapsed + background button (no block
+  under the header, no "+1 command", no trailing "run command" status);
+  command text shows only expanded, capped at 2 lines; opened command rows
+  drop the `args {...}` line. Group chevron roles: collapsed ⌄, expanded ›.
+  Streamed log files are now `job-<id>-<startMs>.log` — ids restart per
+  process, and a still-running orphan Termux loop from a dead app process
+  previously interleaved its ticks into the next job's preview tail.
+  Phone-verified: collapsed single-line header, expanded ›, opened row
+  with monotonic live tail and no args/marker. Host: 391 tests.
