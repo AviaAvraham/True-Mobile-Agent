@@ -157,7 +157,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('+ 1 command, 1 tool'), findsOneWidget);
-    expect(find.byIcon(Icons.expand_more), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
     // Collapsed by default: no rows visible.
     expect(find.text('Tool'), findsNothing);
     expect(find.text('Command'), findsNothing);
@@ -165,7 +165,7 @@ void main() {
     await tester.tap(find.text('+ 1 command, 1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.byIcon(Icons.expand_less), findsOneWidget);
+    expect(find.byIcon(Icons.expand_more), findsOneWidget);
     expect(find.text('Tool'), findsOneWidget);
     expect(find.text('Command'), findsOneWidget);
     expect(find.byIcon(Icons.build_outlined), findsOneWidget);

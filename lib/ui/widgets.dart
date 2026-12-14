@@ -592,7 +592,10 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                       ),
                     ),
                     const SizedBox(width: 4),
-                    Icon(expanded ? Icons.expand_less : Icons.expand_more,
+                    // Disclosure convention (▶ collapsed / ▼ expanded):
+                    // the live preview renders under this line while
+                    // collapsed, so a ⌄ here read as "already expanded".
+                    Icon(expanded ? Icons.expand_more : Icons.chevron_right,
                         size: 16, color: kDim),
                   ],
                 ),
