@@ -975,7 +975,7 @@ User's uncommitted fix, synced and verified:
   from the collapsed preview, classifier log line carries the title, shade
   notification reads "exit 0 · Tick loop test". Host: 389 tests.
 - Refinements same day: collapsed live header is a single line
-  `<Title> · <first output line>` + elapsed + background button (no block
+  `<Title> · <latest output line>` + elapsed + background button (no block
   under the header, no "+1 command", no trailing "run command" status);
   command text shows only expanded, capped at 2 lines; opened command rows
   drop the `args {...}` line. Group chevron roles: collapsed ⌄, expanded ›.

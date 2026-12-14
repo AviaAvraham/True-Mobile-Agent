@@ -318,15 +318,12 @@ String _stripLiveMarker(String text) {
   return lines.length <= 1 ? '' : lines.sublist(1).join('\n');
 }
 
-/// First non-empty output line of a live command row, marker stripped —
-/// the collapsed header's live snippet. Null before any output exists.
-String? _firstOutputLine(String text) {
-  if (!isRunningText(text)) return null;
-  for (final line in _stripLiveMarker(text).split('\n')) {
-    final clean = line.trim();
-    if (clean.isNotEmpty) return clean;
-  }
-  return null;
+/// Newest output line of a live command row, marker stripped and trailing
+/// blanks dropped — the collapsed header's live snippet tracks progress,
+/// not the first line the command ever printed. Null before any output.
+String? _lastOutputLine(String text) {
+  final lines = commandPreviewLines(text, 1);
+  return lines.isEmpty ? null : lines.single;
 }
 
 /// First [max] lines of a multi-line command, with an ellipsis when more
@@ -559,18 +556,19 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
     }
     final liveTitle =
         liveCommand == null ? null : commandTitleFromArgs(liveCommand.message.toolArgs);
-    final liveFirstLine =
-        liveCommand == null ? null : _firstOutputLine(liveCommand.message.text);
+    final liveLatestLine =
+        liveCommand == null ? null : _lastOutputLine(liveCommand.message.text);
     final line =
         toolGroupLine(tools: tools, commands: commands, failed: failed);
     final expanded = _expanded;
-    // Collapsed live header: the command's title plus its first output
-    // line, one row, instead of the counts — the expanded rows carry the
-    // command itself. Legacy rows (no title) keep the counts line.
+    // Collapsed live header: the command's title plus its NEWEST output
+    // line (progress tracking, not the first line it ever printed), one
+    // row, instead of the counts — the expanded rows carry the command
+    // itself. Legacy rows (no title) keep the counts line.
     final useLiveHeader =
         liveCommand != null && !expanded && liveTitle != null;
     final headerLabel = useLiveHeader
-        ? (liveFirstLine == null ? liveTitle : '$liveTitle · $liveFirstLine')
+        ? (liveLatestLine == null ? liveTitle : '$liveTitle · $liveLatestLine')
         : line;
     final failedSpan = failed > 0
         ? <InlineSpan>[
@@ -626,9 +624,9 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                                         fontWeight: FontWeight.w600,
                                       ),
                                     ),
-                                    if (liveFirstLine != null) ...[
+                                    if (liveLatestLine != null) ...[
                                       const TextSpan(text: ' · '),
-                                      TextSpan(text: liveFirstLine),
+                                      TextSpan(text: liveLatestLine),
                                     ],
                                   ] else
                                     TextSpan(

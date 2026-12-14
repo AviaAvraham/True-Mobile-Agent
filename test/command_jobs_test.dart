@@ -540,13 +540,15 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(seconds: 1));
 
-    // One collapsed header line: title + first output line, not the counts.
-    expect(find.textContaining('Install packaging · building step 2'),
+    // One collapsed header line: title + NEWEST output line, not the
+    // counts — the header tracks progress, so it shows the last line the
+    // command printed, never the first.
+    expect(find.textContaining('Install packaging · almost done'),
         findsOneWidget);
     expect(find.text('+ 1 command'), findsNothing);
-    // No preview block under it: only the first line shows, never the rest.
+    // No preview block under it: no earlier output line shows anywhere.
+    expect(find.text('building step 2'), findsNothing);
     expect(find.text('building step 3'), findsNothing);
-    expect(find.text('almost done'), findsNothing);
     expect(find.textContaining('running'), findsNothing);
     expect(find.textContaining('args'), findsNothing);
     // Elapsed rides the header's trailing edge.
