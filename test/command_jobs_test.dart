@@ -466,6 +466,49 @@ void main() {
       expect(app.thread.messages.last.text,
           '[background command] Tick loop finished, exit 0');
     });
+
+    test('stop is Ctrl-C: the queue survives and the oldest entry drains',
+        () async {
+      app.running = true;
+      app.queue('drain me first');
+      app.queue('keep me queued');
+      await app.stop();
+
+      // Exactly the oldest entry for this thread drained: its user bubble
+      // was appended and the send claimed the run synchronously. The rest
+      // of the queue stays put — stop aborted the run, not the backlog.
+      expect(app.queued.map((q) => q.text), ['keep me queued']);
+      expect(
+        app.thread.messages
+            .where((m) => m.role == Role.user)
+            .map((m) => m.text),
+        contains('drain me first'),
+      );
+      expect(app.running, isTrue);
+
+      // Let the drained run's bookkeeping settle before the test ends.
+      await flushTimers();
+    });
+
+    test('stop does not drain queue entries bound to another thread', () async {
+      app.running = true;
+      app.queued = [
+        const QueuedMessage('belongs elsewhere', [], threadId: 'other-thread'),
+      ];
+      await app.stop();
+      expect(app.queued.map((q) => q.text), ['belongs elsewhere']);
+      expect(app.thread.messages.where((m) => m.role == Role.user), isEmpty);
+      expect(app.running, isFalse);
+    });
+
+    test('deleting a thread drops only its own queued entries', () async {
+      app.queued = [
+        const QueuedMessage('for the dying thread', [], threadId: 'dying'),
+        QueuedMessage('for this thread', const [], threadId: app.thread.id),
+      ];
+      await app.deleteThread('dying');
+      expect(app.queued.map((q) => q.text), ['for this thread']);
+    });
   });
 
   group('commandPreviewLines', () {
@@ -543,8 +586,8 @@ void main() {
     // One collapsed header line: title + NEWEST output line, not the
     // counts — the header tracks progress, so it shows the last line the
     // command printed, never the first.
-    expect(find.textContaining('Install packaging · almost done'),
-        findsOneWidget);
+    expect(
+        find.textContaining('Install packaging · almost done'), findsOneWidget);
     expect(find.text('+ 1 command'), findsNothing);
     // No preview block under it: no earlier output line shows anywhere.
     expect(find.text('building step 2'), findsNothing);

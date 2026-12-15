@@ -999,3 +999,11 @@ User's uncommitted fix, synced and verified:
   so attached already matches detached there. Main-phone slowdown was
   Termux-side standby throttling (Doze-whitelisted via adb; battery
   "No restrictions" remains the user-side lever). Host: 397 tests.
+- Stop is Ctrl-C: aborting a run no longer wipes the queue. `stop()` closes
+  the interrupted tool/streams, flags live jobs stopped, then drains the
+  oldest queued message for the current thread into a fresh run (the
+  token-guarded finally makes double-drain impossible). Deleting a thread
+  drops only its own queued entries. Unit-proven; live on Poco the queued
+  message survived and executed (`queued-ok`) — synthetic Stop taps kept
+  missing the morphing composer button, so stop→drain isolation rests on
+  the AppState tests. Host: 400 tests.

@@ -574,6 +574,12 @@ class AppState extends ChangeNotifier {
   Future<void> deleteThread(String id) async {
     _deletedThreadIds.add(id);
     if (thread.id == id || _runThread?.id == id) await _cancelRun();
+    // Queued messages bound to the deleted thread can never drain; the
+    // others keep waiting.
+    queued = [
+      for (final entry in queued)
+        if (entry.threadId != id) entry,
+    ];
     await _store.delete(id);
     threads = await _store.list();
     if (thread.id == id) {
@@ -757,8 +763,6 @@ class AppState extends ChangeNotifier {
     for (final job in _commandJobs.values) {
       job.stopped = true;
     }
-    // A queued message belongs to the interrupted conversation, not the next one.
-    queued = const [];
     try {
       await Device.stopRun();
     } catch (_) {}
@@ -767,6 +771,13 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
     await _persistThread(target);
     notifyListeners();
+    // Stop is Ctrl-C, not a queue wipe: the run aborts, but messages the
+    // user queued mid-run survive and the oldest one for this thread
+    // starts as a fresh run. The token bump above keeps the interrupted
+    // run's own finally-drain from racing this one, and _drainQueue's
+    // running check keeps a send that already claimed the run (during the
+    // awaits above) from being double-started.
+    _drainQueue();
   }
 
   Future<void> _run() async {
