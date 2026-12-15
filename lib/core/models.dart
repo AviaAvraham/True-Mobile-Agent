@@ -112,22 +112,61 @@ int cachePercentOf(int cached, int prompt) {
   return percent > 100 ? 100 : percent;
 }
 
+/// Deep-copies a JSON-like [Map] into a typed `Map<String, dynamic>`, returning
+/// null when [raw] is null, not a map, or empty.
+Map<String, dynamic>? copyJsonMap(Object? raw) {
+  if (raw is! Map || raw.isEmpty) return null;
+  final out = <String, dynamic>{};
+  raw.forEach((key, value) {
+    out[key.toString()] = _copyJsonValue(value);
+  });
+  return out;
+}
+
+Object? _copyJsonValue(Object? value) {
+  if (value is Map) {
+    final out = <String, dynamic>{};
+    value.forEach((k, v) => out[k.toString()] = _copyJsonValue(v));
+    return out;
+  }
+  if (value is List) {
+    return [for (final item in value) _copyJsonValue(item)];
+  }
+  return value;
+}
+
 class ToolCall {
-  const ToolCall(
-      {required this.id, required this.name, required this.arguments});
+  const ToolCall({
+    required this.id,
+    required this.name,
+    required this.arguments,
+    this.extraContent,
+  });
 
   final String id;
   final String name;
   final String arguments;
 
+  /// Provider-specific opaque metadata attached to a tool call (for example
+  /// Gemini's `extra_content.google.thought_signature`), preserved and echoed
+  /// back verbatim on subsequent turns.
+  final Map<String, dynamic>? extraContent;
+
   factory ToolCall.fromJson(Map<String, dynamic> json) => ToolCall(
         id: json['id'] as String? ?? '',
         name: json['name'] as String? ?? '',
         arguments: json['arguments'] as String? ?? '{}',
+        extraContent:
+            copyJsonMap(json['extraContent'] ?? json['extra_content']),
       );
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'name': name, 'arguments': arguments};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'arguments': arguments,
+        if (extraContent != null && extraContent!.isNotEmpty)
+          'extraContent': extraContent,
+      };
 }
 
 class ChatMessage {
@@ -225,6 +264,9 @@ class ChatMessage {
                     'arguments':
                         call.arguments.trim().isEmpty ? '{}' : call.arguments,
                   },
+                  if (call.extraContent != null &&
+                      call.extraContent!.isNotEmpty)
+                    'extra_content': call.extraContent,
                 },
             ],
         };

@@ -48,6 +48,7 @@ class ProviderPreset {
     required this.label,
     required this.baseUrl,
     this.model,
+    this.classifierModel,
     this.vision = true,
     this.hint = '',
   });
@@ -56,6 +57,7 @@ class ProviderPreset {
   final String label;
   final String baseUrl;
   final String? model;
+  final String? classifierModel;
   final bool vision;
   final String hint;
 
@@ -64,6 +66,7 @@ class ProviderPreset {
     label: 'OpenCode Go',
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
     model: 'qwen3.8-flash',
+    classifierModel: 'glm-5.3-flash',
     hint: 'Subscription key from opencode.ai/console',
   );
 
@@ -79,6 +82,7 @@ class ProviderPreset {
     id: 'openai',
     label: 'OpenAI',
     baseUrl: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
     hint: 'Uses /chat/completions',
   );
 
@@ -86,6 +90,7 @@ class ProviderPreset {
     id: 'groq',
     label: 'Groq',
     baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
     hint: 'Fast free tier, low token limits',
   );
 
@@ -93,7 +98,9 @@ class ProviderPreset {
     id: 'gemini',
     label: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    hint: 'OpenAI-compatibility endpoint',
+    model: 'gemini-3.8-flash',
+    classifierModel: 'gemini-3.5-flash-lite',
+    hint: 'Free key from aistudio.google.com/apikey',
   );
 
   static const custom = ProviderPreset(
@@ -179,6 +186,20 @@ class Settings {
   final bool vision;
   final bool onboarded;
   final String systemPrompt;
+
+  /// Model used by Auto permission mode. When the stored [classifierModel] is
+  /// still the OpenCode default (`glm-5.3-flash`) on another provider, fall
+  /// back to that provider's classifier preset or the user's active model so
+  /// Auto mode does not 404 on Gemini, OpenAI, Groq, etc.
+  String get effectiveClassifierModel {
+    final preset = ProviderPreset.byId(provider);
+    final trimmed = classifierModel.trim();
+    final isOpenCodeDefault = trimmed.isEmpty || trimmed == 'glm-5.3-flash';
+    if (provider != 'opencode' && isOpenCodeDefault) {
+      return preset.classifierModel ?? model;
+    }
+    return trimmed.isEmpty ? (preset.classifierModel ?? model) : trimmed;
+  }
 
   /// Kept as a readable alias: the old boolean meant "never ask".
   bool get autoApproveShell => permissionMode == PermissionMode.unrestricted;

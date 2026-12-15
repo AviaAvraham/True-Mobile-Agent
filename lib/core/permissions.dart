@@ -121,8 +121,9 @@ class PermissionGate {
     final down = _downUntil;
     if (down != null && DateTime.now().isBefore(down)) return null;
 
+    final classifierModel = settings.effectiveClassifierModel;
     final key = cacheKey ??
-        '${settings.provider}|${settings.baseUrl}|${settings.classifierModel}\u0000$action';
+        '${settings.provider}|${settings.baseUrl}|$classifierModel\u0000$action';
     final cached = _cache[key];
     if (cached != null) return cached;
     final failedAt = _failures[key];
@@ -134,12 +135,13 @@ class PermissionGate {
     // The classifier model may be a reasoning model: its thinking tokens
     // count against max_tokens, so a handful of tokens starves the verdict
     // (empty text -> null -> the pattern fallback asks — Auto behaving as
-    // Manual). 96 leaves room to reason and still answer one word. The
-    // user's per-model effort map is cleared for the same reason.
+    // Manual). 256 leaves room to reason (including Gemini thinking models)
+    // and still answer one word. The user's per-model effort map is cleared
+    // for the same reason.
     final base = settings.copyWith(
-      model: settings.classifierModel,
+      model: classifierModel,
       temperature: 0,
-      maxTokens: 96,
+      maxTokens: 256,
       stream: false,
       fallbackModels: const [],
       effortByModel: const {},
