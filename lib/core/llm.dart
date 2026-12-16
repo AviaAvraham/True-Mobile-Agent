@@ -956,10 +956,7 @@ class LlmClient {
         if (item is! Map) continue;
         final rawId = item['id'];
         if (rawId is! String || rawId.trim().isEmpty) continue;
-        final isGoogleModel = isGeminiEndpoint ||
-            (item['owned_by'] is String &&
-                (item['owned_by'] as String).toLowerCase() == 'google');
-        final id = isGoogleModel && rawId.startsWith('models/')
+        final id = isGeminiEndpoint && rawId.startsWith('models/')
             ? rawId.substring('models/'.length)
             : rawId;
         final name = item['name'];
@@ -981,10 +978,10 @@ class LlmClient {
             ? (item['type'] as String).toLowerCase()
             : null;
         final kind = rawKind ??
-            (isGoogleModel ? _inferGoogleModelKind(id) : 'chat');
+            (isGeminiEndpoint ? _inferGoogleModelKind(id) : 'chat');
         final vision = inputs.isNotEmpty
             ? inputs.any((value) => value.toString().startsWith('image/'))
-            : (isGoogleModel &&
+            : (isGeminiEndpoint &&
                 kind == 'chat' &&
                 id.toLowerCase().contains('gemini'));
         models.add(ModelInfo(
@@ -1027,6 +1024,8 @@ class LlmClient {
       'live',
       'robotics',
       'computer-use',
+      'transcribe',
+      'decision',
     ];
     for (final token in nonAgent) {
       if (lower.contains(token)) return 'other';

@@ -549,6 +549,9 @@ void main() {
       'data': [
         {'id': 'models/gemini-3.8-flash', 'owned_by': 'google'},
         {'id': 'models/gemini-3.5-flash-lite', 'owned_by': 'google'},
+        {'id': 'models/gemini-3.5-transcribe', 'owned_by': 'google'},
+        {'id': 'models/gemini-decision-1', 'owned_by': 'google'},
+        {'id': 'models/gemini-decision-2', 'owned_by': 'google'},
         {'id': 'models/gemini-2.0-flash-001', 'owned_by': 'google'},
         {'id': 'models/gemini-2.5-flash-image', 'owned_by': 'google'},
         {'id': 'models/gemini-2.5-flash-preview-tts', 'owned_by': 'google'},
@@ -575,6 +578,35 @@ void main() {
     expect(
       models.firstWhere((m) => m.id == 'imagen-3.0-generate-002').chat,
       isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-3.5-transcribe').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-decision-1').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-decision-2').chat,
+      isFalse,
+    );
+  });
+
+  test('non-Gemini aggregators keep owned_by google models in the picker',
+      () async {
+    modelsBody = jsonEncode({
+      'data': [
+        {'id': 'google/gemini-2.5-pro', 'owned_by': 'google'},
+        {'id': 'gemma2-9b-it', 'owned_by': 'google'},
+      ],
+    });
+
+    final models =
+        await client(base().copyWith(provider: 'openrouter')).modelsDetailed();
+    expect(
+      [for (final m in models) if (m.chat) m.id],
+      ['gemma2-9b-it', 'google/gemini-2.5-pro'],
     );
   });
 

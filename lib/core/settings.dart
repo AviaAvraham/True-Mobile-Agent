@@ -98,7 +98,7 @@ class ProviderPreset {
     id: 'gemini',
     label: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-    model: 'gemini-3.8-flash',
+    model: 'gemini-3.5-flash-lite',
     classifierModel: 'gemini-3.5-flash-lite',
     hint: 'Free key from aistudio.google.com/apikey',
   );
@@ -194,7 +194,8 @@ class Settings {
   String get effectiveClassifierModel {
     final preset = ProviderPreset.byId(provider);
     final trimmed = classifierModel.trim();
-    final isOpenCodeDefault = trimmed.isEmpty || trimmed == 'glm-5.3-flash';
+    final openCodeDefault = ProviderPreset.opencode.classifierModel;
+    final isOpenCodeDefault = trimmed.isEmpty || trimmed == openCodeDefault;
     if (provider != 'opencode' && isOpenCodeDefault) {
       return preset.classifierModel ?? model;
     }
