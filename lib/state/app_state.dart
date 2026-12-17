@@ -9,6 +9,7 @@ import '../core/llm.dart';
 import '../core/memory.dart';
 import '../core/mcp.dart';
 import '../core/models.dart';
+import '../core/permissions.dart';
 import '../core/runtime_config.dart';
 import '../core/settings.dart';
 import '../core/store.dart';
@@ -441,7 +442,14 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> updateSettings(Settings next) async {
+    final prev = settings;
     settings = next;
+    if (prev.effectiveClassifierModel != next.effectiveClassifierModel ||
+        prev.provider != next.provider ||
+        prev.baseUrl != next.baseUrl ||
+        prev.effectiveApiKey != next.effectiveApiKey) {
+      PermissionGate.clearCache();
+    }
     await _settingsStore.save(next);
     notifyListeners();
   }

@@ -1007,3 +1007,11 @@ User's uncommitted fix, synced and verified:
   message survived and executed (`queued-ok`) — synthetic Stop taps kept
   missing the morphing composer button, so stop→drain isolation rests on
   the AppState tests. Host: 400 tests.
+
+## Configurable classifier model (#2, 2026-12-17)
+
+- Added an optional **Classifier model** field + `/models` picker on Settings →
+  Model; empty defaults to the active regular model on every provider (dropping
+  the hardcoded `ProviderPreset.classifierModel` defaults, while preserving
+  legacy `glm-5.3-flash` on existing OpenCode installs) and resets
+  `PermissionGate` cache/cooldown whenever the effective classifier changes.
