@@ -101,6 +101,11 @@ class StreamAccumulator {
         if (raw['id'] is String && (raw['id'] as String).isNotEmpty) {
           builder.id = raw['id'] as String;
         }
+        final extra = copyJsonMap(raw['extra_content']);
+        if (extra != null) {
+          builder.extraContent =
+              _mergeExtraContent(builder.extraContent, extra);
+        }
         final fn = raw['function'];
         if (fn is Map) {
           if (fn['name'] is String && (fn['name'] as String).isNotEmpty) {
@@ -148,6 +153,7 @@ class StreamAccumulator {
             arguments: _calls[i]!.arguments.isEmpty
                 ? '{}'
                 : _calls[i]!.arguments.toString(),
+            extraContent: _calls[i]!.extraContent,
           ),
       ],
       finishReason: finishReason,
@@ -314,6 +320,24 @@ class _CallBuilder {
   String id = '';
   final StringBuffer name = StringBuffer();
   final StringBuffer arguments = StringBuffer();
+  Map<String, dynamic>? extraContent;
+}
+
+Map<String, dynamic> _mergeExtraContent(
+  Map<String, dynamic>? base,
+  Map<String, dynamic> incoming,
+) {
+  if (base == null) return incoming;
+  final merged = Map<String, dynamic>.of(base);
+  incoming.forEach((key, value) {
+    final prev = merged[key];
+    if (prev is Map<String, dynamic> && value is Map<String, dynamic>) {
+      merged[key] = _mergeExtraContent(prev, value);
+    } else {
+      merged[key] = value;
+    }
+  });
+  return merged;
 }
 
 bool _isCompleteJson(String text) {
@@ -888,6 +912,7 @@ class LlmClient {
           arguments: fn['arguments'] is String
               ? fn['arguments'] as String
               : jsonEncode(fn['arguments'] ?? {}),
+          extraContent: copyJsonMap(call['extra_content']),
         ));
       }
     }
@@ -925,10 +950,15 @@ class LlmClient {
         throw LlmException('Unexpected /models response: ${_snip(body)}');
       }
       final models = <ModelInfo>[];
+      final isGeminiEndpoint = settings.provider == 'gemini' ||
+          settings.baseUrl.contains('generativelanguage.googleapis.com');
       for (final item in data) {
         if (item is! Map) continue;
-        final id = item['id'];
-        if (id is! String || id.trim().isEmpty) continue;
+        final rawId = item['id'];
+        if (rawId is! String || rawId.trim().isEmpty) continue;
+        final id = isGeminiEndpoint && rawId.startsWith('models/')
+            ? rawId.substring('models/'.length)
+            : rawId;
         final name = item['name'];
         final capabilities =
             item['capabilities'] is Map ? item['capabilities'] as Map : const {};
@@ -944,6 +974,16 @@ class LlmClient {
             item['modalities'] is Map ? item['modalities'] as Map : const {};
         final inputs =
             modalities['input'] is List ? modalities['input'] as List : const [];
+        final rawKind = item['type'] is String
+            ? (item['type'] as String).toLowerCase()
+            : null;
+        final kind = rawKind ??
+            (isGeminiEndpoint ? _inferGoogleModelKind(id) : 'chat');
+        final vision = inputs.isNotEmpty
+            ? inputs.any((value) => value.toString().startsWith('image/'))
+            : (isGeminiEndpoint &&
+                kind == 'chat' &&
+                id.toLowerCase().contains('gemini'));
         models.add(ModelInfo(
           id: id,
           name: name is String && name.trim().isNotEmpty ? name.trim() : null,
@@ -951,8 +991,8 @@ class LlmClient {
           efforts: efforts,
           tools: !(capabilities['tools'] is Map &&
               (capabilities['tools'] as Map)['supported'] == false),
-          vision: inputs.any((value) => value.toString().startsWith('image/')),
-          kind: item['type'] is String ? (item['type'] as String).toLowerCase() : 'chat',
+          vision: vision,
+          kind: kind,
           training: item['go'] is Map && (item['go'] as Map)['training'] == true,
           responses: item['recommended_api'] == 'responses',
         ));
@@ -965,6 +1005,33 @@ class LlmClient {
     } finally {
       http.close(force: false);
     }
+  }
+
+  /// Google's OpenAI-compat `/models` omits `type` and lists everything from
+  /// Gemma (no tool calling) to embeddings, image/video/audio generators and
+  /// numbered snapshots. Keep only tool-capable Gemini chat models in the
+  /// picker; any other id can still be typed manually in Settings.
+  String _inferGoogleModelKind(String id) {
+    final lower = id.toLowerCase();
+    if (lower.contains('embedding') || lower.contains('gecko')) {
+      return 'embedding';
+    }
+    if (!lower.startsWith('gemini-')) return 'other';
+    const nonAgent = <String>[
+      'tts',
+      'audio',
+      'image',
+      'live',
+      'robotics',
+      'computer-use',
+      'transcribe',
+      'decision',
+    ];
+    for (final token in nonAgent) {
+      if (lower.contains(token)) return 'other';
+    }
+    if (RegExp(r'-\d{3}$').hasMatch(lower)) return 'other';
+    return 'chat';
   }
 
   /// Providers disagree on how to say "zero cost": OpenRouter sends pricing

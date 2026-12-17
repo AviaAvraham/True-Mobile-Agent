@@ -7,6 +7,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_agent/core/llm.dart';
+import 'package:mobile_agent/core/models.dart';
 import 'package:mobile_agent/core/settings.dart';
 
 void main() {
@@ -428,5 +429,220 @@ void main() {
     });
     expect(delta, isNull);
     expect(acc.build().toolCalls, isEmpty);
+  });
+
+  test(
+      'StreamAccumulator preserves Gemini extra_content thought_signature '
+      'and ChatMessage.toWire echoes it back', () {
+    final acc = StreamAccumulator();
+    acc.feed({
+      'choices': [
+        {
+          'delta': {
+            'role': 'assistant',
+            'tool_calls': [
+              {
+                'index': 0,
+                'id': 'call_gem_1',
+                'type': 'function',
+                'function': {'name': 'list_dir', 'arguments': '{"path":'},
+                'extra_content': {
+                  'google': {'thought_signature': 'sig_abc123'},
+                },
+              },
+            ],
+          },
+        },
+      ],
+    });
+    acc.feed({
+      'choices': [
+        {
+          'delta': {
+            'tool_calls': [
+              {
+                'index': 0,
+                'function': {'arguments': '"~"}'},
+              },
+            ],
+          },
+          'finish_reason': 'tool_calls',
+        },
+      ],
+    });
+
+    final turn = acc.build();
+    expect(turn.toolCalls, hasLength(1));
+    final call = turn.toolCalls.single;
+    expect(call.id, 'call_gem_1');
+    expect(call.name, 'list_dir');
+    expect(call.arguments, '{"path":"~"}');
+    expect(call.extraContent, {
+      'google': {'thought_signature': 'sig_abc123'},
+    });
+
+    // Round-trip through thread JSON persistence and wire output.
+    final msg = ChatMessage(
+      id: 'm1',
+      role: Role.assistant,
+      toolCalls: turn.toolCalls,
+    );
+    final restored = ChatMessage.fromJson(msg.toJson());
+    final wire = restored.toWire();
+    final wireCall = (wire['tool_calls'] as List).single as Map;
+    expect(wireCall['extra_content'], {
+      'google': {'thought_signature': 'sig_abc123'},
+    });
+
+    // Calls without extra_content omit the key so other providers stay untouched.
+    final plain = ChatMessage(
+      id: 'm2',
+      role: Role.assistant,
+      toolCalls: const [ToolCall(id: 'c2', name: 'tap', arguments: '{}')],
+    ).toWire();
+    final plainCall = (plain['tool_calls'] as List).single as Map;
+    expect(plainCall.containsKey('extra_content'), isFalse);
+  });
+
+  test('non-stream chat preserves Gemini extra_content on tool calls',
+      () async {
+    reply = jsonEncode({
+      'choices': [
+        {
+          'message': {
+            'role': 'assistant',
+            'content': null,
+            'tool_calls': [
+              {
+                'id': 'call_gem_2',
+                'type': 'function',
+                'function': {
+                  'name': 'device_info',
+                  'arguments': '{}',
+                },
+                'extra_content': {
+                  'google': {'thought_signature': 'sig_whole_999'},
+                },
+              },
+            ],
+          },
+          'finish_reason': 'tool_calls',
+        },
+      ],
+    });
+
+    final turn = await client(base().copyWith(provider: 'gemini')).chat(
+      messages: const [
+        {'role': 'user', 'content': 'info'},
+      ],
+      tools: const [],
+    );
+    expect(turn.toolCalls.single.extraContent, {
+      'google': {'thought_signature': 'sig_whole_999'},
+    });
+  });
+
+  test(
+      'modelsDetailed strips Gemini models/ prefix, filters non-chat models, '
+      'and marks Gemini chat models as vision-capable', () async {
+    modelsBody = jsonEncode({
+      'data': [
+        {'id': 'models/gemini-3.8-flash', 'owned_by': 'google'},
+        {'id': 'models/gemini-3.5-flash-lite', 'owned_by': 'google'},
+        {'id': 'models/gemini-3.5-transcribe', 'owned_by': 'google'},
+        {'id': 'models/gemini-decision-1', 'owned_by': 'google'},
+        {'id': 'models/gemini-decision-2', 'owned_by': 'google'},
+        {'id': 'models/gemini-2.0-flash-001', 'owned_by': 'google'},
+        {'id': 'models/gemini-2.5-flash-image', 'owned_by': 'google'},
+        {'id': 'models/gemini-2.5-flash-preview-tts', 'owned_by': 'google'},
+        {'id': 'models/gemma-3-27b-it', 'owned_by': 'google'},
+        {'id': 'models/deep-research-pro-preview', 'owned_by': 'google'},
+        {'id': 'models/text-embedding-004', 'owned_by': 'google'},
+        {'id': 'models/imagen-3.0-generate-002', 'owned_by': 'google'},
+        {'id': 'models/veo-2.0-generate-001', 'owned_by': 'google'},
+        {'id': 'models/aqa', 'owned_by': 'google'},
+      ],
+    });
+
+    final models =
+        await client(base().copyWith(provider: 'gemini')).modelsDetailed();
+    final chatIds = [for (final m in models) if (m.chat) m.id];
+    expect(chatIds, ['gemini-3.5-flash-lite', 'gemini-3.8-flash']);
+    for (final m in models.where((m) => m.chat)) {
+      expect(m.vision, isTrue);
+    }
+    expect(
+      models.firstWhere((m) => m.id == 'text-embedding-004').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'imagen-3.0-generate-002').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-3.5-transcribe').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-decision-1').chat,
+      isFalse,
+    );
+    expect(
+      models.firstWhere((m) => m.id == 'gemini-decision-2').chat,
+      isFalse,
+    );
+  });
+
+  test('non-Gemini aggregators keep owned_by google models in the picker',
+      () async {
+    modelsBody = jsonEncode({
+      'data': [
+        {'id': 'google/gemini-2.5-pro', 'owned_by': 'google'},
+        {'id': 'gemma2-9b-it', 'owned_by': 'google'},
+      ],
+    });
+
+    final models =
+        await client(base().copyWith(provider: 'openrouter')).modelsDetailed();
+    expect(
+      [for (final m in models) if (m.chat) m.id],
+      ['gemma2-9b-it', 'google/gemini-2.5-pro'],
+    );
+  });
+
+  test('provider presets supply default models and classifier routing', () {
+    expect(ProviderPreset.gemini.model, isNotNull);
+    expect(ProviderPreset.openai.model, isNotNull);
+    expect(ProviderPreset.groq.model, isNotNull);
+
+    // OpenCode keeps its default classifier model.
+    expect(
+      Settings(provider: 'opencode', model: 'qwen3.8-flash')
+          .effectiveClassifierModel,
+      'glm-5.3-flash',
+    );
+    // Gemini routes Auto-mode classification to Gemini Flash-Lite instead of
+    // sending OpenCode's glm-5.3-flash to Google's API.
+    expect(
+      Settings(provider: 'gemini', model: 'gemini-3.8-flash')
+          .effectiveClassifierModel,
+      'gemini-3.5-flash-lite',
+    );
+    // Other providers fall back to the active model when classifierModel is
+    // still the OpenCode default.
+    expect(
+      Settings(provider: 'openai', model: 'gpt-4o-mini')
+          .effectiveClassifierModel,
+      'gpt-4o-mini',
+    );
+    // An explicit custom classifierModel is still respected on any provider.
+    expect(
+      Settings(
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        classifierModel: 'my-custom-classifier',
+      ).effectiveClassifierModel,
+      'my-custom-classifier',
+    );
   });
 }

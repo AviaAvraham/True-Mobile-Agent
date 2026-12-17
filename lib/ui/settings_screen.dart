@@ -468,6 +468,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (preset.baseUrl.isNotEmpty) _baseUrl.text = preset.baseUrl;
       if (preset.model != null) _model.text = preset.model!;
       _apiKey.text = collected.keys[preset.id] ?? '';
+      _fallback.text = preset.id == 'opencode'
+          ? Settings.defaultFallbackModels.join(', ')
+          : '';
     });
     _persistNow();
   }
