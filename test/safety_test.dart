@@ -4,7 +4,7 @@
 // test seam), RuntimeConfig.apply refusing permission keys, the confirm-gate
 // path (ToolContext.ask and the write_file tool), and the storage guards in
 // delete_path / resolvePath. No device calls: the tools run against a real
-// temp tree at C:\sgt, which the POSIX-style root '/sgt/w' maps to on Windows.
+// temp tree created per test run under the system temp directory.
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -13,8 +13,9 @@ import 'package:mobile_agent/core/runtime_config.dart';
 import 'package:mobile_agent/core/settings.dart';
 import 'package:mobile_agent/core/tools.dart';
 
-const _fsBase = r'C:\sgt';
-const _storageRoot = '/sgt/w';
+late Directory _fsBaseDir;
+late String _fsBase;
+late String _storageRoot;
 
 Settings _settings({
   PermissionMode mode = PermissionMode.manual,
@@ -53,14 +54,14 @@ ToolDef _tool(String name) =>
 
 void main() {
   setUpAll(() {
-    final base = Directory(_fsBase);
-    if (base.existsSync()) base.deleteSync(recursive: true);
-    Directory('$_fsBase\\w').createSync(recursive: true);
+    _fsBaseDir = Directory.systemTemp.createTempSync('mobile_agent_safety_');
+    _fsBase = _fsBaseDir.path;
+    _storageRoot = '$_fsBase/w';
+    Directory(_storageRoot).createSync(recursive: true);
   });
 
   tearDownAll(() {
-    final base = Directory(_fsBase);
-    if (base.existsSync()) base.deleteSync(recursive: true);
+    if (_fsBaseDir.existsSync()) _fsBaseDir.deleteSync(recursive: true);
   });
 
   setUp(() => PermissionGate.clearCache());
@@ -284,7 +285,7 @@ void main() {
           (settings, action) async => CommandVerdict.safe;
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(mode: PermissionMode.auto), spy);
-      expect(await ctx.ask('Overwrite file?', '/sgt/w/note.txt'), isTrue);
+      expect(await ctx.ask('Overwrite file?', '$_storageRoot/note.txt'), isTrue);
       expect(spy.asks, isEmpty);
     });
 
@@ -293,7 +294,7 @@ void main() {
           (settings, action) async => CommandVerdict.risky;
       final spy = _ConfirmSpy(true);
       final ctx = _context(_settings(mode: PermissionMode.auto), spy);
-      expect(await ctx.ask('Overwrite file?', '/sgt/w/note.txt'), isTrue);
+      expect(await ctx.ask('Overwrite file?', '$_storageRoot/note.txt'), isTrue);
       expect(spy.asks, hasLength(1));
       expect(spy.asks.single, contains('Overwrite file?'));
     });
@@ -304,7 +305,7 @@ void main() {
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(mode: PermissionMode.auto), spy);
       expect(
-        await ctx.ask('Delete permanently?', '/sgt/w/note.txt'),
+        await ctx.ask('Delete permanently?', '$_storageRoot/note.txt'),
         isFalse,
       );
       expect(spy.asks, hasLength(1));
@@ -314,14 +315,14 @@ void main() {
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(mode: PermissionMode.unrestricted), spy);
       expect(
-        await ctx.ask('Delete permanently?', '/sgt/w/note.txt'),
+        await ctx.ask('Delete permanently?', '$_storageRoot/note.txt'),
         isTrue,
       );
       expect(spy.asks, isEmpty);
     });
 
     test('write_file cancels through the gate and changes nothing', () async {
-      final file = File('/sgt/w/note.txt');
+      final file = File('$_storageRoot/note.txt');
       file.writeAsStringSync('keep');
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(mode: PermissionMode.manual), spy);
@@ -336,7 +337,7 @@ void main() {
     });
 
     test('write_file writes after the gate and the user approve', () async {
-      final file = File('/sgt/w/note.txt');
+      final file = File('$_storageRoot/note.txt');
       file.writeAsStringSync('keep');
       final spy = _ConfirmSpy(true);
       final ctx = _context(_settings(mode: PermissionMode.manual), spy);
@@ -356,13 +357,13 @@ void main() {
       final result = await _tool('delete_path').run({'path': '~'}, ctx);
       expect(result.isError, isTrue);
       expect(result.content, contains('Refusing to delete'));
-      expect(Directory('/sgt/w').existsSync(), isTrue);
+      expect(Directory(_storageRoot).existsSync(), isTrue);
       expect(spy.asks, isEmpty);
     });
 
     test('delete_path asks before a normal path and honours the cancel',
         () async {
-      final file = File('/sgt/w/doomed.txt');
+      final file = File('$_storageRoot/doomed.txt');
       file.writeAsStringSync('bye');
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(), spy);
@@ -446,8 +447,8 @@ void main() {
 
     test('build_apk goes through the permission gate (Manual asks)',
         () async {
-      final proj = Directory('$_fsBase\\w\\proj')..createSync(recursive: true);
-      File('${proj.path}\\AndroidManifest.xml').writeAsStringSync('<manifest/>');
+      final proj = Directory('$_storageRoot/proj')..createSync(recursive: true);
+      File('${proj.path}/AndroidManifest.xml').writeAsStringSync('<manifest/>');
       final spy = _ConfirmSpy(false);
       final ctx = _context(_settings(mode: PermissionMode.manual), spy);
       final result = await _tool('build_apk')
