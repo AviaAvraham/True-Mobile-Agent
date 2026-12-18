@@ -560,6 +560,53 @@ void main() {
     expect(find.byTooltip('Pick classifier model from provider'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('classifier picker sheet populates field and persists selection',
+      (tester) async {
+    final app = await bootState();
+    await app.updateSettings(
+      app.settings.copyWith(
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        classifierModel: '',
+      ),
+    );
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          navigatorObservers: [routeObserver],
+          home: SettingsScreen(
+            modelsFetcher: (_) async => const [
+              ModelInfo(id: 'gemini-3.5-flash-lite', vision: true),
+              ModelInfo(id: 'gemini-3.8-flash', vision: true),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Pick classifier model from provider'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('gemini-3.5-flash-lite'), findsOneWidget);
+    await tester.tap(find.text('gemini-3.5-flash-lite'));
+    await tester.pumpAndSettle();
+
+    final classifierField = find.widgetWithText(TextField, 'Classifier model');
+    expect(
+      tester.widget<TextField>(classifierField).controller!.text,
+      'gemini-3.5-flash-lite',
+    );
+    expect(app.settings.classifierModel, 'gemini-3.5-flash-lite');
+    expect(app.settings.effectiveClassifierModel, 'gemini-3.5-flash-lite');
+  });
 }
 
 class _FakeDevice {

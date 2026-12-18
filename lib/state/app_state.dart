@@ -339,6 +339,7 @@ class AppState extends ChangeNotifier {
 
   int _runToken = 0;
   Timer? _notifyTimer;
+  Future<void> _saveQueue = Future<void>.value();
   DateTime _lastRepair = DateTime.fromMillisecondsSinceEpoch(0);
 
   static Future<AppState> boot() async {
@@ -450,8 +451,11 @@ class AppState extends ChangeNotifier {
         prev.effectiveApiKey != next.effectiveApiKey) {
       PermissionGate.clearCache();
     }
-    await _settingsStore.save(next);
     notifyListeners();
+    final save = _saveQueue.then((_) => _settingsStore.save(next));
+    // Keep the chain alive even if a save fails so later updates still write.
+    _saveQueue = save.catchError((_) {});
+    await save;
   }
 
   /// Drops agent-config.json so the saved Settings apply again.

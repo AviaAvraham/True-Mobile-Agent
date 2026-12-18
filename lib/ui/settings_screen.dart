@@ -19,7 +19,10 @@ import 'usage_screen.dart';
 import 'widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.modelsFetcher});
+
+  /// Optional test seam for [_ModelPicker]; production uses [LlmClient].
+  final Future<List<ModelInfo>> Function(Settings)? modelsFetcher;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -1269,6 +1272,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         settings: _collect(),
         current: controller.text.trim(),
         title: title,
+        fetcher: widget.modelsFetcher,
       ),
     );
     if (!mounted) return;
@@ -1517,7 +1521,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                   final regularModel = _model.text.trim().isEmpty
                       ? Settings.defaultModel
                       : _model.text.trim();
-                  final hasOverride = _classifierModel.text.trim().isNotEmpty;
+                  final hasOverride = Settings(
+                    provider: _provider,
+                    classifierModel: _classifierModel.text,
+                  ).classifierModelOverride.isNotEmpty;
                   return TextField(
                     controller: _classifierModel,
                     onChanged: (_) => _scheduleAutosave(),
@@ -2190,11 +2197,13 @@ class _ModelPicker extends StatefulWidget {
     required this.settings,
     required this.current,
     this.title,
+    this.fetcher,
   });
 
   final Settings settings;
   final String current;
   final String? title;
+  final Future<List<ModelInfo>> Function(Settings)? fetcher;
 
   @override
   State<_ModelPicker> createState() => _ModelPickerState();
@@ -2203,7 +2212,10 @@ class _ModelPicker extends StatefulWidget {
 class _ModelPickerState extends State<_ModelPicker> {
   // Detailed list so rows can show the provider's display name; the raw id
   // is only the value picked back into the Model field.
-  late Future<List<ModelInfo>> _future =
+  late Future<List<ModelInfo>> _future = _load();
+
+  Future<List<ModelInfo>> _load() =>
+      widget.fetcher?.call(widget.settings) ??
       LlmClient(widget.settings).modelsDetailed();
   final TextEditingController _filter = TextEditingController();
   String _query = '';
@@ -2275,8 +2287,8 @@ class _ModelPickerState extends State<_ModelPicker> {
                                 style: TextStyle(color: kDim)),
                             SizedBox(height: 12),
                             TextButton(
-                              onPressed: () => setState(() => _future =
-                                  LlmClient(widget.settings).modelsDetailed()),
+                              onPressed: () =>
+                                  setState(() => _future = _load()),
                               child: Text('Try again',
                                   style: TextStyle(color: kAccent)),
                             ),
