@@ -19,7 +19,10 @@ import 'usage_screen.dart';
 import 'widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.modelsFetcher});
+
+  /// Optional test seam for [_ModelPicker]; production uses [LlmClient].
+  final Future<List<ModelInfo>> Function(Settings)? modelsFetcher;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -32,6 +35,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   late final TextEditingController _apiKey;
   late final TextEditingController _model;
   late final TextEditingController _fallback;
+  late final TextEditingController _classifierModel;
   late final TextEditingController _temperature;
   late final TextEditingController _maxTokens;
   late final TextEditingController _maxSteps;
@@ -70,6 +74,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _apiKey = TextEditingController(text: settings.apiKey);
     _model = TextEditingController(text: settings.model);
     _fallback = TextEditingController(text: settings.fallbackModels.join(', '));
+    _classifierModel = TextEditingController();
     _temperature =
         TextEditingController(text: settings.temperature?.toString() ?? '');
     _maxTokens =
@@ -96,6 +101,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _apiKey.text = s.apiKey;
     _model.text = s.model;
     _fallback.text = s.fallbackModels.join(', ');
+    _classifierModel.text = s.classifierModelOverride;
     _temperature.text = s.temperature?.toString() ?? '';
     _maxTokens.text = s.maxTokens?.toString() ?? '';
     _maxSteps.text = s.maxSteps.toString();
@@ -119,6 +125,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _apiKey.dispose();
     _model.dispose();
     _fallback.dispose();
+    _classifierModel.dispose();
     _temperature.dispose();
     _maxTokens.dispose();
     _maxSteps.dispose();
@@ -156,6 +163,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       allowWrites: _allowWrites,
       confirmDestructive: _confirmDestructive,
       permissionMode: _permissionMode,
+      classifierModel: _classifierModel.text.trim(),
       showToolDetails: _showUsage,
       systemPrompt: _systemPrompt.text.trim(),
       fallbackModels: [
@@ -169,6 +177,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   /// persist immediately; text fields debounce so a burst of keystrokes is
   /// one write. Memory keeps its own card Save (it is not a Settings field).
   void _persistNow() {
+    _saveTimer?.cancel();
     unawaited(_app.updateSettings(_collect()));
   }
 
@@ -459,20 +468,27 @@ class _SettingsScreenState extends State<SettingsScreen>
 
   void _selectProvider(ProviderPreset preset) {
     if (preset.id == _provider) return;
-    // Persist the fields as typed for the provider being left first, so
-    // switching chips never destroys an unsaved key.
-    final collected = _collect();
-    unawaited(_app.updateSettings(collected));
+    _saveTimer?.cancel();
+    // Keep any key typed for the provider being left inside a single atomic
+    // Settings write so concurrent encrypted saves cannot land out of order.
+    final keys = Map<String, String>.of(_app.settings.keys);
+    final leavingKey = _apiKey.text.trim();
+    if (leavingKey.isEmpty) {
+      keys.remove(_provider);
+    } else {
+      keys[_provider] = leavingKey;
+    }
     setState(() {
       _provider = preset.id;
       if (preset.baseUrl.isNotEmpty) _baseUrl.text = preset.baseUrl;
       if (preset.model != null) _model.text = preset.model!;
-      _apiKey.text = collected.keys[preset.id] ?? '';
+      _apiKey.text = keys[preset.id] ?? '';
       _fallback.text = preset.id == 'opencode'
           ? Settings.defaultFallbackModels.join(', ')
           : '';
+      _classifierModel.text = '';
     });
-    _persistNow();
+    unawaited(_app.updateSettings(_collect().copyWith(keys: keys)));
   }
 
   Future<void> _test() async {
@@ -1241,16 +1257,27 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Future<void> _pickModel() async {
+  Future<void> _pickModel({
+    TextEditingController? target,
+    String title = 'Model',
+  }) async {
+    FocusScope.of(context).unfocus();
+    final controller = target ?? _model;
     final picked = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       backgroundColor: kPanel,
       showDragHandle: true,
-      builder: (_) => _ModelPicker(settings: _collect(), current: _model.text),
+      builder: (_) => _ModelPicker(
+        settings: _collect(),
+        current: controller.text.trim(),
+        title: title,
+        fetcher: widget.modelsFetcher,
+      ),
     );
+    if (!mounted) return;
     if (picked != null && picked.isNotEmpty) {
-      setState(() => _model.text = picked);
+      setState(() => controller.text = picked);
       _persistNow();
     }
   }
@@ -1278,10 +1305,9 @@ class _SettingsScreenState extends State<SettingsScreen>
       // category list instead of leaving Settings.
       canPop: _page == 0,
       onPopInvokedWithResult: (didPop, _) {
+        _flushAutosave();
         if (!didPop) {
           setState(() => _page = 0);
-        } else {
-          _flushAutosave();
         }
       },
       child: Scaffold(
@@ -1289,9 +1315,14 @@ class _SettingsScreenState extends State<SettingsScreen>
         title: Text(_page == 0 ? 'Settings' : _categoryTitle(_page)),
         leading: IconButton(
           icon: Icon(Icons.arrow_back),
-          onPressed: () => _page == 0
-              ? Navigator.of(context).maybePop()
-              : setState(() => _page = 0),
+          onPressed: () {
+            _flushAutosave();
+            if (_page == 0) {
+              Navigator.of(context).maybePop();
+            } else {
+              setState(() => _page = 0);
+            }
+          },
         ),
       ),
       body: ListView(
@@ -1482,6 +1513,62 @@ class _SettingsScreenState extends State<SettingsScreen>
                   labelText: 'Fallback models',
                   hintText: 'comma separated, tried on 429/5xx',
                 ),
+              ),
+              SizedBox(height: 10),
+              ListenableBuilder(
+                listenable: Listenable.merge([_model, _classifierModel]),
+                builder: (context, _) {
+                  final regularModel = _model.text.trim().isEmpty
+                      ? Settings.defaultModel
+                      : _model.text.trim();
+                  final hasOverride = Settings(
+                    provider: _provider,
+                    classifierModel: _classifierModel.text,
+                  ).classifierModelOverride.isNotEmpty;
+                  return TextField(
+                    controller: _classifierModel,
+                    onChanged: (_) => _scheduleAutosave(),
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    decoration: InputDecoration(
+                      labelText: 'Classifier model',
+                      hintText: 'Same as model',
+                      helperText: hasOverride
+                          ? 'Used by Auto mode'
+                          : 'Auto mode · using $regularModel',
+                      helperMaxLines: 2,
+                      helperStyle: TextStyle(fontSize: 11, color: kDim),
+                      suffixIcon: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (hasOverride)
+                            IconButton(
+                              tooltip: 'Use regular model',
+                              visualDensity: VisualDensity.compact,
+                              constraints: const BoxConstraints(
+                                  minWidth: 40, minHeight: 44),
+                              icon: Icon(Icons.close, size: 17),
+                              onPressed: () {
+                                _classifierModel.clear();
+                                _persistNow();
+                              },
+                            ),
+                          IconButton(
+                            tooltip: 'Pick classifier model from provider',
+                            visualDensity: VisualDensity.compact,
+                            constraints: const BoxConstraints(
+                                minWidth: 40, minHeight: 44),
+                            icon: Icon(Icons.list_alt, size: 18),
+                            onPressed: () => _pickModel(
+                              target: _classifierModel,
+                              title: 'Classifier model',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
               ),
               SizedBox(height: 12),
               Row(
@@ -2106,10 +2193,17 @@ class _SettingsScreenState extends State<SettingsScreen>
 }
 
 class _ModelPicker extends StatefulWidget {
-  const _ModelPicker({required this.settings, required this.current});
+  const _ModelPicker({
+    required this.settings,
+    required this.current,
+    this.title,
+    this.fetcher,
+  });
 
   final Settings settings;
   final String current;
+  final String? title;
+  final Future<List<ModelInfo>> Function(Settings)? fetcher;
 
   @override
   State<_ModelPicker> createState() => _ModelPickerState();
@@ -2118,7 +2212,10 @@ class _ModelPicker extends StatefulWidget {
 class _ModelPickerState extends State<_ModelPicker> {
   // Detailed list so rows can show the provider's display name; the raw id
   // is only the value picked back into the Model field.
-  late Future<List<ModelInfo>> _future =
+  late Future<List<ModelInfo>> _future = _load();
+
+  Future<List<ModelInfo>> _load() =>
+      widget.fetcher?.call(widget.settings) ??
       LlmClient(widget.settings).modelsDetailed();
   final TextEditingController _filter = TextEditingController();
   String _query = '';
@@ -2138,6 +2235,21 @@ class _ModelPickerState extends State<_ModelPicker> {
         height: MediaQuery.of(context).size.height * 0.72,
         child: Column(
           children: [
+            if (widget.title != null && widget.title!.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: Text(
+                    widget.title!,
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                      color: kText,
+                    ),
+                  ),
+                ),
+              ),
             Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
               child: TextField(
@@ -2175,8 +2287,8 @@ class _ModelPickerState extends State<_ModelPicker> {
                                 style: TextStyle(color: kDim)),
                             SizedBox(height: 12),
                             TextButton(
-                              onPressed: () => setState(() => _future =
-                                  LlmClient(widget.settings).modelsDetailed()),
+                              onPressed: () =>
+                                  setState(() => _future = _load()),
                               child: Text('Try again',
                                   style: TextStyle(color: kAccent)),
                             ),
@@ -2206,6 +2318,7 @@ class _ModelPickerState extends State<_ModelPicker> {
                       final model = models[index];
                       return ListTile(
                         dense: true,
+                        selected: model.id == widget.current,
                         title: Text(
                           model.label,
                           maxLines: 1,
