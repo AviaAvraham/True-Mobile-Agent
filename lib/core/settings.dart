@@ -152,7 +152,7 @@ class Settings {
             ? defaultBaseUrl
             : baseUrl,
         model = (model == null || model.trim().isEmpty) ? defaultModel : model,
-        fallbackModels = fallbackModels ?? defaultFallbackModels,
+        fallbackModels = fallbackModels ?? const [],
         vision = vision ?? kModelSeesImages;
 
   /// Defaults come from lib/core/secrets.dart when it defines a preset.

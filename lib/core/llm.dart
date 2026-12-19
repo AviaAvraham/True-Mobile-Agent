@@ -361,6 +361,10 @@ class LlmClient {
   /// process (the persisted copy lives in Settings.responsesModels).
   static final Set<String> _catalogResponsesIds = {};
 
+  /// Clears process-wide Responses API routing ids learned from a previous
+  /// provider's `/models` catalog.
+  static void clearResponsesCache() => _catalogResponsesIds.clear();
+
   /// OpenCode Go routes some models (muse-ember, grok, gpt-luna…) over the
   /// Responses API: on chat completions their reasoning arrives only as
   /// encrypted blobs, while `/responses` with a summary request returns
