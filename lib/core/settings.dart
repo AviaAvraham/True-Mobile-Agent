@@ -183,22 +183,10 @@ class Settings {
   final bool onboarded;
   final String systemPrompt;
 
-  /// Previous hardcoded OpenCode classifier default; ignored on non-OpenCode
-  /// providers so upgraded installs fall back to the active model instead of
-  /// sending an OpenCode model name to Google/OpenAI/etc.
-  static const String legacyOpenCodeClassifier = 'glm-5.3-flash';
-
   /// Effective user override for the classifier model, or empty when Auto mode
   /// should use the active regular [model]. Single source of truth for both
   /// [effectiveClassifierModel] and the Settings UI field.
-  String get classifierModelOverride {
-    final trimmed = classifierModel.trim();
-    if (trimmed.isEmpty) return '';
-    if (provider != 'opencode' && trimmed == legacyOpenCodeClassifier) {
-      return '';
-    }
-    return trimmed;
-  }
+  String get classifierModelOverride => classifierModel.trim();
 
   /// Model used by Auto permission mode. Empty means "use the active regular
   /// model" on every provider.

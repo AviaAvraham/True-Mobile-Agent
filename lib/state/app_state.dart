@@ -452,10 +452,16 @@ class AppState extends ChangeNotifier {
       PermissionGate.clearCache();
     }
     notifyListeners();
+    await _saveSettings(next);
+  }
+
+  /// Serializes settings writes so overlapping saves land in order; without it
+  /// an older blob finishing last overwrites a newer one.
+  Future<void> _saveSettings(Settings next) {
     final save = _saveQueue.then((_) => _settingsStore.save(next));
     // Keep the chain alive even if a save fails so later updates still write.
     _saveQueue = save.catchError((_) {});
-    await save;
+    return save;
   }
 
   /// Drops agent-config.json so the saved Settings apply again.
@@ -523,7 +529,7 @@ class AppState extends ChangeNotifier {
       if (responsesIds.length != settings.responsesModels.length ||
           !responsesIds.containsAll(settings.responsesModels)) {
         settings = settings.copyWith(responsesModels: responsesIds);
-        await _settingsStore.save(settings);
+        await _saveSettings(settings);
       }
       if (catalog.isEmpty) catalogError = 'The provider returned no models.';
     } on LlmException catch (e) {

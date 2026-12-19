@@ -447,50 +447,30 @@ void main() {
     expect(app.settings.effectiveClassifierModel, app.settings.model);
   });
 
-  testWidgets('legacy glm-5.3-flash shows on OpenCode but hides on Gemini',
+  testWidgets('classifier value shows and persists the same on any provider',
       (tester) async {
-    final opencodeApp = await bootState();
-    await opencodeApp.updateSettings(
-      opencodeApp.settings.copyWith(
-        provider: 'opencode',
-        classifierModel: Settings.legacyOpenCodeClassifier,
-      ),
-    );
-    await pumpSettings(tester, opencodeApp);
-    await tester.tap(find.text('Model'));
-    await tester.pump();
-    final opencodeField = find.widgetWithText(TextField, 'Classifier model');
-    expect(
-      tester.widget<TextField>(opencodeField).controller!.text,
-      Settings.legacyOpenCodeClassifier,
-    );
-    expect(find.byTooltip('Use regular model'), findsOneWidget);
-
-    // Unmount first SettingsScreen so the second mounts fresh with initState.
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump();
-
-    final geminiApp = await bootState();
-    await geminiApp.updateSettings(
-      geminiApp.settings.copyWith(
+    final app = await bootState();
+    await app.updateSettings(
+      app.settings.copyWith(
         provider: 'gemini',
         model: 'gemini-3.5-flash-lite',
-        classifierModel: Settings.legacyOpenCodeClassifier,
+        classifierModel: 'glm-5.3-flash',
       ),
     );
-    await pumpSettings(tester, geminiApp);
+    await pumpSettings(tester, app);
     await tester.tap(find.text('Model'));
     await tester.pump();
-    final geminiField = find.widgetWithText(TextField, 'Classifier model');
+    final field = find.widgetWithText(TextField, 'Classifier model');
     expect(
-      tester.widget<TextField>(geminiField).controller!.text,
-      isEmpty,
+      tester.widget<TextField>(field).controller!.text,
+      'glm-5.3-flash',
     );
-    expect(find.byTooltip('Use regular model'), findsNothing);
+    expect(find.byTooltip('Use regular model'), findsOneWidget);
     expect(
-      tester.widget<TextField>(geminiField).decoration?.helperText,
-      'Auto mode · using gemini-3.5-flash-lite',
+      tester.widget<TextField>(field).decoration?.helperText,
+      'Used by Auto mode',
     );
+    expect(app.settings.effectiveClassifierModel, 'glm-5.3-flash');
   });
 
   testWidgets(

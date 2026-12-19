@@ -635,23 +635,14 @@ void main() {
           .effectiveClassifierModel,
       'gpt-4o-mini',
     );
-    // Legacy OpenCode installs that still hold glm-5.3-flash keep it on
-    // OpenCode, while non-OpenCode providers fall back to the active model.
-    expect(
-      Settings(
-        provider: 'opencode',
-        model: 'qwen3.8-flash',
-        classifierModel: Settings.legacyOpenCodeClassifier,
-      ).effectiveClassifierModel,
-      'glm-5.3-flash',
-    );
+    // No legacy guard: a classifier id is honored on every provider.
     expect(
       Settings(
         provider: 'gemini',
         model: 'gemini-3.8-flash',
-        classifierModel: Settings.legacyOpenCodeClassifier,
+        classifierModel: 'glm-5.3-flash',
       ).effectiveClassifierModel,
-      'gemini-3.8-flash',
+      'glm-5.3-flash',
     );
     // An explicit custom classifierModel is respected on any provider.
     expect(
