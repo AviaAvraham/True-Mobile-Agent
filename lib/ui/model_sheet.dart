@@ -1,4 +1,5 @@
 // Dart - lib/ui/model_sheet.dart - model picker: recent, provider list
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -16,15 +17,30 @@ String effortLabel(String? value) {
   return '${value[0].toUpperCase()}${value.substring(1)}';
 }
 
-/// Bottom sheet listing the provider's models. Applies the choice itself, so
-/// recents stay in sync with the saved settings.
-Future<void> showModelSheet(BuildContext context, {required AppState app}) {
+/// Bottom sheet listing the provider's models. By default applies the choice
+/// to the active chat model and updates recents; pass [onSelect] to pick a
+/// model for another purpose (such as the Auto-mode classifier) without
+/// modifying the active chat model or [Settings.recentModels].
+Future<void> showModelSheet(
+  BuildContext context, {
+  required AppState app,
+  String title = 'Select model',
+  String? selectedId,
+  bool showEffort = true,
+  FutureOr<void> Function(ModelInfo model)? onSelect,
+}) {
   return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: kPanel,
     showDragHandle: true,
-    builder: (_) => _ModelSheet(app: app),
+    builder: (_) => _ModelSheet(
+      app: app,
+      title: title,
+      selectedId: selectedId,
+      showEffort: showEffort,
+      onSelect: onSelect,
+    ),
   );
 }
 
@@ -107,9 +123,19 @@ PopupMenuItem<String> _effortItem(String value, bool checked) {
 }
 
 class _ModelSheet extends StatefulWidget {
-  const _ModelSheet({required this.app});
+  const _ModelSheet({
+    required this.app,
+    required this.title,
+    this.selectedId,
+    required this.showEffort,
+    this.onSelect,
+  });
 
   final AppState app;
+  final String title;
+  final String? selectedId;
+  final bool showEffort;
+  final FutureOr<void> Function(ModelInfo model)? onSelect;
 
   @override
   State<_ModelSheet> createState() => _ModelSheetState();
@@ -147,6 +173,12 @@ class _ModelSheetState extends State<_ModelSheet> {
       [for (final model in _app.catalog) if (model.chat) model];
 
   Future<void> _pick(ModelInfo model) async {
+    final custom = widget.onSelect;
+    if (custom != null) {
+      await custom(model);
+      if (mounted) Navigator.of(context).pop();
+      return;
+    }
     final recents = <String>[
       model.id,
       ..._settings.recentModels.where((id) => id != model.id),
@@ -244,7 +276,7 @@ class _ModelSheetState extends State<_ModelSheet> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Select model',
+                              widget.title,
                               style: TextStyle(
                                   fontSize: 16,
                                   fontWeight: FontWeight.w600,
@@ -317,22 +349,30 @@ class _ModelSheetState extends State<_ModelSheet> {
   }
 
   Widget _loading(BuildContext context) {
+    final loading = _app.catalogLoading ||
+        (_app.catalog.isEmpty && _app.catalogError.isEmpty);
+    final message = _app.catalogError.isNotEmpty
+        ? _app.catalogError
+        : loading
+            ? 'Loading models…'
+            : 'No chat models available.';
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            SizedBox(
-              width: 18,
-              height: 18,
-              child: CircularProgressIndicator(strokeWidth: 1.5, color: kAccent),
-            ),
-            const SizedBox(height: 12),
+            if (loading) ...[
+              SizedBox(
+                width: 18,
+                height: 18,
+                child:
+                    CircularProgressIndicator(strokeWidth: 1.5, color: kAccent),
+              ),
+              const SizedBox(height: 12),
+            ],
             Text(
-              _app.catalogError.isEmpty
-                  ? 'Loading models…'
-                  : _app.catalogError,
+              message,
               textAlign: TextAlign.center,
               style: TextStyle(color: kDim, fontSize: 12.5),
             ),
@@ -348,13 +388,16 @@ class _ModelSheetState extends State<_ModelSheet> {
   }
 
   Widget _tile(ModelInfo model) {
+    final selectedId = widget.selectedId ?? _settings.model;
     return ModelRow(
       model: model,
-      selected: model.id == _settings.model,
-      effort: _settings.effortFor(model.id),
+      selected: model.id == selectedId,
+      effort: widget.showEffort ? _settings.effortFor(model.id) : null,
       provider: ProviderPreset.byId(_settings.provider).label,
       onTap: () => _pick(model),
-      onEffortTap: (anchor) => _openEffort(model, anchor),
+      onEffortTap: widget.showEffort
+          ? (anchor) => _openEffort(model, anchor)
+          : null,
     );
   }
 }
@@ -412,6 +455,7 @@ class _ModelRowState extends State<ModelRow> {
         clipBehavior: Clip.antiAlias,
         child: ListTile(
           dense: true,
+          selected: selected,
           leading: Container(
             width: 26,
             height: 26,

@@ -13,16 +13,14 @@ import '../core/models.dart';
 import '../core/perm_flow.dart';
 import '../core/settings.dart';
 import '../state/app_state.dart';
+import 'model_sheet.dart';
 import 'route_observer.dart';
 import 'theme.dart';
 import 'usage_screen.dart';
 import 'widgets.dart';
 
 class SettingsScreen extends StatefulWidget {
-  const SettingsScreen({super.key, this.modelsFetcher});
-
-  /// Optional test seam for [_ModelPicker]; production uses [LlmClient].
-  final Future<List<ModelInfo>> Function(Settings)? modelsFetcher;
+  const SettingsScreen({super.key});
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -33,11 +31,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   late final AppState _app;
   late final TextEditingController _baseUrl;
   late final TextEditingController _apiKey;
-  late final TextEditingController _model;
-  late final TextEditingController _fallback;
   late final TextEditingController _classifierModel;
-  late final TextEditingController _temperature;
-  late final TextEditingController _maxTokens;
   late final TextEditingController _maxSteps;
   late final TextEditingController _systemPrompt;
   late final TextEditingController _memory;
@@ -72,13 +66,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     final settings = _app.settings;
     _baseUrl = TextEditingController(text: settings.baseUrl);
     _apiKey = TextEditingController(text: settings.apiKey);
-    _model = TextEditingController(text: settings.model);
-    _fallback = TextEditingController(text: settings.fallbackModels.join(', '));
     _classifierModel = TextEditingController();
-    _temperature =
-        TextEditingController(text: settings.temperature?.toString() ?? '');
-    _maxTokens =
-        TextEditingController(text: settings.maxTokens?.toString() ?? '');
     _maxSteps = TextEditingController(text: settings.maxSteps.toString());
     _systemPrompt = TextEditingController(text: settings.systemPrompt);
     _memory = TextEditingController(text: _app.memory);
@@ -99,11 +87,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   void _seedControllers(Settings s) {
     _baseUrl.text = s.baseUrl;
     _apiKey.text = s.apiKey;
-    _model.text = s.model;
-    _fallback.text = s.fallbackModels.join(', ');
     _classifierModel.text = s.classifierModelOverride;
-    _temperature.text = s.temperature?.toString() ?? '';
-    _maxTokens.text = s.maxTokens?.toString() ?? '';
     _maxSteps.text = s.maxSteps.toString();
     _systemPrompt.text = s.systemPrompt;
     _provider = s.provider;
@@ -123,11 +107,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _app.permStateHook = null;
     _baseUrl.dispose();
     _apiKey.dispose();
-    _model.dispose();
-    _fallback.dispose();
     _classifierModel.dispose();
-    _temperature.dispose();
-    _maxTokens.dispose();
     _maxSteps.dispose();
     _systemPrompt.dispose();
     _memory.dispose();
@@ -135,8 +115,6 @@ class _SettingsScreenState extends State<SettingsScreen>
   }
 
   Settings _collect() {
-    final temperature = double.tryParse(_temperature.text.trim());
-    final maxTokens = int.tryParse(_maxTokens.text.trim());
     final maxSteps = int.tryParse(_maxSteps.text.trim());
     final keys = Map<String, String>.of(_app.settings.keys);
     if (_apiKey.text.trim().isEmpty) {
@@ -151,13 +129,8 @@ class _SettingsScreenState extends State<SettingsScreen>
           ? Settings.defaultBaseUrl
           : _baseUrl.text.trim(),
       apiKey: _apiKey.text.trim(),
-      model: _model.text.trim().isEmpty
-          ? Settings.defaultModel
-          : _model.text.trim(),
-      temperature: temperature,
-      clearTemperature: temperature == null,
-      maxTokens: maxTokens,
-      clearMaxTokens: maxTokens == null,
+      clearTemperature: true,
+      clearMaxTokens: true,
       maxSteps: (maxSteps ?? _app.settings.maxSteps).clamp(0, 80),
       stream: _stream,
       allowWrites: _allowWrites,
@@ -166,10 +139,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       classifierModel: _classifierModel.text.trim(),
       showToolDetails: _showUsage,
       systemPrompt: _systemPrompt.text.trim(),
-      fallbackModels: [
-        for (final model in _fallback.text.split(','))
-          if (model.trim().isNotEmpty) model.trim(),
-      ],
+      fallbackModels: const [],
     );
   }
 
@@ -227,7 +197,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
     if (confirmed != true || !mounted) return;
     _saveTimer?.cancel();
-    final defaults = Settings().copyWith(keys: _app.settings.keys);
+    final defaults = Settings().copyWith(
+      keys: _app.settings.keys,
+      fallbackModels: const [],
+    );
     await _app.updateSettings(defaults);
     if (!mounted) return;
     setState(() => _seedControllers(defaults));
@@ -481,14 +454,15 @@ class _SettingsScreenState extends State<SettingsScreen>
     setState(() {
       _provider = preset.id;
       if (preset.baseUrl.isNotEmpty) _baseUrl.text = preset.baseUrl;
-      if (preset.model != null) _model.text = preset.model!;
       _apiKey.text = keys[preset.id] ?? '';
-      _fallback.text = preset.id == 'opencode'
-          ? Settings.defaultFallbackModels.join(', ')
-          : '';
       _classifierModel.text = '';
     });
-    unawaited(_app.updateSettings(_collect().copyWith(keys: keys)));
+    unawaited(_app.updateSettings(
+      _collect().copyWith(
+        keys: keys,
+        model: preset.model,
+      ),
+    ));
   }
 
   Future<void> _test() async {
@@ -1257,29 +1231,23 @@ class _SettingsScreenState extends State<SettingsScreen>
     );
   }
 
-  Future<void> _pickModel({
-    TextEditingController? target,
-    String title = 'Model',
-  }) async {
+  Future<void> _pickClassifierModel() async {
     FocusScope.of(context).unfocus();
-    final controller = target ?? _model;
-    final picked = await showModalBottomSheet<String>(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: kPanel,
-      showDragHandle: true,
-      builder: (_) => _ModelPicker(
-        settings: _collect(),
-        current: controller.text.trim(),
-        title: title,
-        fetcher: widget.modelsFetcher,
-      ),
+    // Flush any pending Base URL / API key edit so AppState invalidates the
+    // cached catalog and the sheet loads from what is currently on screen.
+    _flushAutosave();
+    await showModelSheet(
+      context,
+      app: _app,
+      title: 'Classifier model',
+      selectedId: _app.settings.effectiveClassifierModel,
+      showEffort: false,
+      onSelect: (model) {
+        if (!mounted) return;
+        _classifierModel.text = model.id;
+        _persistNow();
+      },
     );
-    if (!mounted) return;
-    if (picked != null && picked.isNotEmpty) {
-      setState(() => controller.text = picked);
-      _persistNow();
-    }
   }
 
   @override
@@ -1335,7 +1303,7 @@ class _SettingsScreenState extends State<SettingsScreen>
             _categoryTile(
               icon: Icons.smart_toy_outlined,
               title: 'Model',
-              subtitle: 'Provider, API key and model',
+              subtitle: 'Provider, API key and classifier model',
               color: const Color(0xFFF59E0B),
               onTap: () => _openCategory(1),
             ),
@@ -1481,46 +1449,20 @@ class _SettingsScreenState extends State<SettingsScreen>
                   ),
                 ),
               ),
-              SizedBox(height: 10),
-              Text(
-                'The picker lists whatever the provider reports at /models. '
-                'OpenCode Console free models (…-free, big-pickle) only run '
-                'inside OpenCode itself: a third-party app gets 429, so they '
-                'are not offered here. Go models are the ones that work.',
-                style: TextStyle(fontSize: 11.5, color: kDim, height: 1.45),
-              ),
-              SizedBox(height: 10),
-              TextField(
-                controller: _model,
-                onChanged: (_) => _scheduleAutosave(),
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: 'Model',
-                  hintText: Settings.defaultModel,
-                  suffixIcon: IconButton(
-                    tooltip: 'Pick from provider',
-                    icon: Icon(Icons.list_alt, size: 18),
-                    onPressed: _pickModel,
-                  ),
+              if (_provider == 'opencode') ...[
+                SizedBox(height: 10),
+                Text(
+                  'The picker lists whatever the provider reports at /models. '
+                  'OpenCode Console free models (…-free, big-pickle) only run '
+                  'inside OpenCode itself: a third-party app gets 429, so they '
+                  'are not offered here. Go models are the ones that work.',
+                  style: TextStyle(fontSize: 11.5, color: kDim, height: 1.45),
                 ),
-              ),
-              SizedBox(height: 10),
-              TextField(
-                controller: _fallback,
-                onChanged: (_) => _scheduleAutosave(),
-                autocorrect: false,
-                decoration: InputDecoration(
-                  labelText: 'Fallback models',
-                  hintText: 'comma separated, tried on 429/5xx',
-                ),
-              ),
+              ],
               SizedBox(height: 10),
               ListenableBuilder(
-                listenable: Listenable.merge([_model, _classifierModel]),
+                listenable: _classifierModel,
                 builder: (context, _) {
-                  final regularModel = _model.text.trim().isEmpty
-                      ? Settings.defaultModel
-                      : _model.text.trim();
                   final hasOverride = Settings(
                     provider: _provider,
                     classifierModel: _classifierModel.text,
@@ -1532,10 +1474,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                     enableSuggestions: false,
                     decoration: InputDecoration(
                       labelText: 'Classifier model',
-                      hintText: 'Same as model',
+                      hintText: 'Same as chat model',
                       helperText: hasOverride
                           ? 'Used by Auto mode'
-                          : 'Auto mode · using $regularModel',
+                          : 'Auto mode · uses chat model when empty',
                       helperMaxLines: 2,
                       helperStyle: TextStyle(fontSize: 11, color: kDim),
                       suffixIcon: Row(
@@ -1543,7 +1485,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                         children: [
                           if (hasOverride)
                             IconButton(
-                              tooltip: 'Use regular model',
+                              tooltip: 'Use chat model',
                               visualDensity: VisualDensity.compact,
                               constraints: const BoxConstraints(
                                   minWidth: 40, minHeight: 44),
@@ -1559,41 +1501,13 @@ class _SettingsScreenState extends State<SettingsScreen>
                             constraints: const BoxConstraints(
                                 minWidth: 40, minHeight: 44),
                             icon: Icon(Icons.list_alt, size: 18),
-                            onPressed: () => _pickModel(
-                              target: _classifierModel,
-                              title: 'Classifier model',
-                            ),
+                            onPressed: _pickClassifierModel,
                           ),
                         ],
                       ),
                     ),
                   );
                 },
-              ),
-              SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextField(
-                      controller: _temperature,
-                      onChanged: (_) => _scheduleAutosave(),
-                      keyboardType:
-                          TextInputType.numberWithOptions(decimal: true),
-                      decoration: InputDecoration(
-                          labelText: 'Temperature', hintText: 'default'),
-                    ),
-                  ),
-                  SizedBox(width: 10),
-                  Expanded(
-                    child: TextField(
-                      controller: _maxTokens,
-                      onChanged: (_) => _scheduleAutosave(),
-                      keyboardType: TextInputType.number,
-                      decoration: InputDecoration(
-                          labelText: 'Max tokens', hintText: 'default'),
-                    ),
-                  ),
-                ],
               ),
             ],
           ),
@@ -2188,156 +2102,6 @@ class _SettingsScreenState extends State<SettingsScreen>
       subtitle: Text(subtitle, style: TextStyle(fontSize: 11.5, color: kDim)),
       value: value,
       onChanged: onChanged,
-    );
-  }
-}
-
-class _ModelPicker extends StatefulWidget {
-  const _ModelPicker({
-    required this.settings,
-    required this.current,
-    this.title,
-    this.fetcher,
-  });
-
-  final Settings settings;
-  final String current;
-  final String? title;
-  final Future<List<ModelInfo>> Function(Settings)? fetcher;
-
-  @override
-  State<_ModelPicker> createState() => _ModelPickerState();
-}
-
-class _ModelPickerState extends State<_ModelPicker> {
-  // Detailed list so rows can show the provider's display name; the raw id
-  // is only the value picked back into the Model field.
-  late Future<List<ModelInfo>> _future = _load();
-
-  Future<List<ModelInfo>> _load() =>
-      widget.fetcher?.call(widget.settings) ??
-      LlmClient(widget.settings).modelsDetailed();
-  final TextEditingController _filter = TextEditingController();
-  String _query = '';
-
-  @override
-  void dispose() {
-    _filter.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding:
-          EdgeInsets.only(bottom: MediaQuery.of(context).viewInsets.bottom),
-      child: SizedBox(
-        height: MediaQuery.of(context).size.height * 0.72,
-        child: Column(
-          children: [
-            if (widget.title != null && widget.title!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                child: Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: Text(
-                    widget.title!,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w600,
-                      color: kText,
-                    ),
-                  ),
-                ),
-              ),
-            Padding(
-              padding: EdgeInsets.fromLTRB(16, 0, 16, 10),
-              child: TextField(
-                controller: _filter,
-                onChanged: (v) => setState(() => _query = v.toLowerCase()),
-                decoration: InputDecoration(
-                  hintText: 'Filter models',
-                  prefixIcon: Icon(Icons.search, size: 18),
-                ),
-              ),
-            ),
-            Expanded(
-              child: FutureBuilder<List<ModelInfo>>(
-                future: _future,
-                builder: (context, snapshot) {
-                  if (snapshot.connectionState != ConnectionState.done) {
-                    return Center(
-                      child: SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                            strokeWidth: 1.5, color: kAccent),
-                      ),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    return Center(
-                      child: Padding(
-                        padding: EdgeInsets.all(24),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Text('${snapshot.error}',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(color: kDim)),
-                            SizedBox(height: 12),
-                            TextButton(
-                              onPressed: () =>
-                                  setState(() => _future = _load()),
-                              child: Text('Try again',
-                                  style: TextStyle(color: kAccent)),
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }
-                  final models = (snapshot.data ?? <ModelInfo>[])
-                      // Chat-capable only: embedding/decision models from
-                      // /models cannot answer completions (composer sheet
-                      // applies the same filter).
-                      .where((model) => model.chat)
-                      .where((model) =>
-                          _query.isEmpty ||
-                          model.id.toLowerCase().contains(_query) ||
-                          model.label.toLowerCase().contains(_query))
-                      .toList();
-                  if (models.isEmpty) {
-                    return Center(
-                        child:
-                            Text('No models', style: TextStyle(color: kDim)));
-                  }
-                  return ListView.builder(
-                    itemCount: models.length,
-                    itemBuilder: (context, index) {
-                      final model = models[index];
-                      return ListTile(
-                        dense: true,
-                        selected: model.id == widget.current,
-                        title: Text(
-                          model.label,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: kMono.copyWith(
-                            color: model.id == widget.current ? kAccent : kText,
-                            fontSize: 12.5,
-                          ),
-                        ),
-                        onTap: () => Navigator.of(context).pop(model.id),
-                      );
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
     );
   }
 }

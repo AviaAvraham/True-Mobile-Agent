@@ -343,7 +343,7 @@ class Agent {
             (message) => message.copyWith(
               text:
                   '${message.text}\n\n[the model hit its output limit mid-answer; '
-                  'raise Max tokens in Settings or ask for a shorter reply]',
+                  'ask for a shorter reply or ask it to continue]',
               streaming: false,
               isError: true,
             ),
