@@ -13,7 +13,8 @@
 param(
     [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
     [string]$Serial = "",
-    [string]$Filter = ""
+    [string]$Filter = "",
+    [switch]$Live
 )
 
 $ErrorActionPreference = 'Continue'
@@ -43,7 +44,11 @@ if ($Filter) {
         $hit
     })
 }
-if ($cases.Count -eq 0) {
+if (-not $Filter -and -not $Live) {
+    $liveNames = @('calendar', 'messages', 'run-lifecycle', 'screen-speed')
+    $cases = @($cases | Where-Object { $liveNames -notcontains ($_.Name -replace '\.case\.ps1$', '') })
+    Write-Host 'Skipped live-model cases (use -Live or -Filter): calendar, messages, run-lifecycle, screen-speed' -ForegroundColor DarkGray
+}if ($cases.Count -eq 0) {
     Write-Host 'No cases matched. Put *.case.ps1 files in tools/ui-cases.' -ForegroundColor Yellow
     exit 2
 }

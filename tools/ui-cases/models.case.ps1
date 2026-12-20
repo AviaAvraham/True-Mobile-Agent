@@ -99,9 +99,16 @@ function Dp([double]$Value) { return [int][Math]::Round($Value * $script:Density
 # One dump, parsed once. Text and content-desc are merged because Compose puts
 # labels in either attribute depending on the build.
 function Get-Dump {
-    Adb 'uiautomator dump /sdcard/ui_spec.xml' | Out-Null
-    $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
-    $raw = ($xml -join "`n")
+    $raw = ''
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Adb 'rm -f /sdcard/ui_spec.xml' | Out-Null
+        $dump = Adb 'uiautomator dump /sdcard/ui_spec.xml'
+        if ($dump -notmatch 'dumped to') { Start-Sleep -Milliseconds 250; continue }
+        $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
+        $raw = ($xml -join "`n")
+        if ($raw -match '<hierarchy') { break }
+        Start-Sleep -Milliseconds 250
+    }
     if ($raw -notmatch '<hierarchy') { return @() }
 
     $nodes = New-Object System.Collections.Generic.List[object]
