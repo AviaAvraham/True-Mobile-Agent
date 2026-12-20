@@ -1035,3 +1035,19 @@ User's uncommitted fix, synced and verified:
   ceiling: `maxSteps > 0` is the only step limit (the 10000 clamp on runtime
   config remains as config validation). Stop or cancellation ends a run.
   Host: 411 tests.
+
+## Tool-group chevron direction (2026-12-20)
+
+- Collapsed tool-activity groups show a left chevron (`chevron_left`);
+  expanded groups show a down chevron (`expand_more`). Test pins both states.
+
+## Drop the `+` prefix on collapsed tool groups (2026-12-20)
+
+- Collapsed tool-activity line now reads `5 commands` / `1 command, 1 tool` /
+  `2 tools · 1 failed` without the leading `+ `. Tests updated. Host: 411 tests.
+
+## Tool-group collapsed chevron points right (2026-12-20)
+
+- Reversed the earlier left-pointing collapsed chevron: collapsed tool-activity
+  groups show `chevron_right`; expanded show `expand_more` (down). Test updated.
+

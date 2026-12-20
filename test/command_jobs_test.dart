@@ -588,7 +588,7 @@ void main() {
     // command printed, never the first.
     expect(
         find.textContaining('Install packaging · almost done'), findsOneWidget);
-    expect(find.text('+ 1 command'), findsNothing);
+    expect(find.text('1 command'), findsNothing);
     // No preview block under it: no earlier output line shows anywhere.
     expect(find.text('building step 2'), findsNothing);
     expect(find.text('building step 3'), findsNothing);
@@ -657,7 +657,7 @@ void main() {
     await tester.pump();
 
     // Collapsed group line only: no preview, no elapsed, no badge.
-    expect(find.text('+ 1 command'), findsOneWidget);
+    expect(find.text('1 command'), findsOneWidget);
     expect(find.textContaining('hi'), findsNothing);
     expect(find.byTooltip('Move to background'), findsNothing);
   });
@@ -837,7 +837,7 @@ void main() {
       ),
     ));
     await tester.pump();
-    await tester.tap(find.text('+ 1 command'));
+    await tester.tap(find.text('1 command'));
     await tester.pump(const Duration(milliseconds: 50));
 
     // The title is read in full: no maxLines/ellipsis, it wraps as needed.
@@ -876,7 +876,7 @@ void main() {
       ),
     ));
     await tester.pump();
-    await tester.tap(find.text('+ 1 command'));
+    await tester.tap(find.text('1 command'));
     await tester.pump(const Duration(milliseconds: 50));
     await tester.tap(find.text('Echo test'));
     await tester.pump(const Duration(milliseconds: 50));

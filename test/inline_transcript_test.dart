@@ -79,10 +79,10 @@ void main() {
   });
 
   test('toolGroupLine: counts, singulars, failed suffix', () {
-    expect(toolGroupLine(commands: 5), '+ 5 commands');
-    expect(toolGroupLine(commands: 1, tools: 1), '+ 1 command, 1 tool');
-    expect(toolGroupLine(tools: 2, failed: 1), '+ 2 tools · 1 failed');
-    expect(toolGroupLine(tools: 1), '+ 1 tool');
+    expect(toolGroupLine(commands: 5), '5 commands');
+    expect(toolGroupLine(commands: 1, tools: 1), '1 command, 1 tool');
+    expect(toolGroupLine(tools: 2, failed: 1), '2 tools · 1 failed');
+    expect(toolGroupLine(tools: 1), '1 tool');
     expect(toolGroupLine(), '');
   });
 
@@ -156,16 +156,16 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('+ 1 command, 1 tool'), findsOneWidget);
-    expect(find.byIcon(Icons.expand_more), findsOneWidget);
+    expect(find.text('1 command, 1 tool'), findsOneWidget);
+    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
     // Collapsed by default: no rows visible.
     expect(find.text('Tool'), findsNothing);
     expect(find.text('Command'), findsNothing);
 
-    await tester.tap(find.text('+ 1 command, 1 tool'));
+    await tester.tap(find.text('1 command, 1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+    expect(find.byIcon(Icons.expand_more), findsOneWidget);
     expect(find.text('Tool'), findsOneWidget);
     expect(find.text('Command'), findsOneWidget);
     expect(find.byIcon(Icons.build_outlined), findsOneWidget);
@@ -180,13 +180,13 @@ void main() {
     // Never pumpAndSettle: the spinner animates forever.
     await tester.pump(const Duration(milliseconds: 50));
 
-    expect(find.text('+ 1 tool'), findsOneWidget);
+    expect(find.text('1 tool'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsWidgets);
     // Collapsed even while live: rows appear only on tap.
     expect(find.text('Tool'), findsNothing);
     expect(find.text('running…'), findsNothing);
 
-    await tester.tap(find.text('+ 1 tool'));
+    await tester.tap(find.text('1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Tool'), findsOneWidget);
   });
@@ -201,7 +201,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Tool'), findsNothing);
 
-    await tester.tap(find.text('+ 1 tool'));
+    await tester.tap(find.text('1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Tool'), findsOneWidget);
 
@@ -219,7 +219,7 @@ void main() {
     // Collapsing again also persists.
     await tester.pumpWidget(build('ig-p1'));
     await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(find.text('+ 1 tool'));
+    await tester.tap(find.text('1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
     expect(find.text('Tool'), findsNothing);
     await tester.pumpWidget(harness(const SizedBox()));
@@ -245,7 +245,7 @@ void main() {
     )));
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.tap(find.text('+ 1 command'));
+    await tester.tap(find.text('1 command'));
     await tester.pump(const Duration(milliseconds: 50));
 
     // No RenderFlex overflow at 220 px.
@@ -266,7 +266,7 @@ void main() {
           args: '{"path": "/sdcard/x.txt"}'),
     ])));
     await tester.pump(const Duration(milliseconds: 50));
-    await tester.tap(find.text('+ 1 tool'));
+    await tester.tap(find.text('1 tool'));
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.textContaining('RESULT-PAYLOAD-42'), findsNothing);
@@ -294,9 +294,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
 
     // The line carries the failure so a collapse never hides it.
-    expect(find.text('+ 1 command · 1 failed'), findsOneWidget);
+    expect(find.text('1 command · 1 failed'), findsOneWidget);
 
-    await tester.tap(find.text('+ 1 command · 1 failed'));
+    await tester.tap(find.text('1 command · 1 failed'));
     await tester.pump(const Duration(milliseconds: 50));
 
     expect(find.text('Command failed'), findsOneWidget);
@@ -369,14 +369,14 @@ void main() {
       // ignore: deprecated_member_use
       final root = tester.binding.pipelineOwner.semanticsOwner!.rootSemanticsNode!;
 
-      final collapsed = semanticsDataOf(root, '+ 1 command, collapsed');
+      final collapsed = semanticsDataOf(root, '1 command, collapsed');
       expect(collapsed, isNotNull);
       expect(collapsed!.hasFlag(SemanticsFlag.isButton), isTrue);
 
-      await tester.tap(find.bySemanticsLabel('+ 1 command, collapsed'));
+      await tester.tap(find.bySemanticsLabel('1 command, collapsed'));
       await tester.pump(const Duration(milliseconds: 50));
       expect(
-        find.bySemanticsLabel('+ 1 command, expanded'),
+        find.bySemanticsLabel('1 command, expanded'),
         findsOneWidget,
       );
 

@@ -314,8 +314,8 @@ String _compactNumber(double value) {
       : rounded.toStringAsFixed(1);
 }
 
-/// The collapsed line for one run of tool calls: `+ 5 commands`,
-/// `+ 1 command, 1 tool`, with a failed suffix so collapsing never hides
+/// The collapsed line for one run of tool calls: `5 commands`,
+/// `1 command, 1 tool`, with a failed suffix so collapsing never hides
 /// a failure (`· 1 failed`).
 String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
   final parts = <String>[
@@ -323,7 +323,7 @@ String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
     if (tools > 0) _count(tools, 'tool', 'tools'),
   ];
   if (parts.isEmpty) return '';
-  return '+ ${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
+  return '${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
 }
 
 /// Removes the live marker line from a streamed row's text: the display
@@ -504,7 +504,7 @@ class _ThinkingInlineState extends State<ThinkingInline> {
 }
 
 /// One run of consecutive tool calls, inline in the flow: a single muted
-/// line (`+ 5 commands`) that expands to the per-call rows. Collapsed by
+/// line (`5 commands`) that expands to the per-call rows. Collapsed by
 /// default (live included); the choice persists by the run's first
 /// message id.
 class ToolActivityGroup extends StatefulWidget {
@@ -654,8 +654,8 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                           const SizedBox(width: 4),
                           Icon(
                               expanded
-                                  ? Icons.chevron_right
-                                  : Icons.expand_more,
+                                  ? Icons.expand_more
+                                  : Icons.chevron_right,
                               size: 16,
                               color: kDim),
                         ],
