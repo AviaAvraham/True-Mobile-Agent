@@ -1381,10 +1381,24 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
     super.didUpdateWidget(oldWidget);
     final changedConversation =
         oldWidget.conversationId != widget.conversationId;
-    if (changedConversation) _follow = true;
-    if (changedConversation || widget.contentSize > oldWidget.contentSize) {
+    if (changedConversation) {
+      _follow = true;
       _scheduleScroll();
+      return;
     }
+    if (widget.contentSize <= oldWidget.contentSize) return;
+    if (!widget.controller.hasClients) {
+      _scheduleScroll();
+      return;
+    }
+    // Content grew while the view was no longer pinned at the end — the user
+    // expanded a tool run or scrolled inside one. Do not yank them back down;
+    // follow only continues when they were still at the end before growth.
+    if (!_atEnd) {
+      _follow = false;
+      return;
+    }
+    _scheduleScroll();
   }
 
   void scrollToEnd() {

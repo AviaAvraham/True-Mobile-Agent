@@ -609,15 +609,18 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                       onTap: _toggle,
                       child: Row(
                         children: [
-                          if (_live) ...[
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 1.3, color: kAccent),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
+                          // Reserved slot: arming/disarming the live spinner
+                          // must not shift the header text sideways on every
+                          // new tool call.
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: _live
+                                ? CircularProgressIndicator(
+                                    strokeWidth: 1.3, color: kAccent)
+                                : null,
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text.rich(
                               TextSpan(
