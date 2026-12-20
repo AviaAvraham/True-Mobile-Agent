@@ -101,8 +101,11 @@ function Get-Dump {
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
         $click = $false
         if ($node -match 'clickable="true"') { $click = $true }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class     = $cls
                 Text      = ([System.Web.HttpUtility]::HtmlDecode($text + ' ' + $desc)).Trim()
                 Clickable = $click
                 X1        = [int]$Matches[1]
@@ -140,14 +143,15 @@ function Start-Chat {
 }
 
 function Find-Composer([object[]]$Nodes) {
-    $c = @($Nodes | Where-Object { $_.Text -match '(?i)ask\s+anything' }) | Select-Object -First 1
-    if ($c) { return $c }
-    $lo = $script:ScreenH * 0.80
+    # The chat composer: the wide, short TEXT FIELD low on the screen. Class is
+    # required - a modal sheet's merged row is also wide and short, and would
+    # otherwise be mistaken for the composer.
     return @($Nodes | Where-Object {
-        $_.Clickable -and $_.Y1 -ge $lo -and
-        ($_.Y2 - $_.Y1) -gt (Dp 24) -and ($_.Y2 - $_.Y1) -lt (Dp 90) -and
-        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.5)
-    }) | Select-Object -First 1
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
+        ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+        $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1)
 }
 
 # The app-bar overflow. Content-desc is "More options" or a vertical-ellipsis glyph on most
@@ -169,8 +173,11 @@ function Find-MoreButton([object[]]$Nodes) {
 
 # Markers that exist on the Settings screen and nowhere else in the chat UI.
 function Test-SettingsScreen([object[]]$Nodes) {
+    # Section titles that exist on the Settings screen and nowhere else in the
+    # chat UI. 'Permission mode' is NOT one (the composer sheet carries it), and
+    # neither is 'self test' (a chat thread can be titled that).
     $hit = @($Nodes | Where-Object {
-        $_.Text -and $_.Text -match '(?i)screen\s*loop|calendar\s*\(\s*read[\s-]?only\s*\)|self\s*test|permission\s+mode'
+        $_.Text -and $_.Text -match '(?i)screen\s*loop|calendar\s*\(\s*read[\s-]?only\s*\)'
     })
     return ($hit.Count -gt 0)
 }
@@ -256,7 +263,10 @@ function Open-Settings {
         $menu = Open-Menu
         if (-not $menu) { return 'nomenu' }
 
-        $row = @($menu.Rows | Where-Object { -not $tried.ContainsKey((Get-NodeKey $_)) }) | Select-Object -First 1
+        $row = @($menu.Rows | Where-Object { $_.Text.Trim() -match '(?i)^settings$' }) | Select-Object -First 1
+        if (-not $row) {
+            $row = @($menu.Rows | Where-Object { -not $tried.ContainsKey((Get-NodeKey $_)) }) | Select-Object -First 1
+        }
         if (-not $row) { return 'nosettings' }
         $tried[(Get-NodeKey $row)] = $true
 
@@ -327,20 +337,63 @@ Start-Chat
 # ------------------------------------------------------------------- the case ----
 $script:Area = 'ScreenSpeed'
 
+# Unwind from wherever the previous case left the app: a Settings route
+# survives am start, and its app-bar menu is not the chat overflow. Never press
+# BACK when another app is in front (that wanders into system Settings).
+for ($i = 0; $i -lt 4; $i++) {
+    $focus = (Adb "dumpsys window | grep -E 'mCurrentFocus'")
+    if ($focus -notmatch 'com\.mobileagent') {
+        $null = Adb 'am start -n com.mobileagent/.MainActivity'
+        Start-Sleep -Milliseconds 800
+        continue
+    }
+    $nodes = @(Get-Dump)
+    if (Find-Composer $nodes) { break }
+    $null = Adb 'input keyevent 4'
+    Start-Sleep -Milliseconds 600
+}
+
+# A modal sheet can sit over the chat while the composer is still in the tree:
+# close it by exact title before touching the app bar.
+for ($i = 0; $i -lt 3; $i++) {
+    $nodes = @(Get-Dump)
+    $sheet = @($nodes | Where-Object {
+        $t = $_.Text.Trim()
+        ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+        ($t -match '^Search models') -or ($t -eq 'Camera') -or
+        ($t -eq 'Photos') -or ($t -eq 'Location')
+    }) | Select-Object -First 1
+    if (-not $sheet) { break }
+    $null = Adb 'input keyevent 4'
+    Start-Sleep -Milliseconds 500
+}
+
 $nav = Open-Settings
 if ($nav -eq 'nomenu') { Skip 'the app-bar overflow menu did not open on this build (no new menu rows)' }
 if ($nav -ne 'ok') { Fail 'the overflow menu opened but no row reached Settings (Settings is the last item)' }
 
 # ASSERT 1 - Settings carries the SCREEN LOOP card (scroll down; stop when the list is still).
+# On this build it lives under Settings > About, so open that once if the card is not on the
+# top-level list.
 $card = $null
 $sig = ''
 $still = 0
+$triedSubpage = $false
 $nodes = @()
 for ($i = 0; $i -lt 8; $i++) {
     $nodes = @(Get-Dump)
     if ($nodes.Count -eq 0 -and $i -ge 2) { Skip 'the accessibility tree is empty (device busy or screen off)' }
     $card = @($nodes | Where-Object { $_.Text -and $_.Text -match '(?i)screen\s*loop' }) | Select-Object -First 1
     if ($card) { break }
+    if (-not $triedSubpage) {
+        $entry = @($nodes | Where-Object { $_.Text -and $_.Text -match '(?i)^\s*about\b' }) | Select-Object -First 1
+        if ($entry) {
+            $triedSubpage = $true
+            Tap-Node $entry
+            Start-Sleep -Milliseconds 900
+            continue
+        }
+    }
     $now = (@($nodes | ForEach-Object { $_.Text }) -join '|')
     if ($now -eq $sig) { $still++ } else { $still = 0; $sig = $now }
     if ($still -ge 2) { break }

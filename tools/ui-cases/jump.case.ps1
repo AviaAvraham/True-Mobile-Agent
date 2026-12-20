@@ -81,8 +81,11 @@ function Get-Dump {
         if ($node -match 'text="([^"]*)"') { $text = $Matches[1] }
         $desc = ''
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class = $cls
                 Text = ([System.Web.HttpUtility]::HtmlDecode($text + $desc)).Trim()
                 X1   = [int]$Matches[1]
                 Y1   = [int]$Matches[2]
@@ -128,10 +131,7 @@ function Start-Chat {
     }
 }
 function Clear-Composer {
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+    $input = Get-Composer (Get-Dump)
     if (-not $input) { return }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -145,10 +145,7 @@ function Clear-Composer {
 
 function Send-Prompt([string]$Prompt) {
     Clear-Composer
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+    $input = Get-Composer (Get-Dump)
     if (-not $input) { Fail 'composer not found' 2 }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -157,19 +154,28 @@ function Send-Prompt([string]$Prompt) {
     Start-Sleep -Milliseconds 400
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 400
-    $send = (Get-Dump) | Where-Object {
-        $_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
+    $nodes = Get-Dump
+    $field = Get-Composer $nodes
+    if (-not $field) { Fail 'composer field vanished before sending' 2 }
+    # The composer row is the band under the field; the transcript's own icon
+    # buttons sit above it, so the band keeps the tap off them.
+    $send = $nodes | Where-Object {
+        $_.Y1 -ge ($field.Y2 - 24) -and
+        ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
     } | Sort-Object X2 -Descending | Select-Object -First 1
     if (-not $send) { Fail 'send control not found' 2 }
     Tap-Node $send
 }
 
+# The composer is the wide, short text field low on the screen. A raised
+# keyboard lifts it, so the test is on its bottom edge.
 function Get-Composer([object[]]$Nodes) {
-    $c = @($Nodes | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.70) -and ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4))
-    })
-    return ($c | Sort-Object Y1 -Descending | Select-Object -First 1)
+    return ($Nodes | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
+        ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+        $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1)
 }
 
 # Wide, tall text blocks above the composer are message rows.
@@ -297,10 +303,14 @@ if (-not $composer) { Fail 'composer not found after tapping the latest control'
 $still = Get-Pill $nodes $composer
 if ($still) { Fail "the 'latest' control is still shown after tapping it" }
 
-$back = @($nodes | Where-Object { $_.Text -eq $newest.Text }) | Select-Object -First 1
-if (-not $back) {
-    Fail "the newest message '$($newest.Text)' is not visible after tapping the latest control"
+# The newest row must be back in view. Its text may have streamed on since it was
+# sampled, so the check is that the bottom of the transcript sits at the newest
+# message again, not string equality with the earlier sample.
+$backRows = @(Get-Bubbles $nodes $composer | Sort-Object Y2)
+if ($backRows.Count -eq 0) {
+    Fail 'no message row above the composer after tapping the latest control'
 }
+$back = $backRows[-1]
 if ($back.Y2 -lt ($composer.Y1 - (Dp 220))) {
     Fail "the transcript stopped short of the bottom: newest row ends at y=$($back.Y2)"
 }

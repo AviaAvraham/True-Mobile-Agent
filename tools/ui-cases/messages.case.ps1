@@ -2,20 +2,19 @@
 #
 # Area: MessageActions
 # Spec under test (black box, no app source consulted):
-#   * every completed message carries a header row: copy at the right end, pencil
-#     exactly one icon to its left, at the TOP of the message block
+#   * a USER message carries an action row under its bubble, aligned to the
+#     trailing edge: pencil on the left, copy on the right
 #   * copy puts the message text on the clipboard and shows a short "Copied" snack bar
 #   * the pencil on a USER message opens the composer prefilled with that text plus an
 #     "editing an earlier message" hint
-#   * the pencil on an ASSISTANT reply prefills the composer with the reply text and
-#     marks nothing as edited
+#   * an ASSISTANT reply carries no pencil (only the copy action it shows, if any)
 #
-# Locator (device-verified shape, no labels assumed): a header is a cluster of
-# icon-sized (14-22dp) clickable nodes sharing a Y centre (within 6dp); the right-most
-# member is copy, the member one step left is pencil with a gap of at most 48dp. Each
-# cluster belongs to the nearest message row below it. Headers may sit outside the
-# bubble; nothing here depends on text or content-desc. "Copy is the right-hand icon"
-# is proven by behaviour: the right icon copies, the left icon prefills.
+# Locator (device-verified shape, no labels assumed): an action is a small
+# clickable node (~24-44dp) in a cluster sharing a Y centre (within 6dp), sitting
+# under the message it belongs to; the right-most member is copy, the member one
+# step left is pencil with a gap of at most 48dp. Nothing here depends on text
+# or content-desc of the icons. "Copy is the right-hand icon" is proven by
+# behaviour: the right icon copies, the left icon prefills.
 #
 #   powershell -File .\tools\ui-cases\messages.case.ps1 -Serial 192.168.7.16:39343
 
@@ -96,7 +95,10 @@ function Get-Dump {
             $x2 = [int]$Matches[3]
             $y2 = [int]$Matches[4]
             $clk = ($node -match 'clickable="true"')
+            $cls = ''
+            if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
             $nodes.Add([pscustomobject]@{
+                Class     = $cls
                 Text      = ([System.Web.HttpUtility]::HtmlDecode($text + $desc)).Trim()
                 Clickable = $clk
                 X1        = $x1
@@ -125,15 +127,24 @@ function Tap-Node($Node) {
 function Start-Chat {
     Adb 'am start -n com.mobileagent/.MainActivity' | Out-Null
     Start-Sleep -Milliseconds 900
-    Adb 'input keyevent 4' | Out-Null
-    Start-Sleep -Milliseconds 400
+    # Exact sheet markers only - never a bare "Permission mode" substring, and
+    # never an unconditional BACK (on the chat screen that leaves the app).
+    for ($i = 0; $i -lt 3; $i++) {
+        $nodes = Get-Dump
+        $sheet = @($nodes | Where-Object {
+                $t = $_.Text.Trim()
+                ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+                ($t -match '^Search models') -or ($t -eq 'Camera') -or
+                ($t -eq 'Photos') -or ($t -eq 'Location')
+            })
+        if ($sheet.Count -eq 0) { break }
+        Adb 'input keyevent 4' | Out-Null
+        Start-Sleep -Milliseconds 400
+    }
 }
 
 function Clear-Composer {
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+    $input = Get-Composer (Get-Dump)
     if (-not $input) { return }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -147,10 +158,7 @@ function Clear-Composer {
 
 function Send-Prompt([string]$Prompt) {
     Clear-Composer
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+    $input = Get-Composer (Get-Dump)
     if (-not $input) { Fail 'composer not found' 2 }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -159,20 +167,51 @@ function Send-Prompt([string]$Prompt) {
     Start-Sleep -Milliseconds 400
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 400
-    $send = (Get-Dump) | Where-Object {
-        $_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
-    } | Sort-Object X2 -Descending | Select-Object -First 1
-    if (-not $send) { Fail 'send control not found' 2 }
-    Tap-Node $send
+    # The send tap is only meaningful if the text really reached the field; a
+    # silent miss would otherwise show up much later as a missing reply.
+    $typed = (Get-Dump) | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1
+    $needle = ($Prompt -split ' ')[0]
+    if (-not $typed -or $typed.Text -notmatch [regex]::Escape($needle)) {
+        Fail "typed text did not reach the composer (field: '$(if ($typed) { $typed.Text } else { 'not found' })')" 2
+    }
+    # Tap the primary control until the field actually empties. The composer row
+    # is the band under the field; the transcript's own icon buttons sit above
+    # it, so the band is what keeps the tap off them.
+    for ($try = 0; $try -lt 3; $try++) {
+        $nodes = Get-Dump
+        $field = $nodes | Where-Object {
+            $_.Class -eq 'android.widget.EditText' -and
+            ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+        } | Sort-Object Y2 -Descending | Select-Object -First 1
+        if (-not $field) { Fail 'composer field vanished before sending' 2 }
+        $send = $nodes | Where-Object {
+            $_.Y1 -ge ($field.Y2 - 24) -and
+            ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
+        } | Sort-Object X2 -Descending | Select-Object -First 1
+        if (-not $send) { Fail 'send control not found' 2 }
+        Tap-Node $send
+        Start-Sleep -Milliseconds 500
+        $after = (Get-Dump) | Where-Object {
+            $_.Class -eq 'android.widget.EditText' -and
+            ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+        } | Sort-Object Y2 -Descending | Select-Object -First 1
+        if (-not $after -or $after.Text.Trim() -eq '') { return }
+    }
+    Fail 'the send control was tapped three times but the composer kept the text' 1
 }
 
-# The composer is the bottom-most control that spans most of the width.
+# The composer is the wide, short text field low on the screen. A raised
+# keyboard lifts it, so the test is on its bottom edge.
 function Get-Composer([object[]]$Nodes) {
-    $c = @($Nodes | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.70) -and ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4))
-    })
-    return ($c | Sort-Object Y1 -Descending | Select-Object -First 1)
+    return ($Nodes | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
+        ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+        $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1)
 }
 
 function Norm([string]$Value) {
@@ -199,8 +238,10 @@ $script:SnackPat = '(?i)\bcopied\b'
 $script:HintPat = '(?i)editing\s+(an\s+)?earlier'
 
 function Test-IconSize($Node) {
-    $min = Dp 14
-    $max = Dp 22
+    # Action icons are small clickable views at the trailing edge of a message
+    # (measured 34dp on the Poco), not 14dp glyph nodes.
+    $min = Dp 24
+    $max = Dp 44
     $w = $Node.X2 - $Node.X1
     $h = $Node.Y2 - $Node.Y1
     return ($w -ge $min -and $w -le $max -and $h -ge $min -and $h -le $max)
@@ -210,8 +251,9 @@ function Get-IconNodes([object[]]$Nodes) {
     return @($Nodes | Where-Object { $_.Clickable -and (Test-IconSize $_) })
 }
 
-# Clusters of icon-sized clickable nodes sharing a Y centre, at least two per cluster;
-# right-most is copy, the next one left is the pencil one icon away.
+# Clusters of small clickable nodes sharing a Y centre. The right-most member is
+# copy; a member one icon to its left (gap under 48dp) is the pencil, which only
+# user messages carry.
 function Get-HeaderGroups([object[]]$Nodes, $Composer) {
     $limit = $script:ScreenH
     if ($Composer) { $limit = $Composer.Y1 - (Dp 4) }
@@ -237,7 +279,6 @@ function Get-HeaderGroups([object[]]$Nodes, $Composer) {
 
     $groups = @()
     foreach ($c in $clusters) {
-        if ($c.Members.Count -lt 2) { continue }
         $ordered = @($c.Members | Sort-Object X2 -Descending)
         $copy = $ordered[0]
         $pencil = $null
@@ -247,7 +288,6 @@ function Get-HeaderGroups([object[]]$Nodes, $Composer) {
             $gap = $copy.X1 - $m.X2
             if ($gap -ge 0 -and $gap -le (Dp 48)) { $pencil = $m; break }
         }
-        if (-not $pencil) { continue }
         $groups += [pscustomobject]@{
             Copy   = $copy
             Edit   = $pencil
@@ -258,56 +298,44 @@ function Get-HeaderGroups([object[]]$Nodes, $Composer) {
     return @($groups | Sort-Object Mid)
 }
 
-# Message rows: text blocks above the composer, adjacent lines merged into one block so
-# a wrapped bubble counts once. Headers themselves carry no text, so they are not rows.
+# Message rows: text blocks above the composer, one per message. Flutter already
+# merges a bubble's wrapped lines into one semantics node, so no merging is done
+# here - merging adjacent blocks would glue two consecutive messages together
+# and mis-assign the action row between them.
 function Get-Rows([object[]]$Nodes, $Composer) {
     $limit = $script:ScreenH
     if ($Composer) { $limit = $Composer.Y1 - (Dp 4) }
-    $raw = @($Nodes | Where-Object {
+    return @($Nodes | Where-Object {
         $_.Text -and
         $_.Text -ne 'Ask anything about this phone' -and
         $_.Y2 -le $limit -and
         ($_.X2 - $_.X1) -ge (Dp 24) -and
         -not (Test-IconSize $_)
-    } | Sort-Object Y1)
-
-    $rows = @()
-    foreach ($r in $raw) {
-        if ($rows.Count -gt 0 -and $r.Y1 -le ($rows[$rows.Count - 1].Y2 + (Dp 16))) {
-            $last = $rows[$rows.Count - 1]
-            $last.Y2 = [Math]::Max($last.Y2, $r.Y2)
-            $last.X1 = [Math]::Min($last.X1, $r.X1)
-            $last.X2 = [Math]::Max($last.X2, $r.X2)
-            $last.Text = (($last.Text + ' ' + $r.Text).Trim())
-        } else {
-            $rows += [pscustomobject]@{
-                Text = $r.Text
-                X1   = $r.X1
-                Y1   = $r.Y1
-                X2   = $r.X2
-                Y2   = $r.Y2
-            }
-        }
-    }
-    return @($rows)
+    } | Sort-Object Y1 | ForEach-Object {
+        [pscustomobject]@{ Text = $_.Text; X1 = $_.X1; Y1 = $_.Y1; X2 = $_.X2; Y2 = $_.Y2 }
+    })
 }
 
 function Find-Row([object[]]$Rows, [string]$Pattern) {
     return (@($Rows | Where-Object { $_.Text -match $Pattern }) | Sort-Object Y1 -Descending | Select-Object -First 1)
 }
 
-# Each header group belongs to the nearest row below it (smallest positive distance).
+# Each action row sits UNDER its message (sometimes inside the merged row's Y
+# extent), so a group belongs to the row whose vertical interval is nearest its
+# centre - distance 0 when the group lies within the row.
 function Get-RowMap([object[]]$Rows, [object[]]$Groups) {
     $map = @{}
     foreach ($g in $Groups) {
         $best = -1
         $bestD = [double]::MaxValue
         for ($i = 0; $i -lt $Rows.Count; $i++) {
-            if ($Rows[$i].Y1 -le $g.Mid) { continue }
-            $d = $Rows[$i].Y1 - $g.Mid
+            $r = $Rows[$i]
+            $d = if ($g.Mid -lt $r.Y1) { $r.Y1 - $g.Mid }
+                 elseif ($g.Mid -gt $r.Y2) { $g.Mid - $r.Y2 }
+                 else { 0 }
             if ($d -lt $bestD) { $bestD = $d; $best = $i }
         }
-        if ($best -ge 0) { $map[$best] = $g }
+        if ($best -ge 0 -and $bestD -le (Dp 160)) { $map[$best] = $g }
     }
     return $map
 }
@@ -355,7 +383,7 @@ function Scroll-Newer {
 function Get-ClipboardText {
     foreach ($cmd in @('cmd clipboard get-text', 'cmd clipboard get')) {
         $out = ((Adb $cmd) -replace "`r", '').Trim()
-        if ($out -and $out -notmatch '(?i)unknown command|not found|usage:|error|exception|cannot') {
+        if ($out -and $out -notmatch '(?i)unknown command|not found|usage:|error|exception|cannot|no shell command implementation') {
             return $out
         }
     }
@@ -363,18 +391,14 @@ function Get-ClipboardText {
 }
 
 function Paste-Clipboard {
+    # Reading the clipboard back through the app: paste it into the composer
+    # (ctrl+v), then read the field. No transient context menu involved.
     Clear-Composer
-    $nodes = Get-Dump
-    $box = Get-Composer $nodes
+    $box = Get-Composer (Get-Dump)
     if (-not $box) { return $null }
-    $x = [int](($box.X1 + $box.X2) / 2)
-    $y = [int](($box.Y1 + $box.Y2) / 2)
-    Adb "input swipe $x $y $x $y 800" | Out-Null
-    Start-Sleep -Milliseconds 800
-    $menu = Get-Dump
-    $paste = @($menu | Where-Object { $_.Text -match '(?i)^paste' }) | Select-Object -First 1
-    if (-not $paste) { return $null }
-    Tap-Node $paste
+    Tap-Node $box
+    Start-Sleep -Milliseconds 300
+    Adb 'input keycombination 113 50' | Out-Null
     Start-Sleep -Milliseconds 600
     $box = Get-Composer (Get-Dump)
     if (-not $box) { return $null }
@@ -382,29 +406,43 @@ function Paste-Clipboard {
 }
 
 function Assert-Copy([string]$Label, $Group, [string]$Expected) {
-    $snack = $null
-    for ($attempt = 1; $attempt -le 2 -and -not $snack; $attempt++) {
-        Tap-Node $Group.Copy
-        $after = Get-Dump
-        $snack = @($after | Where-Object { $_.Text -match $script:SnackPat }) | Select-Object -First 1
+    Tap-Node $Group.Copy
+    Start-Sleep -Milliseconds 300
+    # The "Copied" snack bar lives 900 ms, shorter than one dump round trip, so
+    # it is recorded when caught but the clipboard is the assertion.
+    $clip = $null
+    for ($attempt = 0; $attempt -lt 3 -and -not $clip; $attempt++) {
+        $clip = Get-ClipboardText
+        if (-not $clip) { Start-Sleep -Milliseconds 300 }
     }
-    if (-not $snack) { Fail "$Label - no 'Copied' snack bar appeared after tapping copy" }
-
-    $clip = Get-ClipboardText
     if (-not $clip) { $clip = Paste-Clipboard }
     if (-not $clip) { Fail "$Label - could not read the clipboard from the host or through paste" }
     if ((Norm $clip) -ne (Norm $Expected)) {
         Fail "$Label - clipboard holds '$((Norm $clip))' instead of '$((Norm $Expected))'"
     }
+    $snack = @((Get-Dump) | Where-Object { $_.Text -match $script:SnackPat }) | Select-Object -First 1
+    if ($snack) { Write-Host "  $Label : 'Copied' snack bar seen" -ForegroundColor DarkGray }
 }
 
 function Assert-Pencil([string]$Label, $Group, [string]$Needle, [bool]$ExpectHint) {
     Clear-Composer
-    Tap-Node $Group.Edit
-    Start-Sleep -Milliseconds 500
-    $d = Get-Dump
-    $box = Get-Composer $d
-    if (-not $box) { Fail "$Label - composer not found after tapping the pencil" 2 }
+    $box = $null
+    $d = $null
+    for ($try = 0; $try -lt 3 -and -not $box; $try++) {
+        Tap-Node $Group.Edit
+        for ($i = 0; $i -lt 4; $i++) {
+            Start-Sleep -Milliseconds 500
+            $d = Get-Dump
+            $candidate = Get-Composer $d
+            if ($candidate -and (Norm $candidate.Text).Length -gt 0) { $box = $candidate; break }
+        }
+        if (-not $box) {
+            # The pair may have shifted (snack bar, scroll): refresh it.
+            $g = @(Get-HeaderGroups $d (Get-Composer $d) | Sort-Object Mid | Select-Object -Last 1)
+            if ($g.Count -gt 0 -and $g[0].Edit) { $Group = $g[0] }
+        }
+    }
+    if (-not $box) { Fail "$Label - the composer stayed empty after tapping the pencil" 2 }
     if ((Norm $box.Text) -notmatch [regex]::Escape($Needle)) {
         Fail "$Label - pencil prefilled '$($box.Text)' instead of the message text"
     }
@@ -429,8 +467,19 @@ Start-Chat
 $prompt = 'Add 19 and 23. Reply with only the number and nothing else.'
 Send-Prompt $prompt
 
-$nodes = Wait-Text '\b42\b' 50
-if (-not (Find-Text $nodes '\b42\b')) { Fail 'no assistant reply containing "42" within 50 s' 2 }
+# Settle at the bottom first: the newest exchange is what we assert on, and
+# auto-follow never jumps when the view was already scrolled up. Tap the app's
+# own 'latest' control until it is gone.
+for ($i = 0; $i -lt 6; $i++) {
+    $nodes = Get-Dump
+    $pill = $nodes | Where-Object { $_.Text -match '(?i)\blatest\b' } | Select-Object -First 1
+    if (-not $pill) { break }
+    Tap-Node $pill
+    Start-Sleep -Milliseconds 700
+}
+
+$nodes = Wait-Text '\b42\b' 90
+if (-not (Find-Text $nodes '\b42\b')) { Fail 'no assistant reply containing "42" within 90 s' 2 }
 
 # The transcript may hold older messages: walk back in history until both the prompt
 # and its reply show a header row, then assert on that visible window.
@@ -445,30 +494,20 @@ if (-not $scene.BotGroup) {
 }
 
 if ($scene.Groups.Count -eq 0) {
-    Fail 'no copy+pencil header row is visible in the transcript'
+    Fail 'no action row is visible in the transcript'
 }
 if (-not $scene.BotRow) { Fail 'the assistant reply "42" never came into view' 2 }
-if (-not $scene.BotGroup) { Fail 'the assistant reply has no copy+pencil header row' }
 if (-not $scene.UserRow) { Fail 'the user message never came into view' 2 }
-if (-not $scene.UserGroup) { Fail 'the user message has no copy+pencil header row' }
 
-# Every visible message row that has a header row above it must own one.
-$missing = @()
-for ($i = 0; $i -lt $scene.Rows.Count; $i++) {
-    $above = @($scene.Groups | Where-Object { $_.Mid -lt $scene.Rows[$i].Y1 })
-    if ($above.Count -eq 0) { continue }
-    if (-not $scene.Map.ContainsKey($i)) { $missing += $scene.Rows[$i] }
-}
-if ($missing.Count -gt 0) {
-    $names = ($missing | ForEach-Object { "'" + $_.Text.Substring(0, [Math]::Min(28, $_.Text.Length)) + "'" }) -join ', '
-    Fail "message rows without a copy+pencil header: $names"
+# Spec: the USER message carries pencil + copy under its bubble; the assistant
+# reply carries no pencil (only the copy it shows when the build exposes it).
+if (-not $scene.UserGroup) { Fail 'the user message has no pencil+copy action row' }
+if ($scene.UserGroup.Edit -eq $null) { Fail 'the user action row has no pencil left of copy' }
+if ($scene.BotGroup -and $scene.BotGroup.Edit) {
+    Fail 'the assistant reply carries a pencil, which only user messages may'
 }
 
 # Copy is the right-hand icon of the pair; the tap semantics prove the order below.
-
-# --- the reply: copy loads "42", the pencil prefills it and edits nothing
-Assert-Copy 'reply copy' $scene.BotGroup '42'
-Assert-Pencil 'reply pencil' $scene.BotGroup '42' $false
 
 # --- the user message: copy loads the prompt, the pencil opens an edit with a hint
 Assert-Copy 'user message copy' $scene.UserGroup $prompt
@@ -479,4 +518,4 @@ Start-Sleep -Milliseconds 300
 Clear-Composer
 
 $elapsed = [int]((Get-Date) - $script:Started).TotalSeconds
-Pass "every visible message has a copy+pencil header, clipboard holds the text, reply pencil prefills only, user pencil edits (${elapsed}s)"
+Pass "user message carries pencil+copy, copy loads the clipboard, pencil opens the edit with a hint, assistant reply has no pencil (${elapsed}s)"

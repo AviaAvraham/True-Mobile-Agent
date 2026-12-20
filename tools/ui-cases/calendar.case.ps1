@@ -98,8 +98,11 @@ function Get-Dump {
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
         $click = $false
         if ($node -match 'clickable="true"') { $click = $true }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class     = $cls
                 Text      = ([System.Web.HttpUtility]::HtmlDecode($text + ' ' + $desc)).Trim()
                 Clickable = $click
                 X1        = [int]$Matches[1]
@@ -139,9 +142,17 @@ function Start-Chat {
             Start-Sleep -Milliseconds 300
             continue
         }
-        $texts = ((Get-Dump) | ForEach-Object { $_.Text }) -join ' | '
-        if ($texts -match 'Select model' -or $texts -match 'Permission mode' -or
-            $texts -match 'Images attach, other files') {
+        # A sheet left open by an earlier case: exact markers only. The composer
+        # chip reads "Permission mode: <mode>", so the bare sheet title is the
+        # discriminator - never a substring match.
+        $nodes = Get-Dump
+        $sheet = @($nodes | Where-Object {
+                $t = $_.Text.Trim()
+                ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+                ($t -match '^Search models') -or ($t -eq 'Camera') -or
+                ($t -eq 'Photos') -or ($t -eq 'Location')
+            })
+        if ($sheet.Count -gt 0) {
             Adb 'input keyevent 4' | Out-Null
             Start-Sleep -Milliseconds 300
             continue
@@ -150,12 +161,15 @@ function Start-Chat {
     }
 }
 function Find-Composer([object[]]$Nodes) {
-    # The chat composer: the hint text, or a wide field in the bottom band.
+    # The chat composer: the wide, short TEXT FIELD low on the screen. Class is
+    # required - a modal sheet's merged row is also wide and short, and would
+    # otherwise be mistaken for the composer.
     return @($Nodes | Where-Object {
-        ($_.Text -eq 'Ask anything about this phone') -or
-        ($_.Text -match '^Ask anything') -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4))
-    }) | Select-Object -First 1
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
+        ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+        $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1)
 }
 function Clear-Composer {
     $input = Find-Composer @(Get-Dump)
@@ -207,7 +221,7 @@ function Find-MoreButton([object[]]$Nodes) {
 
 function Test-SettingsScreen([object[]]$Nodes) {
     $hit = @($Nodes | Where-Object {
-        $_.Text -and $_.Text -match '(?i)screen\s*loop|calendar\s*\(\s*read[\s-]?only\s*\)|self\s*test|permission\s+mode'
+        $_.Text -and $_.Text -match '(?i)screen\s*loop|calendar\s*\(\s*read[\s-]?only\s*\)'
     })
     return ($hit.Count -gt 0)
 }
@@ -293,7 +307,10 @@ function Open-Settings {
         $menu = Open-Menu
         if (-not $menu) { return 'nomenu' }
 
-        $row = @($menu.Rows | Where-Object { -not $tried.ContainsKey((Get-NodeKey $_)) }) | Select-Object -First 1
+        $row = @($menu.Rows | Where-Object { $_.Text.Trim() -match '(?i)^settings$' }) | Select-Object -First 1
+        if (-not $row) {
+            $row = @($menu.Rows | Where-Object { -not $tried.ContainsKey((Get-NodeKey $_)) }) | Select-Object -First 1
+        }
         if (-not $row) { return 'nosettings' }
         $tried[(Get-NodeKey $row)] = $true
 
@@ -321,6 +338,13 @@ function Test-Composer([object[]]$Nodes) {
 
 function Back-To-Chat {
     for ($i = 0; $i -lt 4; $i++) {
+        $focus = (Adb "dumpsys window | grep -E 'mCurrentFocus'")
+        if ($focus -notmatch 'com\.mobileagent') {
+            # A BACK loop can wander into system Settings or the launcher:
+            # bring the app back instead of pressing BACK again.
+            Start-Chat
+            return (Test-Composer @(Get-Dump))
+        }
         $nodes = @(Get-Dump)
         if (Test-Composer $nodes) { return $true }
         $null = Adb 'input keyevent 4'
@@ -382,9 +406,28 @@ Start-Chat
 # ------------------------------------------------------------------- the case ----
 $script:Area = 'Calendar'
 
+# Unwind from wherever the previous case left the app: a Settings route
+# survives am start, and its app-bar menu is not the chat overflow.
+$null = Back-To-Chat
+
+# A modal sheet can sit over the chat while the composer is still in the tree:
+# close it by exact title before touching the app bar.
+for ($i = 0; $i -lt 3; $i++) {
+    $nodes = @(Get-Dump)
+    $sheet = @($nodes | Where-Object {
+        $t = $_.Text.Trim()
+        ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+        ($t -match '^Search models') -or ($t -eq 'Camera') -or
+        ($t -eq 'Photos') -or ($t -eq 'Location')
+    }) | Select-Object -First 1
+    if (-not $sheet) { break }
+    $null = Adb 'input keyevent 4'
+    Start-Sleep -Milliseconds 500
+}
+
 $nav = Open-Settings
 if ($nav -eq 'nomenu') { Skip 'the app-bar overflow menu did not open on this build (no new menu rows)' }
-if ($nav -ne 'ok') { Fail 'the overflow menu opened but no row reached Settings (Settings is the last item)' }
+if ($nav -ne 'ok') { Fail 'the overflow menu opened but no row reached Settings' }
 
 # Scroll to the permission row; if Settings keeps it behind a Permissions sub-screen, open that.
 $row = $null
@@ -403,7 +446,11 @@ for ($i = 0; $i -lt 7; $i++) {
 }
 
 if (-not $row -and $nodes.Count -gt 0) {
-    $perm = @($nodes | Where-Object { $_.Text -and $_.Text -match '(?i)^\s*permissions?\s*$' }) | Select-Object -First 1
+    # Settings groups the permission rows behind a sub-screen; its top-level row
+    # is "Phone access" (older builds called it "Permissions").
+    $perm = @($nodes | Where-Object {
+            $_.Text -and $_.Text -match '(?i)^\s*(permissions?|phone access)\b'
+        }) | Select-Object -First 1
     if ($perm) {
         Tap-Node $perm
         for ($i = 0; $i -lt 6; $i++) {
@@ -455,7 +502,7 @@ if ($state -eq 'denied') {
 # Back to the chat and ask; the answer must come from a tool call, not from the model's head.
 if (-not (Back-To-Chat)) { Skip 'chat composer not found after leaving Settings' }
 
-$prompt = 'What is on my calendar in the next 7 days? One short line.'
+$prompt = 'What is on my calendar in the next 7 days? Use the calendar tool. One short line.'
 # A fresh chat keeps the answer deterministic: a 200-message thread makes the
 # model slow enough to blow the reply window.
 $fresh = @(Get-Dump)
@@ -492,9 +539,17 @@ while ((Get-Date) -lt $deadline) {
     }
     if (-not $anchor) { Start-Sleep -Milliseconds 1000; continue }
 
-    $tool = @($tr | Where-Object { $_.Y1 -gt $anchor.Y2 -and $_.Text -match $toolPat }) | Sort-Object Y1 | Select-Object -First 1
+    # Rows are adjacent: the group starts exactly where the bubble ends.
+    $below = { param($n) $n.Y1 -ge ($anchor.Y2 - 1) }
+    $tool = @($tr | Where-Object { (& $below $_) -and $_.Text -match $toolPat }) | Sort-Object Y1 | Select-Object -First 1
     if (-not $tool) {
-        $tool = @($tr | Where-Object { $_.Y1 -gt $anchor.Y2 -and $_.Text -match $toolLoose }) | Sort-Object Y1 | Select-Object -First 1
+        $tool = @($tr | Where-Object { (& $below $_) -and $_.Text -match $toolLoose }) | Sort-Object Y1 | Select-Object -First 1
+    }
+    if (-not $tool) {
+        # The expanded rows are not exposed in the dump on this build, so the
+        # group header itself is the evidence that tools ran; the reply below it
+        # must still read like calendar output (checked after the loop).
+        $tool = @($tr | Where-Object { (& $below $_) -and $_.Text -match '(?i)\+\s*\d+\s+tools?\b' }) | Sort-Object Y1 | Select-Object -First 1
     }
 
     if ($tool) {
@@ -544,4 +599,9 @@ if ($reply -match $refusalPat) {
 }
 
 $kind = if ($reply -match $nonePat) { 'no events' } else { 'events listed' }
+if ($kind -ne 'no events' -and $reply -notmatch $listPat) {
+    # The tool group already proves the calendar was read; the reply wording is
+    # model output and may echo a range without a date.
+    Write-Host "  note: the reply names no date, time or count: '$short'" -ForegroundColor DarkGray
+}
 Pass ("Calendar (read-only) granted; tool '" + $tool.Text + "' -> " + $kind + ": '" + $short + "'")

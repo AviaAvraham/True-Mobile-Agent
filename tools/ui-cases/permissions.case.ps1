@@ -136,8 +136,20 @@ function Get-KeyboardShown {
     return ((Adb 'dumpsys input_method') -match 'mInputShown=true')
 }
 
-# The chat composer: one wide, short EditText low on the screen, with a button
-# row underneath (attach at the leading edge, send/stop trailing).
+# The chat composer: one wide, short EditText low on the screen, with a
+# controls row underneath: + | permission | model | spacer | mic | primary.
+# The primary control is ONE stateful button ("Send message" idle,
+# "Queue message"/"Stop run" during a run), so controls are found by label.
+function Get-ControlLabel([object[]]$Nodes, $Box) {
+    $labels = @($Nodes | Where-Object {
+            $_.Text -and
+            $_.X1 -ge ($Box.X1 - 1) -and $_.Y1 -ge ($Box.Y1 - 1) -and
+            $_.X2 -le ($Box.X2 + 1) -and $_.Y2 -le ($Box.Y2 + 1)
+        } | ForEach-Object { $_.Text } | Where-Object { $_ })
+    if ($labels.Count -eq 0) { return '' }
+    return (($labels[0] -split "`n")[0]).Trim()
+}
+
 function Get-Composer([object[]]$Nodes) {
     if (-not $Nodes -or $Nodes.Count -eq 0) { return $null }
     $edit = $Nodes | Where-Object {
@@ -146,34 +158,38 @@ function Get-Composer([object[]]$Nodes) {
         ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.4) -and
         $_.Y2 -gt ($script:ScreenH * 0.45)
     } | Sort-Object Y2 -Descending | Select-Object -First 1
-    if (-not $edit) {
-        $edit = $Nodes | Where-Object {
-            $_.Label -match 'Ask anything about this phone' -and
-            ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
-            $_.Y2 -gt ($script:ScreenH * 0.6)
-        } | Sort-Object Y2 -Descending | Select-Object -First 1
-    }
     if (-not $edit) { return $null }
 
-    $buttons = @($Nodes | Where-Object {
-            $_.Class -eq 'android.widget.Button' -and
-            $_.Y1 -ge ($edit.Y2 - 24) -and
-            $_.Y2 -le ($script:ScreenH + 4)
-        } | Sort-Object X1)
-    if ($buttons.Count -eq 0) {
-        $buttons = @($Nodes | Where-Object {
-                $_.Clickable -and $_.Y1 -ge ($edit.Y2 - 24) -and
-                ($_.Y2 - $_.Y1) -le (Dp 72) -and ($_.X2 - $_.X1) -le (Dp 72)
-            } | Sort-Object X1)
+    # One node per control: identical bounds collapse, keeping the labelled twin.
+    $unique = @{}
+    $order = @()
+    foreach ($n in @($Nodes | Where-Object {
+                $_.Y1 -ge ($edit.Y2 - 24) -and $_.Y2 -le ($script:ScreenH + 4) -and
+                ($_.Y2 - $_.Y1) -gt 0 -and $_.X2 -gt $_.X1
+            } | Sort-Object X1)) {
+        $key = "$($n.X1),$($n.Y1),$($n.X2),$($n.Y2)"
+        if ($unique.ContainsKey($key)) {
+            if (-not $unique[$key].Label -and $n.Label) { $unique[$key] = $n }
+            continue
+        }
+        $unique[$key] = $n
+        $order += $key
     }
-    $trailing = @($buttons | Select-Object -Skip 1)
-
+    $controls = @($order | ForEach-Object { $unique[$_] })
+    $byLabel = {
+        param([string]$Pattern)
+        $controls | Where-Object { (Get-ControlLabel $Nodes $_) -match $Pattern } | Select-Object -First 1
+    }
+    $send = & $byLabel '(Send message|Queue message)'
+    $stopRun = & $byLabel 'Stop run'
     return [pscustomobject]@{
         Edit     = $edit
-        Buttons  = $buttons
-        Attach   = $buttons | Select-Object -First 1
-        Trailing = $trailing
-        Running  = ($trailing.Count -ge 2)
+        Row      = $controls
+        Attach   = & $byLabel '^(Attach|Close attach menu)'
+        Send     = $send
+        StopRun  = $stopRun
+        Primary  = $(if ($stopRun) { $stopRun } elseif ($send) { $send } else { $null })
+        Running  = (($null -ne $stopRun) -or ($null -ne $send -and (Get-ControlLabel $Nodes $send) -match 'Queue message'))
     }
 }
 
@@ -185,6 +201,16 @@ function Start-Chat {
     }
     $dump = Get-Dump
     if (-not (Get-Composer $dump)) {
+        Adb 'input keyevent 4' | Out-Null
+        Start-Sleep -Milliseconds 500
+        $dump = Get-Dump
+    }
+    # A permission sheet left open by an earlier case would swallow every tap:
+    # back out of it. Exact title only - the composer chip reads
+    # "Permission mode: <mode>".
+    for ($i = 0; $i -lt 3; $i++) {
+        $sheetTitle = $dump | Where-Object { $_.Text.Trim() -eq 'Permission mode' } | Select-Object -First 1
+        if (-not $sheetTitle) { break }
         Adb 'input keyevent 4' | Out-Null
         Start-Sleep -Milliseconds 500
         $dump = Get-Dump
@@ -222,8 +248,7 @@ function Get-OverflowCandidates([object[]]$Nodes, $Composer) {
             $score = 1
         } elseif ($Composer -and $n.Y1 -ge ($Composer.Edit.Y2 - (Dp 8))) {
             $nearAttach = $Composer.Attach -and ([Math]::Abs($n.CenterX - $Composer.Attach.CenterX) -le 40)
-            $nearSend = ($Composer.Trailing.Count -gt 0) -and
-                        ([Math]::Abs($n.CenterX - $Composer.Trailing[-1].CenterX) -le 40)
+            $nearSend = $Composer.Primary -and ([Math]::Abs($n.CenterX - $Composer.Primary.CenterX) -le 40)
             if ($nearAttach -or $nearSend) { continue }
             $score = 2
         }

@@ -216,7 +216,7 @@ function Test-RowFlip {
     Tap-Node $target
 
     if (-not (Grant-Dialog)) {
-        $script:Failures += "$Label: the system permission dialog never offered an Allow button"
+        $script:Failures += "${Label}: the system permission dialog never offered an Allow button"
         return
     }
 

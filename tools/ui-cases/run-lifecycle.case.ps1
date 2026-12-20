@@ -3,27 +3,26 @@
 # Area: RunLifecycle (TODO 10 overlay lifecycle, TODO 16 queue injection).
 #
 # Assertions, from the spec only:
-#   A. Starting a run raises the "Mobile Agent is working" pill at the top of the
-#      screen, and it is still up later in the same run.
+#   A. Once the agent opens a screen-control session, the screen-control bar
+#      (an accessibility overlay window) is up, and it is still up later in
+#      the same run.
 #   B. A message sent while the run is live is held as a queued chip above the
 #      composer, not dropped and not turned into a transcript bubble straight away.
 #   C. When the current tool batch ends, that queued text arrives in the
 #      transcript as a normal user bubble.
-#   D. Stopping the run clears the pill within 2 s (sampled on-device, one shell
-#      command: tap + three captures inside ~2 s). Stop is pressed the moment
-#      the queued bubble is seen, so the run is provably still live; if it is
-#      not (one trailing control), the teardown cannot be measured and the case
-#      exits 2 instead of failing.
+#   D. Stopping the run clears the bar within 2 s (sampled by adb round trip,
+#      so judged at that resolution). Stop is pressed the moment the queued
+#      bubble is seen, so the run is provably still live; if it is not, the
+#      teardown cannot be measured and the case exits 2 instead of failing.
 #   E. Nothing is left stuck: no "running..." row in the transcript and the
-#      composer is back to a single trailing control.
+#      composer is back to the idle Send message control.
 #
-# Timing: the run is held by "sleep 30" (Termux), the queued bubble is polled
-# every 500 ms for at most 40 s, and the teardown probe is one device shell
-# command so the samples are spaced in real time, not by adb round-trips.
+# Timing: the run is held by "sleep 30", the queued bubble is polled every
+# 500 ms for at most 40 s.
 #
-# The pill is an accessibility overlay window, so it is never in the Flutter
-# dump: it is detected from the top strip of a screencap (orange stroke
-# dominance) and cross-checked with `dumpsys window windows`.
+# The bar is an accessibility overlay window, so it is never in the Flutter
+# dump: it is counted from `dumpsys window windows` (its position and pixels
+# are proven by tools/overlay-proof.ps1).
 #
 #   powershell -File .\tools\ui-cases\run-lifecycle.case.ps1 -Serial 192.168.7.16:39343
 
@@ -35,7 +34,6 @@ param(
 $ErrorActionPreference = 'Continue'
 
 try { Add-Type -AssemblyName System.Web -ErrorAction Stop } catch { }
-try { Add-Type -AssemblyName System.Drawing -ErrorAction Stop } catch { }
 
 if (-not (Test-Path $Adb)) { $Adb = 'adb' }
 
@@ -43,8 +41,6 @@ $script:S = @()
 if ($Serial) { $script:S = @('-s', $Serial) }
 
 $script:Area = 'RunLifecycle'
-$script:ShotDir = Join-Path $env:TEMP 'mobile-agent-ui-cases'
-New-Item -ItemType Directory -Force -Path $script:ShotDir | Out-Null
 
 $script:ScreenW = 0
 $script:ScreenH = 0
@@ -63,11 +59,6 @@ function Pass([string]$Notes) {
 function Adb([string]$CommandLine) {
     $out = & $script:Adb @script:S shell $CommandLine 2>&1
     return ($out -join "`n")
-}
-
-function Pull([string]$Remote, [string]$Local) {
-    & $script:Adb @script:S pull $Remote $Local 2>&1 | Out-Null
-    return (Test-Path $Local)
 }
 
 function Pick-Device {
@@ -177,8 +168,20 @@ function Start-Chat {
 # ---------------------------------------------------------------- composer model
 #
 # The chat composer is one wide, short EditText in the lower part of the screen,
-# with a row of buttons under it. While a run is live the row carries one extra
-# trailing control (stop before send); idle it carries only send.
+# with a controls row under it: + | permission | model | spacer | mic | primary.
+# The primary control is ONE stateful button ("Send message" idle,
+# "Queue message" while running with text, "Stop run" while running empty), so a
+# positional trailing count is never used - it mistakes a chip for the button.
+function Get-ControlLabel([object[]]$Nodes, $Box) {
+    $labels = @($Nodes | Where-Object {
+            ("$($_.Text) $($_.Desc)").Trim() -and
+            $_.X1 -ge ($Box.X1 - 1) -and $_.Y1 -ge ($Box.Y1 - 1) -and
+            $_.X2 -le ($Box.X2 + 1) -and $_.Y2 -le ($Box.Y2 + 1)
+        } | ForEach-Object { ("$($_.Text) $($_.Desc)").Trim() } | Where-Object { $_ })
+    if ($labels.Count -eq 0) { return '' }
+    return (($labels[0] -split "`n")[0]).Trim()
+}
+
 function Get-Composer([object[]]$Nodes) {
     if (-not $Nodes -or $Nodes.Count -eq 0) { return $null }
     $edit = $Nodes | Where-Object {
@@ -187,34 +190,39 @@ function Get-Composer([object[]]$Nodes) {
         ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.4) -and
         $_.Y2 -gt ($script:ScreenH * 0.45)
     } | Sort-Object Y2 -Descending | Select-Object -First 1
-    if (-not $edit) {
-        $edit = $Nodes | Where-Object {
-            $_.Label -match 'Ask anything about this phone' -and
-            ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and
-            $_.Y2 -gt ($script:ScreenH * 0.6)
-        } | Sort-Object Y2 -Descending | Select-Object -First 1
-    }
     if (-not $edit) { return $null }
 
-    $buttons = @($Nodes | Where-Object {
-            $_.Class -eq 'android.widget.Button' -and
-            $_.Y1 -ge ($edit.Y2 - 24) -and
-            $_.Y2 -le ($script:ScreenH + 4)
-        } | Sort-Object X1)
-    if ($buttons.Count -eq 0) {
-        $buttons = @($Nodes | Where-Object {
-                $_.Clickable -and $_.Y1 -ge ($edit.Y2 - 24) -and
-                ($_.Y2 - $_.Y1) -le (Dp 72) -and ($_.X2 - $_.X1) -le (Dp 72)
-            } | Sort-Object X1)
+    $row = @($Nodes | Where-Object {
+            $_.Y1 -ge ($edit.Y2 - 24) -and $_.Y2 -le ($script:ScreenH + 4) -and
+            ($_.Y2 - $_.Y1) -gt 0 -and $_.X2 -gt $_.X1
+        })
+    # One node per control: identical bounds collapse, keeping the labelled twin.
+    $unique = @{}
+    $order = @()
+    foreach ($n in ($row | Sort-Object X1)) {
+        $key = "$($n.X1),$($n.Y1),$($n.X2),$($n.Y2)"
+        if ($unique.ContainsKey($key)) {
+            if (-not $unique[$key].Label -and $n.Label) { $unique[$key] = $n }
+            continue
+        }
+        $unique[$key] = $n
+        $order += $key
     }
-    $trailing = @($buttons | Select-Object -Skip 1)
-
+    $controls = @($order | ForEach-Object { $unique[$_] })
+    $byLabel = {
+        param([string]$Pattern)
+        $controls | Where-Object { (Get-ControlLabel $Nodes $_) -match $Pattern } | Select-Object -First 1
+    }
+    $send = & $byLabel '(Send message|Queue message)'
+    $stopRun = & $byLabel 'Stop run'
     return [pscustomobject]@{
         Edit     = $edit
-        Buttons  = $buttons
-        Attach   = $buttons | Select-Object -First 1
-        Trailing = $trailing
-        Running  = ($trailing.Count -ge 2)
+        Row      = $controls
+        Attach   = & $byLabel '^(Attach|Close attach menu)'
+        Send     = $send
+        StopRun  = $stopRun
+        Primary  = $(if ($stopRun) { $stopRun } elseif ($send) { $send } else { $null })
+        Running  = (($null -ne $stopRun) -or ($null -ne $send -and (Get-ControlLabel $Nodes $send) -match 'Queue message'))
     }
 }
 
@@ -246,7 +254,8 @@ function Approve-Allow([object[]]$Nodes) {
     return $true
 }
 
-# Types into the composer and presses the trailing send control.
+# Types into the composer and presses whatever the primary control is
+# ("Send message" idle, "Queue message" while a run is live).
 function Send-Text([string]$Text) {
     $dump = Get-Dump
     if (Approve-Allow $dump) { $dump = Get-Dump }
@@ -270,9 +279,8 @@ function Send-Text([string]$Text) {
     $dump = Get-Dump
     $composer = Get-Composer $dump
     if (-not $composer) { Fail 'composer not found after typing' 2 }
-    $send = $composer.Trailing | Select-Object -Last 1
-    if (-not $send) { Fail 'send control not found' 2 }
-    Tap-Node $send
+    if (-not $composer.Primary) { Fail 'primary control not found' 2 }
+    Tap-Node $composer.Primary
     Start-Sleep -Milliseconds 350
     return $composer
 }
@@ -286,9 +294,14 @@ function Stop-Run {
         $composer = Get-Composer $dump
         if (-not $composer) { return $false }
         if (-not $composer.Running) { return $true }
-        $stop = $composer.Trailing | Select-Object -First 1
-        if (-not $stop) { return $false }
-        Tap-Node $stop
+        if (-not $composer.StopRun) {
+            # Running with text: empty the field so the same button becomes Stop.
+            Clear-Field $composer
+            Start-Sleep -Milliseconds 400
+            $composer = Get-Composer (Get-Dump)
+        }
+        if (-not $composer -or -not $composer.StopRun) { return $false }
+        Tap-Node $composer.StopRun
         Start-Sleep -Milliseconds 1200
         return $true
     }
@@ -310,44 +323,9 @@ function Wait-ForRun([int]$TimeoutSec) {
 
 # ---------------------------------------------------------------- overlay probes
 #
-# The pill is a dark capsule with a #FF8A3D stroke at the top centre. A long
-# horizontal orange run inside that strip only exists while the pill is drawn.
-function Get-OrangeStrip([string]$Png) {
-    $bmp = [System.Drawing.Bitmap]::FromFile($Png)
-    try {
-        $x0 = [int]($script:ScreenW * 0.18); $x1 = [int]($script:ScreenW * 0.82)
-        $y0 = [int](36 * $script:Density); $y1 = [int](100 * $script:Density)
-        $x1 = [Math]::Min($x1, $bmp.Width - 1); $y1 = [Math]::Min($y1, $bmp.Height - 1)
-        $best = 0; $orange = 0; $total = 0
-        for ($y = $y0; $y -le $y1; $y += 2) {
-            $run = 0
-            for ($x = $x0; $x -le $x1; $x += 2) {
-                $p = $bmp.GetPixel($x, $y)
-                $total++
-                if ($p.R -gt 170 -and $p.G -gt 70 -and $p.G -lt 200 -and $p.B -lt 140 -and ($p.R - $p.B) -gt 80) {
-                    $orange++
-                    $run++
-                    if ($run -gt $best) { $best = $run }
-                } else { $run = 0 }
-            }
-        }
-        $ratio = if ($total -gt 0) { [Math]::Round($orange / $total, 3) } else { 0 }
-        return [pscustomobject]@{ Run = $best; Ratio = $ratio }
-    } finally { $bmp.Dispose() }
-}
-
-function Test-Pill([string]$Label) {
-    $remote = '/sdcard/ui_case.png'
-    $png = Join-Path $script:ShotDir ("pill-$Label.png")
-    Adb "screencap -p $remote" | Out-Null
-    if (-not (Pull $remote $png)) { return $null }
-    $m = Get-OrangeStrip $png
-    Write-Host "  pill probe $Label : orange-run=$($m.Run) ratio=$($m.Ratio)" -ForegroundColor DarkGray
-    return ($m.Run -ge 40)
-}
-
-# Control overlay windows: the activity window is "pkg/pkg.Activity", the
-# accessibility overlays are named with the bare package.
+# The indicator is the screen-control bar, an accessibility overlay window of
+# the bare package, so its lifecycle is read from `dumpsys window windows`
+# (its pixels are proven by tools/overlay-proof.ps1).
 function Get-OverlayWindows {
     $lines = (Adb 'dumpsys window windows') -split "`n"
     $count = 0
@@ -381,45 +359,50 @@ if ($composer.Running) {
 $problems = New-Object System.Collections.Generic.List[string]
 $notes = New-Object System.Collections.Generic.List[string]
 
-# -- A1: start a long run and sample the pill straight away. The hold is long
-# enough that the queued message still lands while the run is live.
+# -- A1: start a long run that opens a screen-control session. The hold is long
+# enough that the queued message still lands while the run is live. The
+# indicator is the screen-control bar (an accessibility overlay window), not a
+# top pill: it is only up during an explicit session, raised by the agent's
+# first gesture.
 $hold = 30
-$prompt = "Open the Settings app, then wait $hold seconds."
+$prompt = "Call start_screen_control, take a screenshot, then run this exact shell command and wait for it: sleep $hold"
 Send-Text $prompt | Out-Null
 $sentAt = Get-Date
 
-$pillEarly = $false
-for ($i = 0; $i -lt 6 -and -not $pillEarly; $i++) {
-    $sample = Test-Pill ("after-send-" + $i)
-    if ($sample -eq $true) { $pillEarly = $true }
+$overlaysEarly = 0
+$deadline = (Get-Date).AddSeconds(25)
+while ((Get-Date) -lt $deadline) {
+    Start-Sleep -Milliseconds 600
+    $overlaysEarly = Get-OverlayWindows
+    if ($overlaysEarly -ge 1) { break }
 }
-$overlaysEarly = Get-OverlayWindows
 $earlyMs = [int](((Get-Date) - $sentAt).TotalMilliseconds)
-$notes.Add("after send (${earlyMs} ms): pill=$pillEarly, overlay windows=$overlaysEarly")
-if (-not $pillEarly) {
-    $problems.Add("no 'Mobile Agent is working' pill rose right after send (no orange run in the top strip; $overlaysEarly control overlay windows)")
+$notes.Add("after send (${earlyMs} ms): overlay windows=$overlaysEarly")
+$sessionSeen = ($overlaysEarly -ge 1)
+if (-not $sessionSeen) {
+    # Model-dependent: it has to call start_screen_control itself. Not a bar
+    # defect when it simply did not, so the overlay half is skipped, not failed.
+    $notes.Add('the model did not open a screen-control session, so the bar lifecycle was not measured')
 }
 
 # -- A2: the run must still be live for the mid-run sample to mean anything.
 $composer = Wait-ForRun 25
 if (-not $composer) {
     Stop-Run | Out-Null
-    $msg = ($problems + @('the run never reached the active (stop + send) state, so the mid-run pill and stop timing could not be measured')) -join '; '
+    $msg = ($problems + @('the run never reached the active (Stop run / Queue message) state, so the mid-run bar and stop timing could not be measured')) -join '; '
     Fail $msg 1
 }
 
 # Keep the mid-run sample clearly later than the first one, but inside the hold.
 while (((Get-Date) - $sentAt).TotalSeconds -lt 7) { Start-Sleep -Milliseconds 250 }
-# A confirmation dialog dims the screen and would fake a missing pill; approve it first.
+# A confirmation dialog would hide the composer; approve it first.
 $preSample = Get-Dump
 if (Approve-Allow $preSample) { Start-Sleep -Milliseconds 900 }
-$pillMid = Test-Pill 'mid-run'
 $overlaysMid = Get-OverlayWindows
 $midMs = [int](((Get-Date) - $sentAt).TotalMilliseconds)
-$notes.Add("mid-run (${midMs} ms): pill=$pillMid, overlay windows=$overlaysMid")
-if ($pillMid -ne $true) {
-    if ($pillEarly) { $problems.Add('the pill showed at run start but was gone mid-run while the run was still active') }
-    else { $problems.Add('no pill was visible mid-run') }
+$notes.Add("mid-run (${midMs} ms): overlay windows=$overlaysMid")
+if ($sessionSeen -and $overlaysMid -lt 1) {
+    $problems.Add('the screen-control bar was up at run start but was gone mid-run while the run was still active')
 }
 
 # -- B: a second message sent during the run must be queued above the composer.
@@ -465,11 +448,11 @@ if ($chip -and ($composer.Edit.Text + $composer.Edit.Desc) -match $marker) {
 
 # -- C: when the batch ends, the queued text becomes a normal user bubble.
 # Stop is pressed the moment the bubble is seen, so the poll is quick (500 ms)
-# and bounded (40 s): the queued message is delivered at the batch boundary,
-# which the 75 s hold keeps well inside the run.
+# and bounded (70 s): the queued message is delivered at the batch boundary,
+# which can be up to the whole sleep hold plus the model's turns.
 $bubble = $null
 $composerAfter = $null
-$deadline = (Get-Date).AddSeconds(40)
+$deadline = (Get-Date).AddSeconds(70)
 while ((Get-Date) -lt $deadline) {
     Start-Sleep -Milliseconds 500
     $d = Get-Dump
@@ -478,7 +461,10 @@ while ((Get-Date) -lt $deadline) {
     $c = Get-Composer $d
     if (-not $c) { continue }
     $box = Get-TranscriptBox $d $c
-    $tb = if ($box) { $box.Y2 } else { $c.Edit.Y1 - (Dp 40) }
+    # The delivered bubble is a message in the transcript; the queued chip sits
+    # between the transcript and the composer, so the composer edge is the
+    # boundary and the box top (when exposed) is the other.
+    $tb = $c.Edit.Y1 - (Dp 4)
     $top = if ($box) { $box.Y1 - 2 } else { 0 }
     $hit = $d | Where-Object { $_.Label -match $marker } |
         Where-Object { $_.Y2 -le ($tb + 6) -and $_.Y1 -ge $top } |
@@ -506,7 +492,7 @@ if (-not $composerAfter -or -not $composerAfter.Running) {
         # The queued run finished before stop; the queue half is already proven,
         # so time the teardown on a fresh run instead of failing the timing.
         $notes.Add('queued run ended before the stop tap; teardown timed on a fresh run')
-        Send-Prompt 'Open the Settings app, then wait 20 seconds.'
+        Send-Text 'Call start_screen_control, take a screenshot, then run this exact shell command and wait for it: sleep 20'
         $freshRun = $true
         $deadline = (Get-Date).AddSeconds(25)
         while ((Get-Date) -lt $deadline) {
@@ -515,47 +501,39 @@ if (-not $composerAfter -or -not $composerAfter.Running) {
             if ($composerAfter -and $composerAfter.Running) { break }
         }
     } else {
-        $notes.Add('the run was already idle before stop, so the pill teardown was not timed')
+        $notes.Add('the run was already idle before stop, so the bar teardown was not timed')
     }
 }
 if (-not $composerAfter -or -not $composerAfter.Running) {
     if ($freshRun) {
-        Fail 'a fresh run never became active, so the pill teardown could not be measured (could not run)' 2
+        Fail 'a fresh run never became active, so the bar teardown could not be measured (could not run)' 2
     }
 } else {
-    $stop = $composerAfter.Trailing | Select-Object -First 1
-    $cmd = 'input tap {0} {1}; echo T0=$(date +%s%3N); sleep 0.3; echo C1=$(date +%s%3N); screencap -p /sdcard/case_s1.png; sleep 0.6; echo C2=$(date +%s%3N); screencap -p /sdcard/case_s2.png; sleep 0.9; echo C3=$(date +%s%3N); screencap -p /sdcard/case_s3.png; echo C4=$(date +%s%3N)' -f $stop.CenterX, $stop.CenterY
-    $stamps = Adb $cmd
-    $t0 = 0; $marks = @{}
-    foreach ($line in ($stamps -split "`n")) {
-        if ($line -match 'T0=(\d+)') { $t0 = [int64]$Matches[1] }
-        if ($line -match '(C[1-4])=(\d+)') { $marks[$Matches[1]] = [int64]$Matches[2] }
+    if (-not $composerAfter.StopRun) {
+        Clear-Field $composerAfter
+        Start-Sleep -Milliseconds 400
+        $composerAfter = Get-Composer (Get-Dump)
     }
-    $samples = New-Object System.Collections.Generic.List[object]
-    foreach ($name in @('C1', 'C2', 'C3')) {
-        $remote = "/sdcard/case_s$($name.Substring(1)).png"
-        $local = Join-Path $script:ShotDir ("stop-$name.png")
-        if (-not (Pull $remote $local)) { continue }
-        $m = Get-OrangeStrip $local
-        $at = if ($t0 -gt 0 -and $marks.ContainsKey($name)) { [int]($marks[$name] - $t0) } else { 0 }
-        $samples.Add([pscustomobject]@{ At = $at; Pill = ($m.Run -ge 40) })
-        Write-Host "  stop probe $name at ${at} ms : orange-run=$($m.Run) pill=$($m.Run -ge 40)" -ForegroundColor DarkGray
+    if (-not $composerAfter -or -not $composerAfter.StopRun) {
+        Fail 'the run was live but no Stop run control could be located (could not run)' 2
     }
-    foreach ($s in ($samples | Sort-Object At)) {
-        if (-not $s.Pill) { $goneAfterMs = $s.At; break }
+    # Sampled by adb round trip (~300-700 ms per read), so the 2 s bound is
+    # judged at that resolution, not to the millisecond.
+    $t0 = Get-Date
+    Tap-Node $composerAfter.StopRun
+    while (((Get-Date) - $t0).TotalMilliseconds -lt 8000) {
+        $n = Get-OverlayWindows
+        if ($n -eq 0) { $goneAfterMs = [int](((Get-Date) - $t0).TotalMilliseconds); break }
+        Start-Sleep -Milliseconds 250
     }
-    $timed = ($t0 -gt 0)
-    if ($samples.Count -eq 0) {
-        $problems.Add('no post-stop capture could be read, so the pill teardown could not be measured')
+    if (-not $sessionSeen -and -not $freshRun) {
+        $notes.Add('no screen-control bar was up, so its teardown was not timed')
     } elseif ($goneAfterMs -eq $null) {
-        $lastAt = ($samples | Sort-Object At | Select-Object -Last 1).At
-        $problems.Add("the pill was still on screen ${lastAt} ms after stop (no capture was clear)")
-    } elseif (-not $timed) {
-        $notes.Add('pill cleared by the first post-stop capture (device timestamps unavailable)')
+        $problems.Add('the screen-control bar was still up 8 s after Stop')
     } elseif ($goneAfterMs -gt 2000) {
-        $problems.Add("the pill took ${goneAfterMs} ms to clear after stop, longer than the 2 s requirement")
+        $problems.Add("the bar took ${goneAfterMs} ms to clear after Stop, longer than the 2 s requirement (adb sampling resolution)")
     } else {
-        $notes.Add("pill gone ${goneAfterMs} ms after stop")
+        $notes.Add("bar gone ${goneAfterMs} ms after Stop")
     }
     $overlaysAfter = Get-OverlayWindows
     $notes.Add("overlay windows after stop: $overlaysAfter")
@@ -575,9 +553,9 @@ if ($final -and $final.Count -gt 0) {
     if (-not $finalComposer) {
         $problems.Add('no composer after the stop')
     } elseif ($finalComposer.Running) {
-        $problems.Add("the composer still offers a stop control after the stop ($($finalComposer.Trailing.Count) trailing controls)")
+        $problems.Add("the composer still reports a live run after the stop")
     } else {
-        $notes.Add('composer back to a single trailing control')
+        $notes.Add('composer back to the idle Send message control')
     }
 } else {
     $problems.Add('could not read the screen after the stop to check for a stuck run row')

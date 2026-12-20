@@ -82,8 +82,11 @@ function Get-Dump {
         if ($node -match 'text="([^"]*)"') { $text = $Matches[1] }
         $desc = ''
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class = $cls
                 Text = ([System.Web.HttpUtility]::HtmlDecode($text + $desc)).Trim()
                 X1   = [int]$Matches[1]
                 Y1   = [int]$Matches[2]
@@ -131,9 +134,9 @@ function Start-Chat {
 
 function Clear-Composer {
     $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1
     if (-not $input) { return }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -148,10 +151,11 @@ function Clear-Composer {
 # Sends a prompt through the composer and returns once the run is observable.
 function Send-Prompt([string]$Prompt) {
     Clear-Composer
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
+    $nodes = Get-Dump
+    $input = $nodes | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1
     if (-not $input) { Fail 'composer not found' 2 }
     Tap-Node $input
     Start-Sleep -Milliseconds 300
@@ -160,8 +164,16 @@ function Send-Prompt([string]$Prompt) {
     Start-Sleep -Milliseconds 400
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 400
+    # The primary control lives in the row under the field: "Send message"
+    # idle, "Queue message"/"Stop run" during a run. Never count buttons.
+    $field = (Get-Dump) | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and
+        ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.4) -and $_.Y2 -gt ($script:ScreenH * 0.45)
+    } | Sort-Object Y2 -Descending | Select-Object -First 1
+    if (-not $field) { Fail 'composer field vanished before sending' 2 }
     $send = (Get-Dump) | Where-Object {
-        $_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
+        $_.Y1 -ge ($field.Y2 - 24) -and
+        ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
     } | Sort-Object X2 -Descending | Select-Object -First 1
     if (-not $send) { Fail 'send control not found' 2 }
     Tap-Node $send

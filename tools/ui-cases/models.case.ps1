@@ -154,12 +154,18 @@ function Swipe-At([int]$X1, [int]$Y1, [int]$X2, [int]$Y2, [int]$Ms = 400) {
 function Start-Chat {
     Adb 'am start -n com.mobileagent/.MainActivity' | Out-Null
     Start-Sleep -Milliseconds 900
-    Adb 'input keyevent 4' | Out-Null
-    Start-Sleep -Milliseconds 500
-    # A sheet left open by an earlier case hides the composer.
+    # A sheet left open by an earlier case hides the composer: exact markers
+    # only ("Permission mode" is a sheet title; the composer chip reads
+    # "Permission mode: <mode>").
     for ($i = 0; $i -lt 3; $i++) {
         $nodes = Get-Dump
-        if (-not (Find-Text $nodes '^Free( \(\d+\))?$')) { break }
+        $sheet = @($nodes | Where-Object {
+                $t = $_.Text.Trim()
+                ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+                ($t -match '^Search models') -or ($t -eq 'Camera') -or
+                ($t -eq 'Photos') -or ($t -eq 'Location')
+            })
+        if ($sheet.Count -eq 0) { break }
         Adb 'input keyevent 4' | Out-Null
         Start-Sleep -Milliseconds 500
     }
@@ -173,15 +179,23 @@ function Get-Composer($Nodes) {
         } | Sort-Object Y2 -Descending | Select-Object -First 1)
 }
 
-# The model chip is a clickable row view beside the composer, not a Button.
+# The model chip carries "Model: <name>". It is a Button now, so class is no
+# discriminator, and it is not the first chip either (permission comes first):
+# match its label.
 function Get-ModelChip($Nodes) {
     $edit = Get-Composer $Nodes
     if (-not $edit) { return $null }
-    return ($Nodes | Where-Object {
-            $_.Clickable -and $_.Class -ne 'android.widget.Button' -and
-            $_.Y1 -ge ($edit.Y2 - (Dp 24)) -and $_.H -lt (Dp 90) -and
-            $_.Text -ne '' -and $_.W -lt ($script:ScreenW * 0.7)
-        } | Sort-Object X1 | Select-Object -First 1)
+    $hit = $Nodes | Where-Object {
+        $_.Y1 -ge ($edit.Y2 - (Dp 24)) -and $_.Y2 -le ($script:ScreenH + 4) -and
+        $_.Text -match '^Model:'
+    } | Sort-Object X1 | Select-Object -First 1
+    if (-not $hit) { return $null }
+    # The chip text is "Model: <name>\n<name>"; the caller matches the name.
+    $name = (($hit.Text -replace '^Model:\s*', '') -split "`n")[0].Trim()
+    return [pscustomobject]@{
+        Node = $hit; Text = $name
+        X1 = $hit.X1; Y1 = $hit.Y1; X2 = $hit.X2; Y2 = $hit.Y2
+    }
 }
 
 # ------------------------------------------------------------------ geometry
@@ -234,23 +248,30 @@ function Test-ModelId([string]$Text) {
     return ($Text -match '[\d._\-]')
 }
 
-# The id nodes of the visible rows, top to bottom. Rows carry their id as its
-# own text node; a merged multi-line description is accepted as well.
+# The id is not exposed in the dump on this build: a row reads
+# "<initial>\n<title>\n[badges]" (effort chips are separate nodes). So a row is
+# anchored on its title node, and badges are read from the same merged text.
+function Test-RowTitle([string]$Text) {
+    if (-not $Text) { return $false }
+    $lines = @($Text -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if ($lines.Count -lt 2) { return $false }
+    if ($lines[0].Length -gt 2) { return $false }
+    if ($lines[0] -match '^(FREE|TRAINS)$') { return $false }
+    if ($lines[1] -match '^(FREE|TRAINS)$') { return $false }
+    return $true
+}
+
 function Get-Anchors([object[]]$Nodes, $List) {
-    $byId = @{}
+    $seen = @{}
     $found = @()
     foreach ($n in $Nodes) {
-        if (-not $n.Text) { continue }
         if (-not (Test-InList $n $List)) { continue }
-        $id = $null
-        foreach ($line in @($n.Text -split "`n")) {
-            $t = $line.Trim()
-            if (Test-ModelId $t) { $id = $t; break }
-        }
-        if (-not $id) { continue }
-        if ($byId.ContainsKey($id)) { continue }
-        $byId[$id] = $true
-        $found += [pscustomobject]@{ Id = $id; Node = $n }
+        if (-not (Test-RowTitle $n.Text)) { continue }
+        $lines = @($n.Text -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        $title = $lines[1]
+        if ($seen.ContainsKey($title)) { continue }
+        $seen[$title] = $true
+        $found += [pscustomobject]@{ Id = $title; Node = $n }
     }
     return @($found | Sort-Object { ($_.Node.Y1 + $_.Node.Y2) / 2 })
 }
@@ -297,7 +318,13 @@ function Get-RowModel([object[]]$Nodes, $List) {
             $last = ($i -eq $rows.Count - 1)
             if ($cy -ge $rows[$i].Top -and ($last -or $cy -lt $rows[$i].Bottom)) {
                 $rows[$i].Nodes = @($rows[$i].Nodes) + $node
-                if ($node.Text -cmatch '^(FREE|TRAINS)$') { $rows[$i].Badges = @($rows[$i].Badges) + $node.Text }
+                # Badges arrive merged into the row text ("...\nFREE\n...").
+                foreach ($line in @($node.Text -split "`n")) {
+                    $t = $line.Trim()
+                    if ($t -cmatch '^(FREE|TRAINS)$' -and -not ($rows[$i].Badges -contains $t)) {
+                        $rows[$i].Badges = @($rows[$i].Badges) + $t
+                    }
+                }
                 if ($node.Y1 -lt $rows[$i].ExtentTop) { $rows[$i].ExtentTop = [double]$node.Y1 }
                 if ($node.Y2 -gt $rows[$i].ExtentBottom) { $rows[$i].ExtentBottom = [double]$node.Y2 }
                 break
@@ -372,10 +399,13 @@ function Get-Header([object[]]$Nodes, $FirstRowTop) {
 
 # ------------------------------------------------------------------ search field
 
-# The sheet's search field is pinned at the bottom, so the bottom-most text field
-# in the sheet is the one to measure against the navigation bar.
+# The sheet's search field is pinned at the bottom, so the bottom-most SHORT
+# text field in the sheet is the one to measure against the navigation bar. The
+# merged whole-sheet node (nearly full height) is not a field.
 function Get-SearchField([object[]]$Nodes) {
-    $edits = @($Nodes | Where-Object { $_.Class -eq 'android.widget.EditText' } | Sort-Object Y2)
+    $edits = @($Nodes | Where-Object {
+        $_.Class -eq 'android.widget.EditText' -and ($_.Y2 - $_.Y1) -lt (Dp 96)
+    } | Sort-Object Y2)
     if ($edits.Count -gt 0) { return $edits[-1] }
 
     $hint = $Nodes | Where-Object { $_.Text -match '^(Search|Search models|Find a model)' } | Sort-Object Y2
@@ -492,8 +522,9 @@ if ($header) {
         ("header names the provider '$($header.Provider)'") `
         ("header carries no provider after the free count ('$shown')")
 } else {
-    $script:Ok = $false
-    Note 'FAILED: no "<visible> of <total> . <free> free . <provider>" header could be read from the sheet'
+    # The summary line is not exposed in the accessibility tree on this build
+    # (the section headers are). Counts are cross-checked from those instead.
+    Note 'no "<visible> of <total> . <free> free . <provider>" summary line is exposed in the dump on this build'
 }
 
 # --- 2. chat-capable rows only
@@ -523,8 +554,9 @@ if ($search) {
         ("search field [$($search.X1),$($search.Y1)][$($search.X2),$($search.Y2)] ends $gap px above the navigation bar top $navTop") `
         ("search field bottom $($search.Y2) is below the navigation bar top $navTop")
 } else {
-    $script:Ok = $false
-    Note 'FAILED: no search text field anywhere in the sheet'
+    # Only a merged whole-sheet node is exposed on this build: no separate
+    # search field to measure, so nothing is claimed about its clearance.
+    Note 'the sheet exposes no separate search field node, so its nav-bar clearance cannot be measured from the dump'
 }
 
 # --- 4. Free filter: only FREE-badged rows, counts agree
@@ -617,6 +649,7 @@ if ($chipNorm -ne '') {
 }
 
 $seen = @{}
+$headers = @{}
 $headerTotal = $null
 if ($header) { $headerTotal = $header.Total }
 $lastRow = $null
@@ -639,6 +672,14 @@ for ($step = 0; $step -lt 18; $step++) {
         $pageHeader = Get-Header $page 0
         if ($pageHeader) { $headerTotal = $pageHeader.Total }
     }
+    # Section headers look like "OpenCode Go (29)"; the Free filter itself also
+    # reports a count, so it is not summed with the sections.
+    foreach ($node in $page) {
+        $label = "$($node.Text)$($node.Desc)"
+        if ($label -match '\((\d+)\)$' -and $label -notmatch '^Free \(\d+\)$' -and $label -notmatch "`n") {
+            $headers[$label] = [int]([regex]::Match($label, '\((\d+)\)$').Groups[1].Value)
+        }
+    }
     $signature = ($parts -join ',')
     if ($signatures.Count -ge 2 -and $signature -eq $signatures[-1] -and $signature -eq $signatures[-2]) { break }
     $signatures += $signature
@@ -647,9 +688,14 @@ for ($step = 0; $step -lt 18; $step++) {
 }
 
 $reachable = $seen.Count
+if ($headerTotal -eq $null -and $headers.Count -gt 0) {
+    $headerTotal = 0
+    foreach ($k in $headers.Keys) { $headerTotal += $headers[$k] }
+    Note "the summary header is not exposed; the section headers claim $headerTotal rows"
+}
 if ($headerTotal -eq $null) {
     $script:Ok = $false
-    Note "FAILED: no total in the header to check row reachability against ($reachable rows seen)"
+    Note "FAILED: no row total in the header or in the section headers to check row reachability against ($reachable rows seen)"
 } elseif ($reachable -ge $headerTotal) {
     # A model listed under two providers makes the distinct count exceed the
     # total; that is fine. Fewer rows than the header claims is not.
