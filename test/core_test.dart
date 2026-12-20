@@ -446,7 +446,7 @@ void main() {
     test('open_app hides when the bridge has no apps capability', () {
       final tools = buildTools(capabilities: {'screenControl': true, 'apps': false});
       expect(tools.any((t) => t.name == 'open_app'), isFalse);
-      expect(tools.any((t) => t.name == 'list_apps'), isFalse);
+      expect(tools.any((t) => t.name == 'list_apps'), isTrue);
     });
 
     test('system prompt lists open_app outside the screen-control gate', () {

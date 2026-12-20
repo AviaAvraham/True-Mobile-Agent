@@ -3419,8 +3419,7 @@ List<ToolDef> buildTools(
     tools.removeWhere((tool) => screenToolNames.contains(tool.name));
   }
   if (capabilities['apps'] == false) {
-    tools.removeWhere(
-        (tool) => tool.name == 'open_app' || tool.name == 'list_apps');
+    tools.removeWhere((tool) => tool.name == 'open_app');
   }
   if (capabilities['screenshots'] == false) {
     tools.removeWhere((tool) => tool.name == 'screenshot');
