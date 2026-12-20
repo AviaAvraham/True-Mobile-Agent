@@ -101,7 +101,7 @@ void main() {
         });
       }
       if (call.method == 'openApp') {
-        return <String, dynamic>{'ok': true};
+        return <String, dynamic>{'ok': true, 'package': 'com.whatsapp'};
       }
       if (call.method == 'startControl') return true;
       if (call.method == 'uiCapture') {
@@ -541,6 +541,23 @@ void main() {
           .firstWhere((m) => m.role == Role.tool && m.toolCallId == 'c1');
       expect(row.text, contains('start_screen_control'));
       expect(channelCalls.contains('uiHash'), isFalse);
+    });
+
+    test('open_app runs without start_screen_control', () async {
+      server.queue.addAll([
+        ScriptedTurn(
+            toolCalls: [call('c1', 'open_app', '{"query": "WhatsApp"}')]),
+        ScriptedTurn(text: 'opened'),
+      ]);
+      final appended = <ChatMessage>[];
+      await Agent(hooks(settingsValue: settings(), sink: appended))
+          .run([userMsg('open WhatsApp')]);
+      final row = appended
+          .firstWhere((m) => m.role == Role.tool && m.toolCallId == 'c1');
+      expect(row.isError, isFalse);
+      expect(row.text, contains('com.whatsapp'));
+      expect(channelCalls.contains('openApp'), isTrue);
+      expect(channelCalls.contains('startControl'), isFalse);
     });
 
     test('after start_screen_control the same tool runs', () async {

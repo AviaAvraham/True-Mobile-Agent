@@ -6,6 +6,7 @@ import 'package:mobile_agent/core/agent.dart';
 import 'package:mobile_agent/core/llm.dart';
 import 'package:mobile_agent/core/models.dart';
 import 'package:mobile_agent/core/permissions.dart';
+import 'package:mobile_agent/core/prompts.dart';
 import 'package:mobile_agent/core/runtime_config.dart';
 import 'package:mobile_agent/core/settings.dart';
 import 'package:mobile_agent/core/tools.dart';
@@ -434,6 +435,26 @@ void main() {
       final tools = buildTools(capabilities: {'screenControl': false});
       expect(tools.any((t) => screenToolNames.contains(t.name)), isFalse);
       expect(tools.any((t) => t.name == 'list_dir'), isTrue);
+    });
+
+    test('open_app stays available without screen control', () {
+      final tools = buildTools(capabilities: {'screenControl': false});
+      expect(tools.any((t) => t.name == 'open_app'), isTrue);
+      expect(tools.any((t) => t.name == 'list_apps'), isTrue);
+    });
+
+    test('open_app hides when the bridge has no apps capability', () {
+      final tools = buildTools(capabilities: {'screenControl': true, 'apps': false});
+      expect(tools.any((t) => t.name == 'open_app'), isFalse);
+      expect(tools.any((t) => t.name == 'list_apps'), isFalse);
+    });
+
+    test('system prompt lists open_app outside the screen-control gate', () {
+      final prompt = buildSystemPrompt(Settings(), const {});
+      final gateLine = prompt.split('\n').firstWhere(
+          (line) => line.contains('call start_screen_control before any screen tool'));
+      expect(gateLine, isNot(contains('open_app')));
+      expect(prompt, contains('open_app launches an app'));
     });
   });
 }

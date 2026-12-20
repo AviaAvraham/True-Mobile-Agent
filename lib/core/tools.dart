@@ -1072,7 +1072,6 @@ const screenToolNames = {
   'swipe',
   'type_text',
   'press',
-  'open_app',
 };
 
 List<ToolDef> buildTools(
@@ -3418,6 +3417,10 @@ List<ToolDef> buildTools(
   ];
   if (capabilities['screenControl'] != true) {
     tools.removeWhere((tool) => screenToolNames.contains(tool.name));
+  }
+  if (capabilities['apps'] == false) {
+    tools.removeWhere(
+        (tool) => tool.name == 'open_app' || tool.name == 'list_apps');
   }
   if (capabilities['screenshots'] == false) {
     tools.removeWhere((tool) => tool.name == 'screenshot');
