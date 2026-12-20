@@ -390,9 +390,14 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     }
     final entries = splitTranscript(app.messages);
+    // One engine runs at a time; its status row, stop button and back guard
+    // belong only to the thread that owns it, never to an idle chat the user
+    // switched to while it keeps running.
+    final viewingRun = app.viewingRun;
+    final showRunStatus = viewingRun && app.status != _runCommandStatus;
 
     return PopScope(
-      canPop: !app.running,
+      canPop: !viewingRun,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         Device.toast('Agent is running. Use Home, or stop the run first.')
@@ -430,7 +435,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         controller: _scroll,
                         conversationId: app.thread.id,
                         contentSize: transcriptContentSize(app.messages) +
-                            (app.running ? 28 : 0),
+                            (showRunStatus ? 28 : 0),
                         // Flat chronological entries: user bubbles, answer
                         // bodies, thinking blocks and collapsed tool runs
                         // interleave the way they happened.
@@ -443,11 +448,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           // run_command's group header already carries the
                           // state (spinner + title + elapsed), so its status
                           // row is dropped instead of saying it twice.
-                          itemCount: entries.length +
-                              ((app.running &&
-                                      app.status != _runCommandStatus)
-                                  ? 1
-                                  : 0),
+                          itemCount: entries.length + (showRunStatus ? 1 : 0),
                           itemBuilder: (context, index) {
                             if (index >= entries.length) {
                               return _StatusLine(status: app.status);
@@ -565,7 +566,7 @@ class _ChatScreenState extends State<ChatScreen> {
       actions: [
         IconButton(
           tooltip: 'New chat',
-          onPressed: app.running ? null : app.newChat,
+          onPressed: app.viewingRun ? null : app.newChat,
           icon: Icon(Icons.add_comment_outlined, size: 19),
         ),
         PopupMenuButton<String>(
@@ -751,7 +752,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ],
                 ),
-                running: app.running,
+                running: app.viewingRun,
                 hasAttachments: _pending.isNotEmpty,
                 listening: _dictating,
                 onMic: _dictate,

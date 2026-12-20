@@ -87,6 +87,11 @@ class AppState extends ChangeNotifier {
 
   bool running = false;
   String? status;
+
+  /// True only while the open thread owns the live run. A run in another
+  /// thread must not paint its status row (or stop button) under an idle
+  /// chat the user switched to.
+  bool get viewingRun => running && _runThread?.id == thread.id;
   PendingConfirm? pending;
   List<QueuedMessage> queued = const [];
   List<ThreadMeta> threads = const [];
@@ -576,6 +581,7 @@ class AppState extends ChangeNotifier {
     _runToken++;
     running = false;
     status = null;
+    _runThread = null;
     try {
       await Device.stopRun();
     } catch (_) {}
@@ -618,6 +624,7 @@ class AppState extends ChangeNotifier {
     // Capture the target thread now: switching chats during the awaits below
     // must not run the new thread with this message stranded in the old one.
     final targetThread = thread;
+    _runThread = targetThread;
     running = true;
     targetThread.messages.add(ChatMessage(
       id: _newId(),
@@ -640,6 +647,7 @@ class AppState extends ChangeNotifier {
       // (and drain anything queued for the now-current thread) instead of
       // stranding `running` true forever.
       running = false;
+      _runThread = null;
       notifyListeners();
       _drainQueue();
       return;
@@ -719,11 +727,13 @@ class AppState extends ChangeNotifier {
       images: images,
       edited: true,
     ));
+    _runThread = targetThread;
     running = true;
     notifyListeners();
     await _persistThread(targetThread);
     if (!identical(thread, targetThread)) {
       running = false;
+      _runThread = null;
       notifyListeners();
       _drainQueue();
       return;
@@ -743,6 +753,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> retryLast() async {
     if (running) return;
+    _runThread = thread;
     running = true;
     while (
         thread.messages.isNotEmpty && thread.messages.last.role != Role.user) {
@@ -762,6 +773,7 @@ class AppState extends ChangeNotifier {
     running = false;
     status = null;
     final target = _runThread ?? thread;
+    _runThread = null;
     for (var i = 0; i < target.messages.length; i++) {
       final message = target.messages[i];
       if (message.streaming) {
@@ -897,6 +909,7 @@ class AppState extends ChangeNotifier {
         // Clear running only after cleanup finishes: clearing it before the
         // awaits lets a fresh send start a run that this finally then stops.
         running = false;
+        if (identical(_runThread, runThread)) _runThread = null;
         if (identical(runThread, thread)) notifyListeners();
         _drainQueue();
       }
