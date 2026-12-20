@@ -100,34 +100,6 @@ class Agent {
   static String _newId() =>
       '${DateTime.now().microsecondsSinceEpoch}-${_random.nextInt(1 << 32)}';
 
-  /// Cheap content fingerprint. Same bytes -> same string, so a tool that keeps
-  /// answering the same thing is visible without keeping the whole output.
-  static String _digest(String text) {
-    var hash = 0x811c9dc5;
-    for (final unit in text.codeUnits) {
-      hash ^= unit;
-      hash = (hash * 0x01000193) & 0x7fffffff;
-    }
-    return '${hash.toRadixString(16)}:${text.length}';
-  }
-
-  /// True when the tail of [recent] repeats a 2- or 3-call cycle three times.
-  static List<String>? _cycle(List<String> recent) {
-    for (final period in const [2, 3]) {
-      if (recent.length < period * 3) continue;
-      final tail = recent.sublist(recent.length - period * 3);
-      var same = true;
-      for (var i = period; i < tail.length; i++) {
-        if (tail[i] != tail[i - period]) {
-          same = false;
-          break;
-        }
-      }
-      if (same) return tail.sublist(0, period);
-    }
-    return null;
-  }
-
   /// Overlay status text a watching user can actually parse, unlike raw
   /// tool names ("ui snapshot").
   static String _humanToolLabel(String name) => switch (name) {
@@ -169,14 +141,6 @@ class Agent {
         t.contains('looking ') ||
         t.contains('working on') ||
         t.contains('now i');
-  }
-
-  static String _shortCall(String signature) {
-    final split = signature.indexOf(':');
-    if (split <= 0) return signature;
-    final args = signature.substring(split + 1);
-    final short = args.length > 40 ? '${args.substring(0, 40)}…' : args;
-    return '${signature.substring(0, split)} $short';
   }
 
   Future<void> run(List<ChatMessage> history) async {
@@ -243,36 +207,13 @@ class Agent {
     });
 
     try {
-      // Run-wide progress tracking. A model that loops usually does it across
-      // steps, not inside one batch, so these live outside the step loop:
-      //   callCounts      identical call with identical arguments
-      //   stalledResults  identical call returning byte-identical output
-      //   recentCalls     tail used to spot A-B-A-B oscillation
-      //   unchangedScreens several screen reads in a row with the same pixels
-      final callCounts = <String, int>{};
-      final resultDigests = <String, String>{};
-      final stalledResults = <String, int>{};
-      final recentCalls = <String>[];
-      var unchangedScreens = 0;
-      var nudges = 0;
+      // Run-wide counters for the intent nudge and the batching hint.
       var intentNudges = 0;
       var lastToolError = false;
       var snapshotTurns = 0;
       var batchHintShown = false;
-      String? previousScreenDigest;
 
       for (var step = 0; settings.maxSteps <= 0 || step < settings.maxSteps; step++) {
-        // Hard ceiling even in unlimited mode: a looping model must not bill forever.
-        if (step >= 10000) {
-          hooks.setStatus(null);
-          hooks.append(ChatMessage(
-            id: _newId(),
-            role: Role.assistant,
-            text: 'Stopped after 10000 steps. Say "continue" if it should keep going.',
-            isError: true,
-          ));
-          return;
-        }
         if (hooks.isCancelled()) return;
         // Live settings per step: a mode/permission change made mid-run (or
         // by a queued message in this same run) applies from this batch.
@@ -401,7 +342,6 @@ class Agent {
         // reject a user message sitting between tool responses.
         final imageMessages = <ChatMessage>[];
         final batchNotes = <String>[];
-        var stopBecause = '';
 
         for (final call in turn.toolCalls) {
           if (hooks.isCancelled()) return;
@@ -498,84 +438,6 @@ class Agent {
             text: text,
           ).toWire());
 
-          // Loop detection: identical calls, identical results, A-B-A-B
-          // oscillation, and screens that stop changing. Nudge a few times,
-          // then stop rather than burn steps and tokens.
-          final signature = '${call.name}:${call.arguments.trim()}';
-          // Snapshot headers embed an ever-incrementing id: strip it or the
-          // digest never matches and unchanged-screen detection is blind.
-          final digestText = call.name == 'ui_snapshot'
-              ? text.replaceAll(RegExp(r'screen n\d+'), 'screen')
-              : text;
-          final digest = _digest(digestText);
-          final previous = resultDigests[signature];
-          final sameResult = previous != null && previous == digest;
-          resultDigests[signature] = digest;
-          callCounts[signature] = (callCounts[signature] ?? 0) + 1;
-          final seen = callCounts[signature]!;
-          if (seen == 1) nudges = 0;
-          stalledResults[signature] =
-              sameResult ? (stalledResults[signature] ?? 0) + 1 : 0;
-          recentCalls.add(signature);
-          if (recentCalls.length > 12) recentCalls.removeAt(0);
-
-          // Screenshots excluded: their result text is a constant placeholder,
-          // so digest-equality says nothing about the pixels changing.
-          if (call.name == 'screen_ui' || call.name == 'ui_snapshot') {
-            unchangedScreens =
-                previousScreenDigest == digest ? unchangedScreens + 1 : 0;
-            previousScreenDigest = digest;
-          }
-
-          final cycle = _cycle(recentCalls);
-          final stalled = stalledResults[signature] ?? 0;
-
-          if (seen >= 6) {
-            stopBecause = 'the identical call ${call.name} ran $seen times';
-          } else if (stalled >= 4) {
-            stopBecause =
-                '${call.name} returned the same output $stalled times in a row';
-          } else if (unchangedScreens >= 4) {
-            stopBecause =
-                'the screen stayed the same across $unchangedScreens reads';
-          } else if (cycle != null && nudges >= 2) {
-            stopBecause =
-                'you kept alternating ${cycle.map(_shortCall).join(' → ')}';
-          }
-
-          if (stopBecause.isEmpty) {
-            String? nudge;
-            if (seen == 3) {
-              nudge = 'You have made the identical call ${call.name} three '
-                  'times and nothing changed. Read the result, then do '
-                  'something different or say what is blocking you.';
-            } else if (stalled == 2) {
-              nudge = '${call.name} returned the same thing twice in a row. '
-                  'Repeating it cannot change the answer: work out why, use a '
-                  'different tool, or ask the user.';
-            } else if (unchangedScreens == 2) {
-              nudge = 'The screen is unchanged before and after your last '
-                  'actions. The tap probably missed or the app is stuck. Read '
-                  'screen_ui, choose a different element, or press back — do '
-                  'not tap the same coordinates again.';
-            } else if (cycle != null) {
-              nudge = 'You are alternating '
-                  '${cycle.map(_shortCall).join(' → ')}. That is a loop, not '
-                  'progress. Decide, then do one thing that moves the task '
-                  'forward.';
-            }
-            if (nudge != null) {
-              if (nudges >= 3) {
-                stopBecause = 'it kept looping after three warnings';
-              } else {
-                nudges++;
-                batchNotes.add(nudge);
-              }
-            }
-          }
-
-          if (stopBecause.isNotEmpty) break;
-
           if (result.images.isNotEmpty) {
             final note = ChatMessage(
               id: _newId(),
@@ -591,18 +453,6 @@ class Agent {
         for (final note in imageMessages) {
           hooks.append(note);
           wire.add(note.toWire());
-        }
-
-        if (stopBecause.isNotEmpty) {
-          hooks.setStatus(null);
-          hooks.append(ChatMessage(
-            id: _newId(),
-            role: Role.assistant,
-            text: 'Stopped: $stopBecause. Tell me what should change and I '
-                'will take another run at it.',
-            isError: true,
-          ));
-          return;
         }
 
         // A message typed during the run lands between tool batches, which is

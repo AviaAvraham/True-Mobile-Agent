@@ -1024,3 +1024,14 @@ User's uncommitted fix, synced and verified:
   `portraitUp`, wrapping `BrowserScreen` in `AllowRotation` (`portraitUp` +
   both landscapes → Android's `SCREEN_ORIENTATION_USER`, respecting Auto-Rotate)
   and restoring portrait immediately on `RouteAware` pop/cover or dispose.
+## Loop guard removed; default step cap (2026-12-20)
+
+- Dropped the run's loop detector (identical-call/output counters, A-B-A-B
+  oscillation, unchanged-screen stop, nudge messages): it stopped a deliberate
+  batch of repeated `wait` calls, and OpenCode's core loop has no repetition
+  guard either. A repeated look-up is not treated as a loop; the model's own
+  termination and the user's Stop button end runs.
+- `maxSteps` default stays 0 = unlimited, as before, and the loop has no hidden
+  ceiling: `maxSteps > 0` is the only step limit (the 10000 clamp on runtime
+  config remains as config validation). Stop or cancellation ends a run.
+  Host: 411 tests.

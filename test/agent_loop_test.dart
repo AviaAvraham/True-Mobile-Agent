@@ -65,8 +65,7 @@ void main() {
     channelCalls.clear();
     // Device.* speaks MethodChannel 'mobileagent/device'; nothing native is
     // listening in tests, so the bridge is stubbed here. uiHash answers a
-    // fresh value per call so the loop detector's "identical output" counter
-    // never fires for it; runCommand answers a constant after the first call.
+    // fresh value per call; runCommand answers a constant after the first call.
     TestWidgetsFlutterBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(deviceChannel, (call) async {
       channelCalls.add(call.method);
@@ -161,89 +160,22 @@ void main() {
     );
   }
 
-  group('loop detection', () {
-    test('identical call with fresh output: nudge at 3, stop at 6', () async {
+  group('no loop guard', () {
+    test('repeated identical wait calls run through to the answer', () async {
+      // Deliberate repetition is not a loop: eight identical waits must not
+      // trip any stop, and the turn after them is answered normally.
       server.queue.addAll([
-        // ui_hash is session-gated now: start explicitly first.
-        ScriptedTurn(
-            toolCalls: [call('call_0', 'start_screen_control', '{}')]),
-        for (var i = 1; i <= 6; i++)
-          ScriptedTurn(toolCalls: [call('call_$i', 'ui_hash', '{}')]),
-      ]);
-      final appended = <ChatMessage>[];
-      await Agent(hooks(settingsValue: settings(), sink: appended))
-          .run([userMsg('check the screen hash')]);
-
-      // Start + six calls, six post-start model requests; the stop after the
-      // 6th execution means no further request was ever made.
-      expect(server.requests, hasLength(7));
-
-      // The 3rd ui_hash request still carries only the standing system
-      // prompt; the 4th carries the nudge added after the third identical
-      // call.
-      expect(systemContents(server.requests[3]), hasLength(1));
-      final nudges = userContents(server.requests[4]);
-      expect(
-        nudges.any((c) => c.contains('three times') && c.contains('ui_hash')),
-        isTrue,
-      );
-
-      expect(
-        assistantError(appended).text,
-        contains('the identical call ui_hash ran 6 times'),
-      );
-    });
-
-    test('identical call with identical output: stops at 4 in a row', () async {
-      // `wait` answers the same 'Waited 0.2s' every time, so the stalled-output
-      // counter (not just the call counter) drives the stop.
-      server.queue.addAll([
-        for (var i = 1; i <= 5; i++)
+        for (var i = 1; i <= 8; i++)
           ScriptedTurn(toolCalls: [call('call_$i', 'wait', '{"seconds":0.2}')]),
+        ScriptedTurn(text: 'done waiting'),
       ]);
       final appended = <ChatMessage>[];
       await Agent(hooks(settingsValue: settings(), sink: appended))
-          .run([userMsg('wait a moment')]);
+          .run([userMsg('wait eight times')]);
 
-      expect(server.requests, hasLength(5));
-      final nudges = userContents(server.requests[3]);
-      expect(nudges.any((c) => c.contains('three times')), isTrue);
-      expect(
-        assistantError(appended).text,
-        contains('wait returned the same output 4 times in a row'),
-      );
-    });
-
-    test('stalled-output nudge fires on a repeat after a changed result',
-        () async {
-      // run_command returns a different first output, then the same one — the
-      // stalled counter reaches 2 on the fourth call while the call counter
-      // passes 3, so the "twice in a row" wording is the one delivered.
-      server.queue.addAll([
-        for (var i = 1; i <= 6; i++)
-          ScriptedTurn(toolCalls: [
-            call('call_$i', 'run_command',
-                '{"command":"echo probe","title":"Probe shell"}'),
-          ]),
-      ]);
-      final appended = <ChatMessage>[];
-      await Agent(hooks(settingsValue: settings(), sink: appended))
-          .run([userMsg('probe')]);
-
-      expect(server.requests, hasLength(6));
-      // Request 5 carries both nudges so far (as user messages): the
-      // call-3 "three times" one and the call-4 stalled-output one.
-      final nudges = userContents(server.requests[4]);
-      expect(nudges.any((c) => c.contains('three times')), isTrue);
-      expect(
-        nudges.any(
-            (c) => c.contains('returned the same thing twice in a row')),
-        isTrue,
-      );
-      expect(
-        assistantError(appended).text,
-        contains('the identical call run_command ran 6 times'),
-      );
+      expect(server.requests, hasLength(9));
+      expect(appended.where((m) => m.isError), isEmpty);
+      expect(appended.last.text, 'done waiting');
     });
   });
 
