@@ -343,14 +343,6 @@ String? _lastOutputLine(String text) {
   return lines.isEmpty ? null : lines.single;
 }
 
-/// First [max] lines of a multi-line command, with an ellipsis when more
-/// follow; text with [max] lines or fewer comes back trimmed only.
-String _firstLines(String text, int max) {
-  final lines = text.split('\n');
-  if (lines.length <= max) return text.trim();
-  return '${lines.take(max).join('\n').trimRight()}…';
-}
-
 /// The expanded output of one tool call: the single renderer every detail
 /// view reuses. A running call shows its arguments only; a finished one
 /// shows arguments plus the full output, capped at [maxHeight] (about 40%
@@ -832,11 +824,27 @@ class _TurnActivityRow extends StatelessWidget {
     final label = failed ? '${activity.heading} failed' : activity.heading;
     final isThought = activity.kind == TurnActivityKind.thought;
     final isCommand = activity.kind == TurnActivityKind.command;
-    // The command itself is visible only here (expanded view), capped at
-    // its first two lines; every other kind keeps the one-line budget.
-    final preview = isCommand && activity.command != null
-        ? _firstLines(activity.command!, 2)
-        : activity.preview;
+    // Commands give their short title its own line and the actual shell
+    // command the next, clipped to one ellipsized line (full text stays in
+    // semantics). Other kinds keep heading + preview inline.
+    final command = isCommand ? activity.command : null;
+    final preview = command != null ? _oneLine(command) : activity.preview;
+    final semanticsPreview = command ?? preview;
+    final icon = SizedBox(
+      width: 16,
+      height: 16,
+      child: running
+          ? CircularProgressIndicator(strokeWidth: 1.3, color: kAccent)
+          : Icon(activity.icon, size: 16, color: failed ? kDanger : kDim),
+    );
+    final title = Text(
+      label,
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        color: failed ? kDanger : kText,
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -847,7 +855,7 @@ class _TurnActivityRow extends StatelessWidget {
             Expanded(
               child: Semantics(
                 button: true,
-                label: '$label: $preview',
+                label: '$label: $semanticsPreview',
                 onTap: onToggle,
                 excludeSemantics: true,
                 child: InkWell(
@@ -855,45 +863,54 @@ class _TurnActivityRow extends StatelessWidget {
                   onTap: onToggle,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 32),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: running
-                              ? CircularProgressIndicator(
-                                  strokeWidth: 1.3, color: kAccent)
-                              : Icon(activity.icon,
-                                  size: 16,
-                                  color: failed ? kDanger : kDim),
-                        ),
-                        const SizedBox(width: 10),
-                        // Flexible: a longer command title shrinks here
-                        // instead of pushing the preview out of the row.
-                        Flexible(
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: failed ? kDanger : kText,
-                            ),
+                    child: command != null
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  icon,
+                                  const SizedBox(width: 10),
+                                  // Full title, never ellipsized: a long
+                                  // title wraps rather than losing words.
+                                  Expanded(child: title),
+                                ],
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                    left: 26, top: 2, bottom: 4),
+                                child: Text(
+                                  preview,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: kMono.copyWith(
+                                      fontSize: 12, color: kDim),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              icon,
+                              const SizedBox(width: 10),
+                              // Flexible: a longer title shrinks here
+                              // instead of pushing the preview out.
+                              Flexible(child: title),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  preview,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: kMono.copyWith(
+                                      fontSize: 12, color: kDim),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            preview,
-                            maxLines: isCommand ? 2 : 1,
-                            overflow: TextOverflow.ellipsis,
-                            softWrap: false,
-                            style: kMono.copyWith(fontSize: 12, color: kDim),
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               ),

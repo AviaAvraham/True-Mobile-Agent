@@ -251,9 +251,9 @@ void main() {
     // No RenderFlex overflow at 220 px.
     expect(tester.takeException(), isNull);
     final preview = tester.widget<Text>(find.textContaining('flutter build'));
-    // Command rows may show two lines (multi-line commands are capped at
-    // their first two); a single-line command still renders as one.
-    expect(preview.maxLines, 2);
+    // Command rows keep the actual command on one ellipsized line under the
+    // title; the long command never wraps the row.
+    expect(preview.maxLines, 1);
     expect(preview.overflow, TextOverflow.ellipsis);
     expect(preview.softWrap, isFalse);
   });

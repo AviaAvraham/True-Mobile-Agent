@@ -810,22 +810,29 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('the expanded row caps the command at its first two lines',
+  testWidgets(
+      'the expanded command row keeps the full title above a one-line command',
       (tester) async {
+    const longTitle = 'Run the long packaging pipeline end to end';
     await tester.pumpWidget(MaterialApp(
       home: Scaffold(
-        body: ToolActivityGroup(
-          calls: [
-            ChatMessage(
-              id: 'caps-1',
-              role: Role.tool,
-              toolName: 'run_command',
-              toolArgs:
-                  '{"command": "echo one\\necho two\\necho three", "title": "Tick loop"}',
-              text: 'exit: 0',
+        body: Center(
+          child: SizedBox(
+            width: 220,
+            child: ToolActivityGroup(
+              calls: [
+                ChatMessage(
+                  id: 'caps-1',
+                  role: Role.tool,
+                  toolName: 'run_command',
+                  toolArgs:
+                      '{"command": "echo one\\necho two\\necho three", "title": "$longTitle"}',
+                  text: 'exit: 0',
+                ),
+              ],
+              onBackgroundCommand: (_) {},
             ),
-          ],
-          onBackgroundCommand: (_) {},
+          ),
         ),
       ),
     ));
@@ -833,9 +840,19 @@ void main() {
     await tester.tap(find.text('+ 1 command'));
     await tester.pump(const Duration(milliseconds: 50));
 
-    final multi = tester.widget<Text>(find.textContaining('echo one'));
-    expect(multi.data, 'echo one\necho two…');
-    expect(multi.maxLines, 2);
+    // The title is read in full: no maxLines/ellipsis, it wraps as needed.
+    final title = tester.widget<Text>(find.text(longTitle));
+    expect(title.maxLines, isNull);
+    expect(title.overflow, isNull);
+    expect(tester.takeException(), isNull);
+
+    // The actual command sits on the line below, whitespace-collapsed and
+    // clipped to one ellipsized line.
+    final command = tester.widget<Text>(find.textContaining('echo one'));
+    expect(command.data, 'echo one echo two echo three');
+    expect(command.maxLines, 1);
+    expect(command.overflow, TextOverflow.ellipsis);
+    expect(command.softWrap, isFalse);
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
