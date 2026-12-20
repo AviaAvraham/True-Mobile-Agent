@@ -377,6 +377,216 @@ void main() {
     expect(find.text('0/5 granted'), findsOneWidget);
     expect(find.text('none'), findsOneWidget);
   });
+
+  testWidgets(
+      'classifier model on Model tab persists, clears to regular model, '
+      'and resets on provider switch', (tester) async {
+    final app = await bootState();
+    await pumpSettings(tester, app);
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+
+    final classifierField = find.widgetWithText(TextField, 'Classifier model');
+    expect(classifierField, findsOneWidget);
+    expect(
+      tester.widget<TextField>(classifierField).controller!.text,
+      isEmpty,
+    );
+    expect(
+      tester.widget<TextField>(classifierField).decoration?.helperText,
+      'Auto mode · using ${app.settings.model}',
+    );
+    expect(find.byTooltip('Use regular model'), findsNothing);
+
+    // Editing the regular Model updates the classifier fallback helper live.
+    final modelField = find.widgetWithText(TextField, 'Model');
+    await tester.enterText(modelField, 'my-main-model');
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(classifierField).decoration?.helperText,
+      'Auto mode · using my-main-model',
+    );
+
+    // Whitespace-only input keeps classifierModel empty and hides clear icon.
+    await tester.enterText(classifierField, '   ');
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(app.settings.classifierModel, '');
+    expect(find.byTooltip('Use regular model'), findsNothing);
+
+    // Typing a custom classifier model autosaves and updates effective model.
+    await tester.enterText(classifierField, 'fast-classifier');
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(app.settings.classifierModel, 'fast-classifier');
+    expect(app.settings.effectiveClassifierModel, 'fast-classifier');
+    expect(
+      tester.widget<TextField>(classifierField).decoration?.helperText,
+      'Used by Auto mode',
+    );
+
+    // Tapping clear within 600ms of typing cancels the pending debounce timer
+    // so it cannot overwrite the cleared value.
+    await tester.enterText(classifierField, 'pending-before-clear');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byTooltip('Use regular model'));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(app.settings.classifierModel, '');
+    expect(app.settings.effectiveClassifierModel, app.settings.model);
+
+    // Switching provider chips within 600ms of typing cancels the debounce
+    // timer and clears the previous classifier override.
+    await tester.enterText(classifierField, 'opencode-only-classifier');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Google Gemini'));
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(app.settings.provider, 'gemini');
+    expect(app.settings.classifierModel, '');
+    expect(
+      tester.widget<TextField>(classifierField).controller!.text,
+      isEmpty,
+    );
+    expect(app.settings.effectiveClassifierModel, app.settings.model);
+  });
+
+  testWidgets('classifier value shows and persists the same on any provider',
+      (tester) async {
+    final app = await bootState();
+    await app.updateSettings(
+      app.settings.copyWith(
+        provider: 'gemini',
+        model: 'gemini-3.5-flash-lite',
+        classifierModel: 'glm-5.3-flash',
+      ),
+    );
+    await pumpSettings(tester, app);
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+    final field = find.widgetWithText(TextField, 'Classifier model');
+    expect(
+      tester.widget<TextField>(field).controller!.text,
+      'glm-5.3-flash',
+    );
+    expect(find.byTooltip('Use regular model'), findsOneWidget);
+    expect(
+      tester.widget<TextField>(field).decoration?.helperText,
+      'Used by Auto mode',
+    );
+    expect(app.settings.effectiveClassifierModel, 'glm-5.3-flash');
+  });
+
+  testWidgets(
+      'leaving Model subpage flushes pending classifier autosave and '
+      'Restore defaults clears it', (tester) async {
+    final app = await bootState();
+    await pumpSettings(tester, app);
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+
+    final classifierField = find.widgetWithText(TextField, 'Classifier model');
+    await tester.enterText(classifierField, 'flushed-on-back');
+    // Back out to the category list before the 600ms debounce expires.
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pump();
+    expect(app.settings.classifierModel, 'flushed-on-back');
+
+    // Restore defaults clears the custom classifier model.
+    await tester.tap(find.text('About'));
+    await tester.pump();
+    final restoreBtn = find.text('Restore default settings');
+    await tester.scrollUntilVisible(restoreBtn, 200);
+    await tester.tap(restoreBtn);
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Restore defaults'));
+    await tester.pumpAndSettle();
+    expect(app.settings.classifierModel, '');
+    expect(app.settings.effectiveClassifierModel, app.settings.model);
+
+    await tester.tap(find.byIcon(Icons.arrow_back));
+    await tester.pump();
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+    expect(
+      tester.widget<TextField>(classifierField).controller!.text,
+      isEmpty,
+    );
+  });
+
+  testWidgets('Model tab renders cleanly on narrow 360dp mobile viewport',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 800));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final app = await bootState();
+    await app.updateSettings(
+      app.settings.copyWith(
+        provider: 'openrouter',
+        model: 'anthropic/claude-sonnet-4.5',
+        classifierModel: 'google/gemini-3.5-flash-lite',
+      ),
+    );
+    await tester.pumpWidget(harness(app));
+    await tester.pump();
+    await tester.tap(find.text('Model'));
+    await tester.pumpAndSettle();
+
+    final classifierField = find.widgetWithText(TextField, 'Classifier model');
+    await tester.dragUntilVisible(
+      classifierField,
+      find.byType(ListView),
+      const Offset(0, -200),
+    );
+    expect(classifierField, findsOneWidget);
+    expect(find.byTooltip('Use regular model'), findsOneWidget);
+    expect(find.byTooltip('Pick classifier model from provider'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('classifier picker sheet populates field and persists selection',
+      (tester) async {
+    final app = await bootState();
+    await app.updateSettings(
+      app.settings.copyWith(
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        classifierModel: '',
+      ),
+    );
+    await tester.binding.setSurfaceSize(const Size(800, 2400));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(
+      AppScope(
+        state: app,
+        child: MaterialApp(
+          theme: buildAppTheme(),
+          navigatorObservers: [routeObserver],
+          home: SettingsScreen(
+            modelsFetcher: (_) async => const [
+              ModelInfo(id: 'gemini-3.5-flash-lite', vision: true),
+              ModelInfo(id: 'gemini-3.8-flash', vision: true),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+    await tester.tap(find.text('Model'));
+    await tester.pump();
+
+    await tester.tap(find.byTooltip('Pick classifier model from provider'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('gemini-3.5-flash-lite'), findsOneWidget);
+    await tester.tap(find.text('gemini-3.5-flash-lite'));
+    await tester.pumpAndSettle();
+
+    final classifierField = find.widgetWithText(TextField, 'Classifier model');
+    expect(
+      tester.widget<TextField>(classifierField).controller!.text,
+      'gemini-3.5-flash-lite',
+    );
+    expect(app.settings.classifierModel, 'gemini-3.5-flash-lite');
+    expect(app.settings.effectiveClassifierModel, 'gemini-3.5-flash-lite');
+  });
 }
 
 class _FakeDevice {

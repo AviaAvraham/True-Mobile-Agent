@@ -9,6 +9,7 @@ import '../core/llm.dart';
 import '../core/memory.dart';
 import '../core/mcp.dart';
 import '../core/models.dart';
+import '../core/permissions.dart';
 import '../core/runtime_config.dart';
 import '../core/settings.dart';
 import '../core/store.dart';
@@ -338,6 +339,7 @@ class AppState extends ChangeNotifier {
 
   int _runToken = 0;
   Timer? _notifyTimer;
+  Future<void> _saveQueue = Future<void>.value();
   DateTime _lastRepair = DateTime.fromMillisecondsSinceEpoch(0);
 
   static Future<AppState> boot() async {
@@ -441,9 +443,25 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> updateSettings(Settings next) async {
+    final prev = settings;
     settings = next;
-    await _settingsStore.save(next);
+    if (prev.effectiveClassifierModel != next.effectiveClassifierModel ||
+        prev.provider != next.provider ||
+        prev.baseUrl != next.baseUrl ||
+        prev.effectiveApiKey != next.effectiveApiKey) {
+      PermissionGate.clearCache();
+    }
     notifyListeners();
+    await _saveSettings(next);
+  }
+
+  /// Serializes settings writes so overlapping saves land in order; without it
+  /// an older blob finishing last overwrites a newer one.
+  Future<void> _saveSettings(Settings next) {
+    final save = _saveQueue.then((_) => _settingsStore.save(next));
+    // Keep the chain alive even if a save fails so later updates still write.
+    _saveQueue = save.catchError((_) {});
+    return save;
   }
 
   /// Drops agent-config.json so the saved Settings apply again.
@@ -511,7 +529,7 @@ class AppState extends ChangeNotifier {
       if (responsesIds.length != settings.responsesModels.length ||
           !responsesIds.containsAll(settings.responsesModels)) {
         settings = settings.copyWith(responsesModels: responsesIds);
-        await _settingsStore.save(settings);
+        await _saveSettings(settings);
       }
       if (catalog.isEmpty) catalogError = 'The provider returned no models.';
     } on LlmException catch (e) {

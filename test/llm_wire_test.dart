@@ -8,7 +8,11 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_agent/core/llm.dart';
 import 'package:mobile_agent/core/models.dart';
+import 'package:mobile_agent/core/permissions.dart';
 import 'package:mobile_agent/core/settings.dart';
+import 'package:mobile_agent/core/store.dart';
+import 'package:mobile_agent/state/app_state.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -615,34 +619,96 @@ void main() {
     expect(ProviderPreset.openai.model, isNotNull);
     expect(ProviderPreset.groq.model, isNotNull);
 
-    // OpenCode keeps its default classifier model.
+    // Empty classifierModel uses the active regular model on every provider.
     expect(
       Settings(provider: 'opencode', model: 'qwen3.8-flash')
           .effectiveClassifierModel,
-      'glm-5.3-flash',
+      'qwen3.8-flash',
     );
-    // Gemini routes Auto-mode classification to Gemini Flash-Lite instead of
-    // sending OpenCode's glm-5.3-flash to Google's API.
     expect(
       Settings(provider: 'gemini', model: 'gemini-3.8-flash')
           .effectiveClassifierModel,
-      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
     );
-    // Other providers fall back to the active model when classifierModel is
-    // still the OpenCode default.
     expect(
       Settings(provider: 'openai', model: 'gpt-4o-mini')
           .effectiveClassifierModel,
       'gpt-4o-mini',
     );
-    // An explicit custom classifierModel is still respected on any provider.
+    // No legacy guard: a classifier id is honored on every provider.
     expect(
       Settings(
         provider: 'gemini',
         model: 'gemini-3.8-flash',
-        classifierModel: 'my-custom-classifier',
+        classifierModel: 'glm-5.3-flash',
       ).effectiveClassifierModel,
-      'my-custom-classifier',
+      'glm-5.3-flash',
     );
+    // An explicit custom classifierModel is respected on any provider.
+    expect(
+      Settings(
+        provider: 'gemini',
+        model: 'gemini-3.8-flash',
+        classifierModel: 'gemini-3.5-flash-lite',
+      ).effectiveClassifierModel,
+      'gemini-3.5-flash-lite',
+    );
+    // Settings.fromJson without a classifierModel key defaults to '' and uses
+    // the active regular model.
+    final parsed = Settings.fromJson(const {
+      'provider': 'gemini',
+      'model': 'gemini-3.5-flash-lite',
+    });
+    expect(parsed.classifierModel, '');
+    expect(parsed.effectiveClassifierModel, 'gemini-3.5-flash-lite');
+  });
+
+  test(
+      'AppState.updateSettings clears PermissionGate cooldown when '
+      'effectiveClassifierModel changes', () async {
+    SharedPreferences.setMockInitialValues(const {});
+    PermissionGate.clearCache();
+    addTearDown(PermissionGate.clearCache);
+
+    final dir = Directory.systemTemp.createTempSync('ma-classifier-cooldown-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final app = await AppState.forTest(SettingsStore(), ThreadStore(dir));
+
+    // First call with a bad classifier model triggers a 404 -> 60s cooldown.
+    firstStatus = 404;
+    errorReply = '{"error":{"message":"model not found"}}';
+    final broken = base().copyWith(
+      provider: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      classifierModel: 'bad-classifier',
+    );
+    await app.updateSettings(broken);
+    final failed = await PermissionGate.classify(
+      app.settings,
+      'Termux shell command: echo hi',
+    );
+    expect(failed, isNull);
+    expect(requests.length, 1);
+
+    // While in cooldown with the same settings, no new request is sent.
+    final suppressed = await PermissionGate.classify(
+      app.settings,
+      'Termux shell command: echo hi',
+    );
+    expect(suppressed, isNull);
+    expect(requests.length, 1);
+
+    // Fixing classifierModel via AppState.updateSettings clears the cooldown so
+    // the very next classify call succeeds immediately.
+    reply = '{"choices":[{"message":{"role":"assistant","content":"SAFE"},'
+        '"finish_reason":"stop"}]}';
+    await app.updateSettings(app.settings.copyWith(classifierModel: ''));
+    final fixed = await PermissionGate.classify(
+      app.settings,
+      'Termux shell command: echo hi',
+    );
+    expect(fixed, CommandVerdict.safe);
+    expect(requests.length, 2);
+    expect(requests.last['model'], 'gemini-3.5-flash-lite');
   });
 }

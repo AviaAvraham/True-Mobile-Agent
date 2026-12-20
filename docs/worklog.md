@@ -1007,3 +1007,12 @@ User's uncommitted fix, synced and verified:
   message survived and executed (`queued-ok`) — synthetic Stop taps kept
   missing the morphing composer button, so stop→drain isolation rests on
   the AppState tests. Host: 400 tests.
+
+## Configurable classifier model (#2, 2026-12-17)
+
+- Added an optional **Classifier model** field + `/models` picker on Settings →
+  Model; empty defaults to the active regular model on every provider (dropping
+  the hardcoded `ProviderPreset.classifierModel` defaults) and resets
+  `PermissionGate` cache/cooldown whenever the effective classifier changes.
+  Settings saves are serialized through a queue so overlapping writes land in
+  order, including the catalog refresh's stored `responsesModels`.

@@ -48,7 +48,6 @@ class ProviderPreset {
     required this.label,
     required this.baseUrl,
     this.model,
-    this.classifierModel,
     this.vision = true,
     this.hint = '',
   });
@@ -57,7 +56,6 @@ class ProviderPreset {
   final String label;
   final String baseUrl;
   final String? model;
-  final String? classifierModel;
   final bool vision;
   final String hint;
 
@@ -66,7 +64,6 @@ class ProviderPreset {
     label: 'OpenCode Go',
     baseUrl: 'https://opencode.ai/inference/go/openai/v1',
     model: 'qwen3.8-flash',
-    classifierModel: 'glm-5.3-flash',
     hint: 'Subscription key from opencode.ai/console',
   );
 
@@ -99,7 +96,6 @@ class ProviderPreset {
     label: 'Google Gemini',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
     model: 'gemini-3.5-flash-lite',
-    classifierModel: 'gemini-3.5-flash-lite',
     hint: 'Free key from aistudio.google.com/apikey',
   );
 
@@ -136,7 +132,7 @@ class Settings {
     this.confirmDestructive = true,
     PermissionMode? permissionMode,
     bool? autoApproveShell,
-    this.classifierModel = 'glm-5.3-flash',
+    this.classifierModel = '',
     this.showToolDetails = false,
     bool? vision,
     this.onboarded = false,
@@ -187,20 +183,15 @@ class Settings {
   final bool onboarded;
   final String systemPrompt;
 
-  /// Model used by Auto permission mode. When the stored [classifierModel] is
-  /// still the OpenCode default (`glm-5.3-flash`) on another provider, fall
-  /// back to that provider's classifier preset or the user's active model so
-  /// Auto mode does not 404 on Gemini, OpenAI, Groq, etc.
-  String get effectiveClassifierModel {
-    final preset = ProviderPreset.byId(provider);
-    final trimmed = classifierModel.trim();
-    final openCodeDefault = ProviderPreset.opencode.classifierModel;
-    final isOpenCodeDefault = trimmed.isEmpty || trimmed == openCodeDefault;
-    if (provider != 'opencode' && isOpenCodeDefault) {
-      return preset.classifierModel ?? model;
-    }
-    return trimmed.isEmpty ? (preset.classifierModel ?? model) : trimmed;
-  }
+  /// Effective user override for the classifier model, or empty when Auto mode
+  /// should use the active regular [model]. Single source of truth for both
+  /// [effectiveClassifierModel] and the Settings UI field.
+  String get classifierModelOverride => classifierModel.trim();
+
+  /// Model used by Auto permission mode. Empty means "use the active regular
+  /// model" on every provider.
+  String get effectiveClassifierModel =>
+      classifierModelOverride.isEmpty ? model : classifierModelOverride;
 
   /// Kept as a readable alias: the old boolean meant "never ask".
   bool get autoApproveShell => permissionMode == PermissionMode.unrestricted;
@@ -357,7 +348,7 @@ class Settings {
       autoApproveShell: json['permissionMode'] == null
           ? (json['autoApproveShell'] as bool? ?? false)
           : null,
-      classifierModel: json['classifierModel'] as String? ?? 'glm-5.3-flash',
+      classifierModel: json['classifierModel'] as String? ?? '',
       showToolDetails: json['showToolDetails'] as bool? ?? false,
       vision: json['vision'] as bool?,
       onboarded: json['onboarded'] as bool? ?? false,
