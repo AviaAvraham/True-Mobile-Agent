@@ -24,7 +24,7 @@
 # dump: it is counted from `dumpsys window windows` (its position and pixels
 # are proven by tools/overlay-proof.ps1).
 #
-#   powershell -File .\tools\ui-cases\run-lifecycle.case.ps1 -Serial 192.168.7.16:39343
+#   powershell -File .\tools\ui-cases\run-lifecycle.case.ps1 -Serial <serial>
 
 param(
     [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",

@@ -83,6 +83,21 @@ class AppState extends ChangeNotifier {
   ChatThread thread;
   ChatThread? _runThread;
 
+  /// Claims the single engine for [target] before any await, so a double tap
+  /// cannot start two runs and a stop always knows which thread it stops.
+  void _claimRun(ChatThread target) {
+    _runThread = target;
+    running = true;
+  }
+
+  /// Ends the run owned by [owned], or whatever run is live when [owned] is
+  /// null. Never clears a newer run's claim, but always drops `running` the
+  /// way each caller did before (a stale finally must not leave it set).
+  void _releaseRun([ChatThread? owned]) {
+    if (owned == null || identical(_runThread, owned)) _runThread = null;
+    running = false;
+  }
+
   List<ChatMessage> get messages => thread.messages;
 
   bool running = false;
@@ -579,9 +594,8 @@ class AppState extends ChangeNotifier {
     }
     if (!running) return;
     _runToken++;
-    running = false;
     status = null;
-    _runThread = null;
+    _releaseRun();
     try {
       await Device.stopRun();
     } catch (_) {}
@@ -624,8 +638,7 @@ class AppState extends ChangeNotifier {
     // Capture the target thread now: switching chats during the awaits below
     // must not run the new thread with this message stranded in the old one.
     final targetThread = thread;
-    _runThread = targetThread;
-    running = true;
+    _claimRun(targetThread);
     targetThread.messages.add(ChatMessage(
       id: _newId(),
       role: Role.user,
@@ -646,8 +659,7 @@ class AppState extends ChangeNotifier {
       // message stays persisted in its own thread; release the run claim
       // (and drain anything queued for the now-current thread) instead of
       // stranding `running` true forever.
-      running = false;
-      _runThread = null;
+      _releaseRun();
       notifyListeners();
       _drainQueue();
       return;
@@ -727,13 +739,11 @@ class AppState extends ChangeNotifier {
       images: images,
       edited: true,
     ));
-    _runThread = targetThread;
-    running = true;
+    _claimRun(targetThread);
     notifyListeners();
     await _persistThread(targetThread);
     if (!identical(thread, targetThread)) {
-      running = false;
-      _runThread = null;
+      _releaseRun();
       notifyListeners();
       _drainQueue();
       return;
@@ -753,8 +763,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> retryLast() async {
     if (running) return;
-    _runThread = thread;
-    running = true;
+    _claimRun(thread);
     while (
         thread.messages.isNotEmpty && thread.messages.last.role != Role.user) {
       thread.messages.removeLast();
@@ -770,10 +779,9 @@ class AppState extends ChangeNotifier {
       if (!waiting.completer.isCompleted) waiting.completer.complete(null);
     }
     _runToken++;
-    running = false;
     status = null;
     final target = _runThread ?? thread;
-    _runThread = null;
+    _releaseRun();
     for (var i = 0; i < target.messages.length; i++) {
       final message = target.messages[i];
       if (message.streaming) {
@@ -908,8 +916,7 @@ class AppState extends ChangeNotifier {
         await _persistThread(runThread);
         // Clear running only after cleanup finishes: clearing it before the
         // awaits lets a fresh send start a run that this finally then stops.
-        running = false;
-        if (identical(_runThread, runThread)) _runThread = null;
+        _releaseRun(runThread);
         if (identical(runThread, thread)) notifyListeners();
         _drainQueue();
       }

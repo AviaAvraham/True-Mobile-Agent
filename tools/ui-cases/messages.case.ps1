@@ -16,7 +16,7 @@
 # or content-desc of the icons. "Copy is the right-hand icon" is proven by
 # behaviour: the right icon copies, the left icon prefills.
 #
-#   powershell -File .\tools\ui-cases\messages.case.ps1 -Serial 192.168.7.16:39343
+#   powershell -File .\tools\ui-cases\messages.case.ps1 -Serial <serial>
 
 param(
     [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
