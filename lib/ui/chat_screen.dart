@@ -1362,6 +1362,7 @@ class AutoFollowScroll extends StatefulWidget {
 class AutoFollowScrollState extends State<AutoFollowScroll> {
   bool _follow = true;
   bool _scheduled = false;
+  double? _viewport;
 
   bool get _atEnd {
     if (!widget.controller.hasClients) return false;
@@ -1394,11 +1395,24 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
     // Content grew while the view was no longer pinned at the end — the user
     // expanded a tool run or scrolled inside one. Do not yank them back down;
     // follow only continues when they were still at the end before growth.
-    if (!_atEnd) {
+    if (!_atEnd && !_scheduled) {
       _follow = false;
       return;
     }
     _scheduleScroll();
+  }
+
+  /// The composer's keyboard resizes the viewport instead of the content.
+  /// Shrinking it adds scroll extent without any user drag; a follow-armed
+  /// transcript stays pinned through the resize and for the next token.
+  bool _onScrollMetrics(ScrollMetricsNotification notification) {
+    final viewport = notification.metrics.viewportDimension;
+    final previous = _viewport;
+    _viewport = viewport;
+    if (previous != null && viewport != previous && _follow) {
+      _scheduleScroll();
+    }
+    return false;
   }
 
   void scrollToEnd() {
@@ -1439,9 +1453,12 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: widget.child,
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _onScrollMetrics,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: widget.child,
+      ),
     );
   }
 }
