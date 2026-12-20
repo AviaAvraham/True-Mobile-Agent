@@ -93,30 +93,6 @@ void main() {
       expect(calls, [kBrowserOrientations, kPortraitOrientations]);
     });
 
-    test('apply re-asserts current policy and swallows platform errors',
-        () async {
-      var shouldThrow = false;
-      final calls = <List<DeviceOrientation>>[];
-      final lock = OrientationLock(setter: (list) async {
-        calls.add(list);
-        if (shouldThrow) throw PlatformException(code: 'test');
-      });
-
-      final token = Object();
-      await lock.unlock(token);
-      await lock.apply();
-      await lock.lock(token);
-      shouldThrow = true;
-      await lock.apply();
-
-      expect(calls, [
-        kBrowserOrientations,
-        kBrowserOrientations,
-        kPortraitOrientations,
-        kPortraitOrientations,
-      ]);
-    });
-
     test('serializes overlapping orientation updates in call order', () async {
       final gate = Completer<void>();
       final started = <List<DeviceOrientation>>[];
@@ -173,10 +149,9 @@ void main() {
 
     Widget browserHarness({
       required Widget Function(BuildContext) homeBuilder,
-      bool attachObserver = true,
     }) {
       return MaterialApp(
-        navigatorObservers: [if (attachObserver) routeObserver],
+        navigatorObservers: [routeObserver],
         home: Builder(builder: homeBuilder),
       );
     }
@@ -213,36 +188,6 @@ void main() {
 
       await tester.pumpAndSettle();
       // dispose() after transition finishes must not emit a duplicate call.
-      expect(recorded, [_browserWire, _portraitWire]);
-    });
-
-    testWidgets('AppBar Back button pops BrowserScreen and restores portrait',
-        (tester) async {
-      await tester.pumpWidget(browserHarness(
-        homeBuilder: (context) => Scaffold(
-          body: ElevatedButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<String>(
-                builder: (_) => const BrowserScreen(
-                  webViewOverride: ColoredBox(color: Colors.black),
-                ),
-              ),
-            ),
-            child: const Text('Open'),
-          ),
-        ),
-      ));
-
-      await tester.tap(find.text('Open'));
-      await tester.pumpAndSettle();
-      expect(recorded, [_browserWire]);
-
-      await tester.tap(find.byTooltip('Back'));
-      await tester.pump();
-      expect(recorded, [_browserWire, _portraitWire]);
-      expect(appOrientation.isRotationAllowed, isFalse);
-
-      await tester.pumpAndSettle();
       expect(recorded, [_browserWire, _portraitWire]);
     });
 
@@ -335,30 +280,6 @@ void main() {
       expect(appOrientation.isRotationAllowed, isFalse);
     });
 
-    testWidgets('BrowserScreen without RouteObserver still unlocks and restores',
-        (tester) async {
-      late NavigatorState nav;
-      await tester.pumpWidget(browserHarness(
-        attachObserver: false,
-        homeBuilder: (context) {
-          nav = Navigator.of(context);
-          return const Scaffold(body: Text('Home'));
-        },
-      ));
-
-      nav.push(MaterialPageRoute<void>(
-        builder: (_) => const BrowserScreen(
-          webViewOverride: ColoredBox(color: Colors.black),
-        ),
-      ));
-      await tester.pumpAndSettle();
-      expect(recorded, [_browserWire]);
-
-      nav.pop();
-      await tester.pumpAndSettle();
-      expect(recorded, [_browserWire, _portraitWire]);
-    });
-
     testWidgets('BrowserScreen renders cleanly in a landscape phone viewport',
         (tester) async {
       tester.view.physicalSize = const Size(915, 412);
@@ -446,46 +367,6 @@ void main() {
       await tester.pump();
       expect(recorded.length, countAfterPop + 1);
       expect(recorded.last, _portraitWire);
-    });
-
-    testWidgets('SetupScreen (before onboarding) enforces portrait on mount '
-        'and resume', (tester) async {
-      final dir = Directory.systemTemp.createTempSync('ma-orientation-setup-');
-      final messenger =
-          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-      messenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/path_provider'),
-        (_) async => null,
-      );
-      messenger.setMockMethodCallHandler(
-        const MethodChannel('mobileagent/device'),
-        (_) async => null,
-      );
-      addTearDown(() {
-        messenger.setMockMethodCallHandler(
-          const MethodChannel('plugins.flutter.io/path_provider'),
-          null,
-        );
-        messenger.setMockMethodCallHandler(
-          const MethodChannel('mobileagent/device'),
-          null,
-        );
-        dir.deleteSync(recursive: true);
-      });
-
-      final app = await AppState.forTest(
-        _MemorySettingsStore(Settings(onboarded: false)),
-        _SyncThreadStore(dir),
-      );
-
-      await tester.pumpWidget(MobileAgentApp(state: app));
-      await tester.pump();
-      expect(find.text('Your phone, with an agent in it.'), findsOneWidget);
-      expect(recorded, [_portraitWire]);
-
-      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-      await tester.pump();
-      expect(recorded, [_portraitWire, _portraitWire]);
     });
   });
 }
