@@ -1021,7 +1021,6 @@ User's uncommitted fix, synced and verified:
 
 - Locked `MainActivity` (`android:screenOrientation="portrait"`) and Flutter
   startup/resume (`OrientationLock` in `lib/ui/orientation_lock.dart`) to
-  `portraitUp`, allowing `BrowserScreen` to rotate via `portraitUp` + both
-  landscape orientations (mapping to Android's `SCREEN_ORIENTATION_USER`,
-  respecting system Auto-Rotate) and restoring portrait immediately on
-  `RouteAware` pop/cover or dispose.
+  `portraitUp`, wrapping `BrowserScreen` in `AllowRotation` (`portraitUp` +
+  both landscapes → Android's `SCREEN_ORIENTATION_USER`, respecting Auto-Rotate)
+  and restoring portrait immediately on `RouteAware` pop/cover or dispose.

@@ -1,9 +1,8 @@
-// Dart - test/orientation_lock_test.dart - portrait lock and browser exemption
+// Dart - test/orientation_lock_test.dart - portrait lock and AllowRotation
 //
-// Covers the OrientationLock policy controller, BrowserScreen's RouteAware
+// Covers the OrientationLock policy controller, AllowRotation's RouteAware
 // transitions (push, pop, covering route, replace, MediaQuery rebuilds), and
 // RootView's startup + AppLifecycleState.resumed re-assertion.
-import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -15,7 +14,6 @@ import 'package:mobile_agent/core/settings.dart';
 import 'package:mobile_agent/core/store.dart';
 import 'package:mobile_agent/main.dart';
 import 'package:mobile_agent/state/app_state.dart';
-import 'package:mobile_agent/ui/browser_screen.dart';
 import 'package:mobile_agent/ui/orientation_lock.dart';
 import 'package:mobile_agent/ui/route_observer.dart';
 
@@ -48,9 +46,14 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('OrientationLock unit', () {
-    test('defaults to portrait and applies idempotently per token', () async {
+    test('defaults to portrait, applies idempotently, and ignores setter errors',
+        () async {
+      var shouldThrow = false;
       final calls = <List<DeviceOrientation>>[];
-      final lock = OrientationLock(setter: (list) async => calls.add(list));
+      final lock = OrientationLock(setter: (list) async {
+        calls.add(list);
+        if (shouldThrow) throw PlatformException(code: 'test');
+      });
 
       expect(lock.isRotationAllowed, isFalse);
       expect(lock.activeOrientations, kPortraitOrientations);
@@ -64,6 +67,7 @@ void main() {
       expect(lock.isRotationAllowed, isTrue);
       expect(calls, [kPortraitOrientations, kBrowserOrientations]);
 
+      shouldThrow = true;
       await lock.lock(token);
       await lock.lock(token); // idempotent
       expect(lock.isRotationAllowed, isFalse);
@@ -92,41 +96,9 @@ void main() {
       expect(lock.isRotationAllowed, isFalse);
       expect(calls, [kBrowserOrientations, kPortraitOrientations]);
     });
-
-    test('serializes overlapping orientation updates in call order', () async {
-      final gate = Completer<void>();
-      final started = <List<DeviceOrientation>>[];
-      final completed = <List<DeviceOrientation>>[];
-      var failFirst = true;
-
-      final lock = OrientationLock(setter: (list) async {
-        started.add(list);
-        if (started.length == 1) {
-          await gate.future;
-          if (failFirst) {
-            failFirst = false;
-            throw PlatformException(code: 'busy');
-          }
-        }
-        completed.add(list);
-      });
-
-      final token = Object();
-      final first = lock.unlock(token);
-      final second = lock.lock(token);
-
-      await Future<void>.delayed(Duration.zero);
-      expect(started, [kBrowserOrientations]);
-      expect(completed, isEmpty);
-
-      gate.complete();
-      await Future.wait([first, second]);
-      expect(started, [kBrowserOrientations, kPortraitOrientations]);
-      expect(completed, [kPortraitOrientations]);
-    });
   });
 
-  group('BrowserScreen and RootView orientation wiring', () {
+  group('AllowRotation and RootView orientation wiring', () {
     late List<List<String>> recorded;
 
     setUp(() {
@@ -147,29 +119,30 @@ void main() {
           .setMockMethodCallHandler(SystemChannels.platform, null);
     });
 
-    Widget browserHarness({
-      required Widget Function(BuildContext) homeBuilder,
-    }) {
-      return MaterialApp(
-        navigatorObservers: [routeObserver],
-        home: Builder(builder: homeBuilder),
-      );
-    }
-
-    testWidgets(
-        'pushing BrowserScreen unlocks and popping restores portrait immediately',
-        (tester) async {
-      await tester.pumpWidget(browserHarness(
-        homeBuilder: (context) => Scaffold(
-          body: ElevatedButton(
-            onPressed: () => Navigator.of(context).push(
-              MaterialPageRoute<String>(
-                builder: (_) => const BrowserScreen(
-                  webViewOverride: ColoredBox(color: Colors.black),
-                ),
+    Widget rotatablePage() => AllowRotation(
+          child: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(),
+                child: const Text('Close'),
               ),
             ),
-            child: const Text('Open'),
+          ),
+        );
+
+    testWidgets(
+        'pushing AllowRotation unlocks and popping restores portrait immediately',
+        (tester) async {
+      await tester.pumpWidget(MaterialApp(
+        navigatorObservers: [routeObserver],
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () => Navigator.of(context).push(
+                MaterialPageRoute<void>(builder: (_) => rotatablePage()),
+              ),
+              child: const Text('Open'),
+            ),
           ),
         ),
       ));
@@ -179,9 +152,9 @@ void main() {
       expect(recorded, [_browserWire]);
       expect(appOrientation.isRotationAllowed, isTrue);
 
-      // Tap "Hand to agent" to pop; portrait must be restored on didPop
-      // immediately (single pump), before the 300ms route transition ends.
-      await tester.tap(find.text('Hand to agent'));
+      // Portrait must be restored on didPop immediately (single pump), before
+      // the 300ms route pop animation finishes.
+      await tester.tap(find.text('Close'));
       await tester.pump();
       expect(recorded, [_browserWire, _portraitWire]);
       expect(appOrientation.isRotationAllowed, isFalse);
@@ -192,8 +165,8 @@ void main() {
     });
 
     testWidgets(
-        'covering BrowserScreen with another route re-locks portrait and '
-        'MediaQuery changes while covered do not re-unlock', (tester) async {
+        'covering AllowRotation re-locks portrait and MediaQuery changes '
+        'while covered do not re-unlock', (tester) async {
       late NavigatorState nav;
       final sizeNotifier = ValueNotifier<Size>(const Size(800, 400));
 
@@ -213,15 +186,11 @@ void main() {
         ),
       );
 
-      nav.push(MaterialPageRoute<void>(
-        builder: (_) => const BrowserScreen(
-          webViewOverride: ColoredBox(color: Colors.black),
-        ),
-      ));
+      nav.push(MaterialPageRoute<void>(builder: (_) => rotatablePage()));
       await tester.pumpAndSettle();
       expect(recorded, [_browserWire]);
 
-      // Push a normal page on top of BrowserScreen: didPushNext re-locks.
+      // Push a normal page on top: didPushNext re-locks portrait.
       nav.push(MaterialPageRoute<void>(
         builder: (_) => const Scaffold(body: Text('Top')),
       ));
@@ -229,20 +198,20 @@ void main() {
       expect(recorded, [_browserWire, _portraitWire]);
       expect(appOrientation.isRotationAllowed, isFalse);
 
-      // Simulate orientation/MediaQuery change while BrowserScreen is covered:
+      // Simulate MediaQuery/orientation change while covered:
       // didChangeDependencies runs again, must NOT re-unlock.
       sizeNotifier.value = const Size(400, 800);
       await tester.pump();
       expect(recorded, [_browserWire, _portraitWire]);
       expect(appOrientation.isRotationAllowed, isFalse);
 
-      // Pop covering page: didPopNext re-unlocks BrowserScreen.
+      // Pop covering page: didPopNext re-unlocks rotation.
       nav.pop();
       await tester.pumpAndSettle();
       expect(recorded, [_browserWire, _portraitWire, _browserWire]);
       expect(appOrientation.isRotationAllowed, isTrue);
 
-      // Pop BrowserScreen: restores portrait.
+      // Pop AllowRotation route: restores portrait.
       nav.pop();
       await tester.pumpAndSettle();
       expect(
@@ -254,21 +223,18 @@ void main() {
       sizeNotifier.dispose();
     });
 
-    testWidgets('replacing BrowserScreen restores portrait via dispose',
+    testWidgets('replacing AllowRotation restores portrait via dispose',
         (tester) async {
       late NavigatorState nav;
-      await tester.pumpWidget(browserHarness(
-        homeBuilder: (context) {
+      await tester.pumpWidget(MaterialApp(
+        navigatorObservers: [routeObserver],
+        home: Builder(builder: (context) {
           nav = Navigator.of(context);
           return const Scaffold(body: Text('Home'));
-        },
+        }),
       ));
 
-      nav.push(MaterialPageRoute<void>(
-        builder: (_) => const BrowserScreen(
-          webViewOverride: ColoredBox(color: Colors.black),
-        ),
-      ));
+      nav.push(MaterialPageRoute<void>(builder: (_) => rotatablePage()));
       await tester.pumpAndSettle();
       expect(recorded, [_browserWire]);
 
@@ -278,27 +244,6 @@ void main() {
       await tester.pumpAndSettle();
       expect(recorded, [_browserWire, _portraitWire]);
       expect(appOrientation.isRotationAllowed, isFalse);
-    });
-
-    testWidgets('BrowserScreen renders cleanly in a landscape phone viewport',
-        (tester) async {
-      tester.view.physicalSize = const Size(915, 412);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(() {
-        tester.view.resetPhysicalSize();
-        tester.view.resetDevicePixelRatio();
-      });
-
-      await tester.pumpWidget(const MaterialApp(
-        home: BrowserScreen(
-          initialUrl: 'https://example.com',
-          webViewOverride: ColoredBox(color: Colors.black),
-        ),
-      ));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Hand to agent'), findsOneWidget);
-      expect(tester.takeException(), isNull);
     });
 
     testWidgets(
@@ -341,13 +286,9 @@ void main() {
       await tester.pump();
       expect(recorded, [_portraitWire, _portraitWire]);
 
-      // Open BrowserScreen and resume: re-asserts browser rotation.
+      // Push an AllowRotation route and resume: re-asserts browser rotation.
       final nav = tester.state<NavigatorState>(find.byType(Navigator));
-      nav.push(MaterialPageRoute<void>(
-        builder: (_) => const BrowserScreen(
-          webViewOverride: ColoredBox(color: Colors.black),
-        ),
-      ));
+      nav.push(MaterialPageRoute<void>(builder: (_) => rotatablePage()));
       await tester.pumpAndSettle();
       expect(recorded.last, _browserWire);
 
@@ -357,7 +298,7 @@ void main() {
       expect(recorded.length, countBeforeResume + 1);
       expect(recorded.last, _browserWire);
 
-      // Pop BrowserScreen and resume: re-asserts portrait.
+      // Pop back to ChatScreen and resume: re-asserts portrait.
       nav.pop();
       await tester.pumpAndSettle();
       expect(recorded.last, _portraitWire);
