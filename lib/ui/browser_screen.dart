@@ -1,24 +1,39 @@
 // Dart - lib/ui/browser_screen.dart - a visible browser over the same cookie jam
 // as the agent WebView, so a login done here is reused by the agent later.
+import 'dart:async' show unawaited;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'orientation_lock.dart';
+import 'route_observer.dart';
 import 'theme.dart';
 
 class BrowserScreen extends StatefulWidget {
-  const BrowserScreen({super.key, this.initialUrl = 'https://www.google.com'});
+  const BrowserScreen({
+    super.key,
+    this.initialUrl = 'https://www.google.com',
+    @visibleForTesting this.webViewOverride,
+  });
 
   final String initialUrl;
+
+  /// Test seam: substitutes a plain widget for [WebViewWidget] so host widget
+  /// tests can exercise route/orientation behaviour without a native WebView.
+  @visibleForTesting
+  final Widget? webViewOverride;
 
   @override
   State<BrowserScreen> createState() => _BrowserScreenState();
 }
 
-class _BrowserScreenState extends State<BrowserScreen> {
-  late final WebViewController _controller;
+class _BrowserScreenState extends State<BrowserScreen> with RouteAware {
+  WebViewController? _controller;
   final TextEditingController _url = TextEditingController();
   final FocusNode _urlFocus = FocusNode();
+  final Object _orientationToken = Object();
+  PageRoute<dynamic>? _subscribedRoute;
   double _progress = 0;
   bool _canBack = false;
   bool _canForward = false;
@@ -27,9 +42,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
   @override
   void initState() {
     super.initState();
+    unawaited(appOrientation.unlock(_orientationToken));
     _current = widget.initialUrl;
     _url.text = widget.initialUrl;
-    _controller = WebViewController()
+    if (widget.webViewOverride != null) return;
+    final controller = WebViewController();
+    _controller = controller;
+    controller
       ..setJavaScriptMode(JavaScriptMode.unrestricted)
       ..setBackgroundColor(kInk)
       ..setNavigationDelegate(
@@ -48,8 +67,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
           },
           onPageFinished: (url) async {
             if (!mounted) return;
-            final back = await _controller.canGoBack();
-            final forward = await _controller.canGoForward();
+            final back = await controller.canGoBack();
+            final forward = await controller.canGoForward();
             if (!mounted) return;
             setState(() {
               _current = url;
@@ -69,7 +88,43 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final route = ModalRoute.of(context);
+    if (route is PageRoute<dynamic> && route != _subscribedRoute) {
+      if (_subscribedRoute != null) {
+        routeObserver.unsubscribe(this);
+      }
+      _subscribedRoute = route;
+      routeObserver.subscribe(this, route);
+    }
+  }
+
+  @override
+  void didPush() {
+    unawaited(appOrientation.unlock(_orientationToken));
+  }
+
+  @override
+  void didPushNext() {
+    unawaited(appOrientation.lock(_orientationToken));
+  }
+
+  @override
+  void didPopNext() {
+    unawaited(appOrientation.unlock(_orientationToken));
+  }
+
+  @override
+  void didPop() {
+    unawaited(appOrientation.lock(_orientationToken));
+  }
+
+  @override
   void dispose() {
+    routeObserver.unsubscribe(this);
+    _subscribedRoute = null;
+    unawaited(appOrientation.lock(_orientationToken));
     _urlFocus.dispose();
     _url.dispose();
     super.dispose();
@@ -89,7 +144,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
               : 'https://duckduckgo.com/?q=${Uri.encodeQueryComponent(text)}';
     }
     FocusScope.of(context).unfocus();
-    await _controller.loadRequest(Uri.parse(text));
+    await _controller?.loadRequest(Uri.parse(text));
   }
 
   @override
@@ -97,7 +152,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     return PopScope(
       canPop: !_canBack,
       onPopInvokedWithResult: (didPop, _) async {
-        if (!didPop) await _controller.goBack();
+        if (!didPop) await _controller?.goBack();
       },
       child: Scaffold(
       backgroundColor: kInk,
@@ -141,7 +196,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           IconButton(
             tooltip: 'Reload',
             icon: Icon(Icons.refresh, size: 19),
-            onPressed: () => _controller.reload(),
+            onPressed: () => _controller?.reload(),
           ),
           SizedBox(width: 4),
         ],
@@ -157,7 +212,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
               )
             : null,
       ),
-      body: WebViewWidget(controller: _controller),
+      body: widget.webViewOverride ?? WebViewWidget(controller: _controller!),
       bottomNavigationBar: SafeArea(
         top: false,
         child: Container(
@@ -170,11 +225,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
             children: [
               IconButton(
                 icon: Icon(Icons.chevron_left),
-                onPressed: _canBack ? () => _controller.goBack() : null,
+                onPressed: _canBack ? () => _controller?.goBack() : null,
               ),
               IconButton(
                 icon: Icon(Icons.chevron_right),
-                onPressed: _canForward ? () => _controller.goForward() : null,
+                onPressed: _canForward ? () => _controller?.goForward() : null,
               ),
               IconButton(
                 tooltip: 'Copy link',

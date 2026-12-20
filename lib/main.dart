@@ -8,6 +8,7 @@ import 'core/bridge.dart';
 import 'core/mcp_oauth.dart';
 import 'state/app_state.dart';
 import 'ui/chat_screen.dart';
+import 'ui/orientation_lock.dart';
 import 'ui/route_observer.dart';
 import 'ui/setup_screen.dart';
 import 'ui/theme.dart';
@@ -15,6 +16,7 @@ import 'ui/widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await appOrientation.apply();
   final state = await AppState.boot();
   runApp(MobileAgentApp(state: state));
 }
@@ -70,6 +72,7 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    unawaited(appOrientation.apply());
     // Native pushes (overlay Stop, shade confirm answers, permission
     // results) land here, on the always-mounted root — ChatScreen can be
     // unmounted (setup flow, route replace) while a run still waits on an
@@ -132,6 +135,7 @@ class _RootViewState extends State<RootView> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
+      unawaited(appOrientation.apply());
       final app = AppScope.read(context);
       app.refresh();
     }

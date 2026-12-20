@@ -1016,3 +1016,12 @@ User's uncommitted fix, synced and verified:
   `PermissionGate` cache/cooldown whenever the effective classifier changes.
   Settings saves are serialized through a queue so overlapping writes land in
   order, including the catalog refresh's stored `responsesModels`.
+
+## Portrait orientation lock outside internal browser (#25, 2026-12-20)
+
+- Locked `MainActivity` (`android:screenOrientation="portrait"`) and Flutter
+  startup/resume (`OrientationLock` in `lib/ui/orientation_lock.dart`) to
+  `portraitUp`, allowing `BrowserScreen` to rotate via `portraitUp` + both
+  landscape orientations (mapping to Android's `SCREEN_ORIENTATION_USER`,
+  respecting system Auto-Rotate) and restoring portrait immediately on
+  `RouteAware` pop/cover or dispose.
