@@ -84,7 +84,9 @@ function Read-Screen {
 function Dp([double]$Value) { return [int][Math]::Round($Value * $script:Density) }
 
 function Get-Dump {
-    $null = Adb 'uiautomator dump /sdcard/ui_spec.xml'
+    $null = Adb 'rm -f /sdcard/ui_spec.xml'
+    $dump = Adb 'uiautomator dump /sdcard/ui_spec.xml'
+    if ($dump -notmatch 'dumped to') { return @() }
     $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
     $raw = ($xml -join "`n")
     if ($raw -notmatch '<hierarchy') { return @() }
@@ -243,7 +245,7 @@ function Get-MenuIcons([object[]]$Nodes) {
         ($_.X2 -gt $_.X1) -and ($_.Y2 -gt $_.Y1) -and
         ($_.Y2 - $_.Y1) -ge (Dp 36) -and ($_.Y2 - $_.Y1) -le (Dp 80) -and
         ($_.X2 - $_.X1) -ge (Dp 80) -and
-        $_.X1 -gt ($script:ScreenW * 0.45) -and
+        $_.X2 -gt ($script:ScreenW * 0.85) -and
         $_.Y1 -lt ($script:ScreenH * 0.60)
     })
 }
@@ -289,7 +291,7 @@ function Open-Menu {
         $_.Clickable -and
         ($_.Y2 - $_.Y1) -ge (Dp 36) -and ($_.Y2 - $_.Y1) -le (Dp 80) -and
         ($_.X2 - $_.X1) -ge (Dp 80) -and
-        $_.X1 -gt ($script:ScreenW * 0.45) -and
+        $_.X2 -gt ($script:ScreenW * 0.85) -and
         $_.Y1 -ge ($top - (Dp 24)) -and $_.Y2 -le ($bottom + (Dp 24))
     } | Sort-Object Y2 -Descending)
     if ($rows.Count -eq 0) { $rows = @($icons | Sort-Object Y2 -Descending) }
@@ -549,7 +551,7 @@ while ((Get-Date) -lt $deadline) {
         # The expanded rows are not exposed in the dump on this build, so the
         # group header itself is the evidence that tools ran; the reply below it
         # must still read like calendar output (checked after the loop).
-        $tool = @($tr | Where-Object { (& $below $_) -and $_.Text -match '(?i)\+\s*\d+\s+tools?\b' }) | Sort-Object Y1 | Select-Object -First 1
+        $tool = @($tr | Where-Object { (& $below $_) -and $_.Text -match '(?i)\b\d+\s+(?:commands?|tools?)\b' }) | Sort-Object Y1 | Select-Object -First 1
     }
 
     if ($tool) {

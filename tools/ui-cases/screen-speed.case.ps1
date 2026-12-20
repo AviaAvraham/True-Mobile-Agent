@@ -199,7 +199,7 @@ function Get-MenuIcons([object[]]$Nodes) {
         ($_.X2 -gt $_.X1) -and ($_.Y2 -gt $_.Y1) -and
         ($_.Y2 - $_.Y1) -ge (Dp 36) -and ($_.Y2 - $_.Y1) -le (Dp 80) -and
         ($_.X2 - $_.X1) -ge (Dp 80) -and
-        $_.X1 -gt ($script:ScreenW * 0.45) -and
+        $_.X2 -gt ($script:ScreenW * 0.85) -and
         $_.Y1 -lt ($script:ScreenH * 0.60)
     })
 }
@@ -245,7 +245,7 @@ function Open-Menu {
         $_.Clickable -and
         ($_.Y2 - $_.Y1) -ge (Dp 36) -and ($_.Y2 - $_.Y1) -le (Dp 80) -and
         ($_.X2 - $_.X1) -ge (Dp 80) -and
-        $_.X1 -gt ($script:ScreenW * 0.45) -and
+        $_.X2 -gt ($script:ScreenW * 0.85) -and
         $_.Y1 -ge ($top - (Dp 24)) -and $_.Y2 -le ($bottom + (Dp 24))
     } | Sort-Object Y2 -Descending)
     if ($rows.Count -eq 0) { $rows = @($icons | Sort-Object Y2 -Descending) }
