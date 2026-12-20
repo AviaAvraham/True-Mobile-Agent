@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
+import '../core/bridge.dart';
 import '../core/models.dart';
 import 'theme.dart';
 
@@ -15,12 +16,28 @@ class MarkdownView extends StatelessWidget {
   final String text;
   final Color color;
 
+  /// Tapping a link leaves the app for the user's default browser.
+  Future<void> _openLink(BuildContext context, String? href) async {
+    final url = href?.trim() ?? '';
+    final uri = Uri.tryParse(url);
+    if (uri == null || !['http', 'https'].contains(uri.scheme)) return;
+    try {
+      await Device.openExternalUrl(url);
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not open that link')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return MarkdownBody(
       data: text,
       selectable: true,
-      styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+      styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
         p: TextStyle(color: color, fontSize: 15.5, height: 1.45),
         strong: TextStyle(color: color, fontWeight: FontWeight.w700),
         em: TextStyle(color: color, fontStyle: FontStyle.italic),
@@ -63,10 +80,10 @@ class MarkdownView extends StatelessWidget {
           border: Border(top: BorderSide(color: kLine)),
         ),
       ),
+      onTapLink: (text, href, title) => _openLink(context, href),
     );
   }
 }
-
 /// Expanded/collapsed choice the user made by tapping an inline activity
 /// or thinking line, keyed by entry id so it survives rebuilds, list
 /// reshuffles and remounts. A missing entry means "auto": open while the

@@ -290,6 +290,12 @@ class Device {
   static Future<void> openUrl(String url, {bool partial = true}) =>
       _call('openUrl', {'url': url, 'partial': partial});
 
+  /// Opens [url] in the user's default browser (plain ACTION_VIEW), unlike
+  /// [openUrl]'s in-app Custom Tab bottom sheet. Used for links tapped in
+  /// chat. Throws [DeviceException] when no browser can handle it.
+  static Future<void> openExternalUrl(String url) =>
+      _call('openExternalUrl', {'url': url});
+
   /// A Google OAuth deep link that arrived before Dart was listening
   /// (cold start from the browser redirect); consumed once.
   static Future<String?> takeOAuthRedirect() async =>

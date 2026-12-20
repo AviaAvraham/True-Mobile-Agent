@@ -285,6 +285,10 @@ object DeviceBridge {
                 openUrl(activity, strArg(args, "url"), boolArg(args, "partial", true))
                 mapOf("ok" to true)
             }
+            "openExternalUrl" -> {
+                openExternalUrl(activity, strArg(args, "url"))
+                mapOf("ok" to true)
+            }
 
             "webOpen" -> WebAgent.open(activity.applicationContext, strArg(args, "url"))
             "webSnapshot" -> WebAgent.snapshot(activity.applicationContext)
@@ -611,6 +615,27 @@ object DeviceBridge {
         target
     } catch (_: Throwable) {
         null
+    }
+
+    /**
+     * Opens a URL in the user's default browser with a plain ACTION_VIEW.
+     * Unlike [openUrl] this is not a Custom Tab inside our task: the user
+     * leaves the app for their browser's own tabs and history.
+     */
+    private fun openExternalUrl(activity: Activity, url: String) {
+        if (url.isBlank()) throw IllegalArgumentException("url is required")
+        val uri = Uri.parse(url.trim())
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") {
+            throw IllegalArgumentException("Only http(s) URLs can be opened in the browser.")
+        }
+        val intent = Intent(Intent.ACTION_VIEW, uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            activity.startActivity(intent)
+        } catch (_: android.content.ActivityNotFoundException) {
+            throw IllegalArgumentException("No browser can open that link.")
+        }
     }
 
     private fun openUrl(activity: Activity, url: String, partial: Boolean) {
