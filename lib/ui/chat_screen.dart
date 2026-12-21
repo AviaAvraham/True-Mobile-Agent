@@ -1406,6 +1406,7 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
   /// Shrinking it adds scroll extent without any user drag; a follow-armed
   /// transcript stays pinned through the resize and for the next token.
   bool _onScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
     final viewport = notification.metrics.viewportDimension;
     final previous = _viewport;
     _viewport = viewport;

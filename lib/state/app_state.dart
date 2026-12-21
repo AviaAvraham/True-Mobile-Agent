@@ -91,10 +91,11 @@ class AppState extends ChangeNotifier {
   }
 
   /// Ends the run owned by [owned], or whatever run is live when [owned] is
-  /// null. Never clears a newer run's claim, but always drops `running` the
-  /// way each caller did before (a stale finally must not leave it set).
+  /// null. A stale [owned] (a newer run already claimed) is ignored, so the
+  /// newer run keeps its thread and its `running` flag.
   void _releaseRun([ChatThread? owned]) {
-    if (owned == null || identical(_runThread, owned)) _runThread = null;
+    if (owned != null && !identical(_runThread, owned)) return;
+    _runThread = null;
     running = false;
   }
 
@@ -659,7 +660,7 @@ class AppState extends ChangeNotifier {
       // message stays persisted in its own thread; release the run claim
       // (and drain anything queued for the now-current thread) instead of
       // stranding `running` true forever.
-      _releaseRun();
+      _releaseRun(targetThread);
       notifyListeners();
       _drainQueue();
       return;
@@ -743,7 +744,7 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     await _persistThread(targetThread);
     if (!identical(thread, targetThread)) {
-      _releaseRun();
+      _releaseRun(targetThread);
       notifyListeners();
       _drainQueue();
       return;
@@ -821,7 +822,7 @@ class AppState extends ChangeNotifier {
   Future<void> _run() async {
     final token = ++_runToken;
     final runThread = thread;
-    _runThread = runThread;
+    _claimRun(runThread);
     if (running && !identical(runThread, thread)) return;
     Settings effective = settings;
     runtimeOverrides = const {};
@@ -835,7 +836,6 @@ class AppState extends ChangeNotifier {
       // A broken override file must never stop a send.
     }
     if (token != _runToken) return;
-    running = true;
     notifyListeners();
     try {
       await Device.startRun('Agent is working on your phone');
