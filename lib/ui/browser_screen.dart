@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
+import 'orientation_lock.dart';
 import 'theme.dart';
 
 class BrowserScreen extends StatefulWidget {
@@ -94,11 +95,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return PopScope(
-      canPop: !_canBack,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (!didPop) await _controller.goBack();
-      },
+    return AllowRotation(
+      child: PopScope(
+        canPop: !_canBack,
+        onPopInvokedWithResult: (didPop, _) async {
+          if (!didPop) await _controller.goBack();
+        },
       child: Scaffold(
       backgroundColor: kInk,
       appBar: AppBar(
@@ -200,6 +202,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
             ],
           ),
         ),
+      ),
       ),
       ),
     );
