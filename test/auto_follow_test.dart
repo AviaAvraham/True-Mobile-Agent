@@ -8,12 +8,13 @@ Widget transcript({
   required ScrollController controller,
   required int contentSize,
   required double tailHeight,
+  double height = 400,
 }) =>
     MaterialApp(
       home: Scaffold(
         body: SizedBox(
           width: 400,
-          height: 400,
+          height: height,
           child: AutoFollowScroll(
             controller: controller,
             conversationId: 'thread',
@@ -86,6 +87,34 @@ void main() {
     expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
   });
 
+  testWidgets('expanded content growth does not snap on the next tool call',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 60));
+    await tester.pump();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
+
+    // Expanding a tool group grows the list without changing contentSize
+    // (the expansion is widget-local): the user is now far from the end
+    // while follow was still armed by the initial pin.
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 600));
+    await tester.pump();
+    final readingOffset = controller.offset;
+    expect(controller.position.maxScrollExtent - readingOffset,
+        greaterThan(32));
+
+    // A new tool call arrives: growth must not yank the expanded view down.
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 2, tailHeight: 660));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.offset, closeTo(readingOffset, 0.01));
+  });
+
   testWidgets('near the end but beyond 32 px does not snap on new content',
       (tester) async {
     final controller = ScrollController();
@@ -106,5 +135,30 @@ void main() {
     await tester.pump();
 
     expect(controller.offset, closeTo(readingOffset, 0.01));
+  });
+
+  testWidgets('keyboard shrink keeps follow for the next streamed token',
+      (tester) async {
+    final controller = ScrollController();
+    addTearDown(controller.dispose);
+    await tester.pumpWidget(
+        transcript(controller: controller, contentSize: 1, tailHeight: 60));
+    await tester.pump();
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
+
+    // The keyboard opens while typing: the viewport shrinks, so scroll extent
+    // grows even though the content and the user's position did not change.
+    await tester.pumpWidget(transcript(
+        controller: controller, contentSize: 1, tailHeight: 60, height: 250));
+    await tester.pump();
+    await tester.pump();
+
+    // Sending adds the message and the reply streams while the keyboard is up.
+    await tester.pumpWidget(transcript(
+        controller: controller, contentSize: 2, tailHeight: 180, height: 250));
+    await tester.pump();
+    await tester.pump();
+
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1));
   });
 }

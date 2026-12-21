@@ -1024,3 +1024,31 @@ User's uncommitted fix, synced and verified:
   `portraitUp`, wrapping `BrowserScreen` in `AllowRotation` (`portraitUp` +
   both landscapes → Android's `SCREEN_ORIENTATION_USER`, respecting Auto-Rotate)
   and restoring portrait immediately on `RouteAware` pop/cover or dispose.
+## Loop guard removed; default step cap (2026-12-20)
+## Loop guard and step cap removed (2026-12-20)
+
+- Dropped the run's loop detector (identical-call/output counters, A-B-A-B
+  oscillation, unchanged-screen stop, nudge messages): it stopped a deliberate
+  batch of repeated `wait` calls, and OpenCode's core loop has no repetition
+  guard either. A repeated look-up is not treated as a loop; the model's own
+  termination and the user's Stop button end runs.
+- `maxSteps` default stays 0 = unlimited, as before, and the loop has no hidden
+  ceiling: `maxSteps > 0` is the only step limit (the 10000 clamp on runtime
+  config remains as config validation). Stop or cancellation ends a run.
+  Host: 419 tests.
+
+## Tool-group chevron direction (2026-12-20)
+
+- Collapsed tool-activity groups show a left chevron (`chevron_left`);
+  expanded groups show a down chevron (`expand_more`). Test pins both states.
+
+## Drop the `+` prefix on collapsed tool groups (2026-12-20)
+
+- Collapsed tool-activity line now reads `5 commands` / `1 command, 1 tool` /
+  `2 tools · 1 failed` without the leading `+ `. Tests updated. Host: 419 tests.
+
+## Tool-group collapsed chevron points right (2026-12-20)
+
+- Reversed the earlier left-pointing collapsed chevron: collapsed tool-activity
+  groups show `chevron_right`; expanded show `expand_more` (down). Test updated.
+

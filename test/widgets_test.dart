@@ -307,4 +307,34 @@ void main() {
     await tapChip(); // max -> default (null)
     expect(captured, ['low', 'high', 'max', null]);
   });
+
+  testWidgets('tapping a markdown link opens the default browser bridge',
+      (tester) async {
+    const channel = MethodChannel('mobileagent/device');
+    final calls = <MethodCall>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      calls.add(call);
+      return {'ok': true};
+    });
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, null);
+    });
+
+    await tester.pumpWidget(
+        harness(const MarkdownView('[example](https://example.com/docs)')));
+    await tester.pump();
+
+    await tester.tap(find.byType(SelectableText));
+    await tester.pump();
+
+    final opened =
+        calls.where((c) => c.method == 'openExternalUrl').toList();
+    expect(opened, hasLength(1));
+    expect((opened.single.arguments as Map)['url'],
+        'https://example.com/docs');
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }

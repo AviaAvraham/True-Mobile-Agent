@@ -390,9 +390,14 @@ class _ChatScreenState extends State<ChatScreen> {
       });
     }
     final entries = splitTranscript(app.messages);
+    // One engine runs at a time; its status row, stop button and back guard
+    // belong only to the thread that owns it, never to an idle chat the user
+    // switched to while it keeps running.
+    final viewingRun = app.viewingRun;
+    final showRunStatus = viewingRun && app.status != _runCommandStatus;
 
     return PopScope(
-      canPop: !app.running,
+      canPop: !viewingRun,
       onPopInvokedWithResult: (didPop, _) {
         if (didPop) return;
         Device.toast('Agent is running. Use Home, or stop the run first.')
@@ -430,7 +435,7 @@ class _ChatScreenState extends State<ChatScreen> {
                         controller: _scroll,
                         conversationId: app.thread.id,
                         contentSize: transcriptContentSize(app.messages) +
-                            (app.running ? 28 : 0),
+                            (showRunStatus ? 28 : 0),
                         // Flat chronological entries: user bubbles, answer
                         // bodies, thinking blocks and collapsed tool runs
                         // interleave the way they happened.
@@ -443,11 +448,7 @@ class _ChatScreenState extends State<ChatScreen> {
                           // run_command's group header already carries the
                           // state (spinner + title + elapsed), so its status
                           // row is dropped instead of saying it twice.
-                          itemCount: entries.length +
-                              ((app.running &&
-                                      app.status != _runCommandStatus)
-                                  ? 1
-                                  : 0),
+                          itemCount: entries.length + (showRunStatus ? 1 : 0),
                           itemBuilder: (context, index) {
                             if (index >= entries.length) {
                               return _StatusLine(status: app.status);
@@ -565,7 +566,7 @@ class _ChatScreenState extends State<ChatScreen> {
       actions: [
         IconButton(
           tooltip: 'New chat',
-          onPressed: app.running ? null : app.newChat,
+          onPressed: app.viewingRun ? null : app.newChat,
           icon: Icon(Icons.add_comment_outlined, size: 19),
         ),
         PopupMenuButton<String>(
@@ -751,7 +752,7 @@ class _ChatScreenState extends State<ChatScreen> {
                     ),
                   ],
                 ),
-                running: app.running,
+                running: app.viewingRun,
                 hasAttachments: _pending.isNotEmpty,
                 listening: _dictating,
                 onMic: _dictate,
@@ -1361,6 +1362,7 @@ class AutoFollowScroll extends StatefulWidget {
 class AutoFollowScrollState extends State<AutoFollowScroll> {
   bool _follow = true;
   bool _scheduled = false;
+  double? _viewport;
 
   bool get _atEnd {
     if (!widget.controller.hasClients) return false;
@@ -1380,10 +1382,38 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
     super.didUpdateWidget(oldWidget);
     final changedConversation =
         oldWidget.conversationId != widget.conversationId;
-    if (changedConversation) _follow = true;
-    if (changedConversation || widget.contentSize > oldWidget.contentSize) {
+    if (changedConversation) {
+      _follow = true;
+      _scheduleScroll();
+      return;
+    }
+    if (widget.contentSize <= oldWidget.contentSize) return;
+    if (!widget.controller.hasClients) {
+      _scheduleScroll();
+      return;
+    }
+    // Content grew while the view was no longer pinned at the end — the user
+    // expanded a tool run or scrolled inside one. Do not yank them back down;
+    // follow only continues when they were still at the end before growth.
+    if (!_atEnd && !_scheduled) {
+      _follow = false;
+      return;
+    }
+    _scheduleScroll();
+  }
+
+  /// The composer's keyboard resizes the viewport instead of the content.
+  /// Shrinking it adds scroll extent without any user drag; a follow-armed
+  /// transcript stays pinned through the resize and for the next token.
+  bool _onScrollMetrics(ScrollMetricsNotification notification) {
+    if (notification.depth != 0) return false;
+    final viewport = notification.metrics.viewportDimension;
+    final previous = _viewport;
+    _viewport = viewport;
+    if (previous != null && viewport != previous && _follow) {
       _scheduleScroll();
     }
+    return false;
   }
 
   void scrollToEnd() {
@@ -1424,9 +1454,12 @@ class AutoFollowScrollState extends State<AutoFollowScroll> {
 
   @override
   Widget build(BuildContext context) {
-    return NotificationListener<ScrollNotification>(
-      onNotification: _onScrollNotification,
-      child: widget.child,
+    return NotificationListener<ScrollMetricsNotification>(
+      onNotification: _onScrollMetrics,
+      child: NotificationListener<ScrollNotification>(
+        onNotification: _onScrollNotification,
+        child: widget.child,
+      ),
     );
   }
 }

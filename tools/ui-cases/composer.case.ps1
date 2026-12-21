@@ -1,9 +1,11 @@
 # PowerShell 5.1+ | tools/ui-cases/composer.case.ps1 | Android device over adb
 #
-# Area: Composer. Spec (TODO items 13 + 14):
-#   * exactly two trailing controls while a run is active (Stop + send/queue),
-#     exactly one when idle
-#   * "+" sits at the leading edge of the composer row, the model chip follows it
+# Area: Composer. Spec:
+#   * the control row is  + | permission chip | model chip | spacer | mic | primary
+#   * the primary control is ONE stateful button: "Send message" idle,
+#     "Queue message" while a run is live with text, "Stop run" while a run
+#     is live with an empty field - never a second trailing button
+#   * "+" sits at the leading edge of the composer row
 #
 # Rules that make the suite trustworthy:
 #   * assertions come from the spec, not from the app source; do not read lib/ or android/
@@ -72,9 +74,16 @@ function Dp([double]$Value) { return [int][Math]::Round($Value * $script:Density
 
 # One dump, parsed once. Nodes carry Text and bounds as ints.
 function Get-Dump {
-    Adb 'uiautomator dump /sdcard/ui_spec.xml' | Out-Null
-    $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
-    $raw = ($xml -join "`n")
+    $raw = ''
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Adb 'rm -f /sdcard/ui_spec.xml' | Out-Null
+        $dump = Adb 'uiautomator dump /sdcard/ui_spec.xml'
+        if ($dump -notmatch 'dumped to') { Start-Sleep -Milliseconds 250; continue }
+        $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
+        $raw = ($xml -join "`n")
+        if ($raw -match '<hierarchy') { break }
+        Start-Sleep -Milliseconds 250
+    }
     if ($raw -notmatch '<hierarchy') { return @() }
 
     $nodes = New-Object System.Collections.Generic.List[object]
@@ -84,8 +93,11 @@ function Get-Dump {
         if ($node -match 'text="([^"]*)"') { $text = $Matches[1] }
         $desc = ''
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class = $cls
                 Text = ([System.Web.HttpUtility]::HtmlDecode($text + $desc)).Trim()
                 X1   = [int]$Matches[1]
                 Y1   = [int]$Matches[2]
@@ -120,9 +132,17 @@ function Start-Chat {
             Start-Sleep -Milliseconds 300
             continue
         }
-        $texts = ((Get-Dump) | ForEach-Object { $_.Text }) -join ' | '
-        if ($texts -match 'Select model' -or $texts -match 'Permission mode' -or
-            $texts -match 'Images attach, other files') {
+        # A sheet left open by an earlier case: exact markers only. The
+        # composer chip reads "Permission mode: <mode>", so the bare sheet
+        # title is the discriminator - never a substring match.
+        $nodes = Get-Dump
+        $sheet = @($nodes | Where-Object {
+                $t = $_.Text.Trim()
+                ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+                ($t -match '^Search models') -or ($t -eq 'Camera') -or
+                ($t -eq 'Photos') -or ($t -eq 'Location')
+            })
+        if ($sheet.Count -gt 0) {
             Adb 'input keyevent 4' | Out-Null
             Start-Sleep -Milliseconds 300
             continue
@@ -146,26 +166,22 @@ function Clear-Composer {
     Start-Sleep -Milliseconds 300
 }
 
-# Sends a prompt through the composer and returns once the run is observable.
+# Sends a prompt through the composer, using whatever the primary control is
+# at that moment ("Send message" idle, "Queue message" during a run).
 function Send-Prompt([string]$Prompt) {
     Clear-Composer
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
-    if (-not $input) { Fail 'composer not found' 2 }
-    Tap-Node $input
+    $state = Read-Composer
+    if (-not $state.Field) { Fail 'composer not found' 2 }
+    Tap-Node $state.Field
     Start-Sleep -Milliseconds 300
     $escaped = $Prompt -replace ' ', '%s'
     Adb "input text `"$escaped`"" | Out-Null
     Start-Sleep -Milliseconds 400
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 400
-    $send = (Get-Dump) | Where-Object {
-        $_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
-    } | Sort-Object X2 -Descending | Select-Object -First 1
-    if (-not $send) { Fail 'send control not found' 2 }
-    Tap-Node $send
+    $state = Read-Composer
+    if (-not $state.Primary) { Fail 'primary control not found' 2 }
+    Tap-Node $state.Primary
 }
 
 Pick-Device
@@ -179,13 +195,17 @@ Start-Chat
 # that containers, message bubbles and the field itself never count as controls.
 
 function Get-ComposerField([object[]]$Nodes) {
-    $hit = @($Nodes | Where-Object { $_.Text -eq 'Ask anything about this phone' } | Select-Object -First 1)
+    $hit = @($Nodes | Where-Object { $_.Text -eq 'Message' } | Select-Object -First 1)
     if ($hit.Count -eq 0) {
+        # The field is an EditText that spans most of the width, low on the
+        # screen. A raised keyboard lifts it, so the test is on its bottom edge
+        # (Y2), not on where it starts.
         $hit = @($Nodes | Where-Object {
-                $_.Y1 -gt ($script:ScreenH * 0.70) -and
+                $_.Class -eq 'android.widget.EditText' -and
                 ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.40) -and
-                ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25)
-            } | Sort-Object { ($_.X2 - $_.X1) } -Descending | Select-Object -First 1)
+                ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+                $_.Y2 -gt ($script:ScreenH * 0.45)
+            } | Sort-Object Y2 -Descending | Select-Object -First 1)
     }
     if ($hit.Count -eq 0) { return $null }
     return $hit[0]
@@ -242,61 +262,49 @@ function Get-AttachControl([object[]]$Row) {
 
 function Label-In([object[]]$Nodes, $Box) {
     # A control can carry its label on a child node, so read whatever text lives
-    # inside the control's bounds instead of only the control's own text.
-    $hit = @($Nodes | Where-Object {
+    # inside the control's bounds instead of only the control's own text. The
+    # dump can repeat a control (a labelled node plus a blank twin with the same
+    # bounds), so take the first NON-EMPTY label, never the first node.
+    $labels = @($Nodes | Where-Object {
             $_.Text -and
             $_.X1 -ge ($Box.X1 - 1) -and $_.Y1 -ge ($Box.Y1 - 1) -and
             $_.X2 -le ($Box.X2 + 1) -and $_.Y2 -le ($Box.Y2 + 1)
-        })
-    if ($hit.Count -eq 0) { return '' }
-    return (($hit[0].Text -split "`n")[0]).Trim()
-}
-
-function Get-TrailingControls([object[]]$Row) {
-    # The trailing controls are a right-flush cluster of button-sized controls.
-    # Walk in from the right edge and keep controls separated by a normal button
-    # gap; the model/effort chips sit on the far side of a flexible spacer, and a
-    # chip is wider than a button, so the walk ends there.
-    $ordered = @($Row | Sort-Object X1)
-    $chain = @()
-    $cursor = $null
-    for ($i = $ordered.Count - 1; $i -ge 0; $i--) {
-        $n = $ordered[$i]
-        $w = $n.X2 - $n.X1
-        # The attach control and the chips live on the left; trailing controls
-        # never start left of the middle of the row.
-        if ($n.X1 -lt ($script:ScreenW * 0.55)) { break }
-        # A labelled Stop button is wider than a bare icon; 96dp still excludes
-        # every full-width row element.
-        if ($w -gt (Dp 96) -or $w -lt (Dp 20)) { break }
-        if (-not $cursor) {
-            if ($n.X2 -lt ($script:ScreenW * 0.90)) { break }   # not flush right
-            $chain = @($n)
-            $cursor = $n
-            continue
-        }
-        $gap = $cursor.X1 - $n.X2
-        if ($gap -lt 0) { continue }
-        # 20dp is the button spacing this row actually uses; widening it lets the
-        # effort chip join the cluster, because on a 480dpi phone the chip can end
-        # close to the send control.
-        if ($gap -gt (Dp 20)) { break }
-        $chain = @($n) + $chain
-        $cursor = $n
-    }
-    return $chain
+        } | ForEach-Object { $_.Text } | Where-Object { $_ })
+    if ($labels.Count -eq 0) { return '' }
+    return (($labels[0] -split "`n")[0]).Trim()
 }
 
 function Read-Composer {
-    # One dump, parsed once: field, row, trailing cluster.
+    # One dump, parsed once: field, row, and every control by its semantics
+    # label. The row order is + | permission | model | spacer | mic | primary,
+    # and the primary control is one stateful button - positional trailing
+    # counts would mistake a chip or the mic for it.
     $nodes = @(Get-Dump)
     $field = Get-ComposerField $nodes
     $row = @(Get-ComposerRow $nodes $field)
+    $byLabel = {
+        param([string]$Pattern)
+        $row | Where-Object { (Label-In $nodes $_) -match $Pattern } | Select-Object -First 1
+    }
+    $attach = & $byLabel '^(Attach|Close attach menu)'
+    if (-not $attach -and $row.Count -gt 0) { $attach = @($row | Sort-Object X1)[0] }
+    $permission = & $byLabel '^Permission mode:'
+    $model = & $byLabel '^Model:'
+    $mic = & $byLabel '^(Dictate|Listening)'
+    $send = & $byLabel '(Send message|Queue message)'
+    $stopRun = & $byLabel 'Stop run'
     return [pscustomobject]@{
-        Nodes    = $nodes
-        Field    = $field
-        Row      = $row
-        Trailing = @(Get-TrailingControls $row)
+        Nodes      = $nodes
+        Field      = $field
+        Row        = $row
+        Attach     = $attach
+        Permission = $permission
+        Model      = $model
+        Mic        = $mic
+        Send       = $send
+        StopRun    = $stopRun
+        Primary    = $(if ($stopRun) { $stopRun } elseif ($send) { $send } else { $null })
+        Running    = (($null -ne $stopRun) -or ($null -ne $send -and (Label-In $nodes $send) -match 'Queue message'))
     }
 }
 
@@ -323,16 +331,14 @@ function Assert-That([bool]$Condition, [string]$WhenTrue, [string]$WhenFalse) {
 
 # A case may run after one that left a run (or a confirmation dialog) in place.
 $idle = $null
-for ($attempt = 0; $attempt -lt 6; $attempt++) {
+for ($attempt = 0; $attempt -lt 8; $attempt++) {
     $state = Read-Composer
-    if (-not $state.Field) {
-        Start-Sleep -Milliseconds 700
-        continue
-    }
+    if (-not $state.Field) { Start-Sleep -Milliseconds 700; continue }
     if (Approve-Dialog $state.Nodes) { continue }
-    if ($state.Trailing.Count -ge 2) {
-        # Leftmost trailing control is Stop; clear it and measure idle again.
-        Tap-Node $state.Trailing[0]
+    if ($state.Running) {
+        # Stop is the same primary control once the field is empty.
+        if (-not $state.StopRun) { Clear-Composer; continue }
+        Tap-Node $state.StopRun
         Start-Sleep -Milliseconds 1400
         continue
     }
@@ -352,70 +358,96 @@ Assert-That ($idle.Field.Y2 -gt ($script:ScreenH * 0.72)) `
     "composer field sits in the bottom band (${fromBottomDp}dp above the screen bottom)" `
     "composer field is not at the bottom (${fromBottomDp}dp above the screen bottom)"
 
-Assert-That ($idle.Trailing.Count -eq 1) `
-    'idle composer has exactly 1 trailing control' `
-    "idle composer has $($idle.Trailing.Count) trailing controls, expected exactly 1"
+$idleLabel = if ($idle.Primary) { Label-In $idle.Nodes $idle.Primary } else { '' }
+Assert-That ($idleLabel -match '^Send message') `
+    "idle primary control reads '$idleLabel' (send, not stop/queue)" `
+    "idle primary control reads '$idleLabel' instead of 'Send message'"
 
-$attach = Get-AttachControl $idle.Row
-if (-not $attach) { Fail 'no control at all in the composer row, so "+" cannot be located' 2 }
-$attachX1Dp = [int]($attach.X1 / $script:Density)
-# 12dp composer padding plus the IconButton's own inset lands at ~25dp on a
-# 480dpi phone, so the tolerance is 32dp (same as attach.case.ps1); the control
-# still has to be the leftmost one in the row.
-Assert-That ($attach.X1 -le (Dp 32)) `
-    "+ is the leftmost composer control and hugs the leading edge (x1=${attachX1Dp}dp)" `
-    "+ is not at the leading edge: leftmost control starts at ${attachX1Dp}dp from the screen edge"
+$permLabel = if ($idle.Permission) { Label-In $idle.Nodes $idle.Permission } else { 'missing' }
+Assert-That ($permLabel -match '^Permission mode:\s*(Manual|Auto|Unrestricted)') `
+    "permission chip names the mode ('$permLabel')" `
+    "the composer row has no permission chip naming a mode ('$permLabel')"
 
-# The model chip is the next control to the right of "+", inside the left half.
-$after = @($idle.Row | Where-Object { $_.X1 -ge ($attach.X2 - 1) } | Sort-Object X1)
-$chip = $null
-if ($after.Count -gt 0) { $chip = $after[0] }
-if (-not $chip) {
-    $script:Ok = $false
-    $script:Bad += 'nothing follows the + control: the model chip is missing'
+$modelLabel = if ($idle.Model) { Label-In $idle.Nodes $idle.Model } else { 'missing' }
+Assert-That ($modelLabel -match '^Model:') `
+    "model chip is labelled ('$modelLabel')" `
+    "the composer row has no model chip labelled Model: ('$modelLabel')"
+
+if (-not $idle.Attach) { Fail 'no control at all in the composer row, so "+" cannot be located' 2 }
+$attachX1Dp = [int]($idle.Attach.X1 / $script:Density)
+$attachLabel = Label-In $idle.Nodes $idle.Attach
+Assert-That ($idle.Attach.X1 -le (Dp 32) -and $attachLabel -match '^(Attach|Close attach menu)') `
+    "+ is the leading composer control and hugs the leading edge (x1=${attachX1Dp}dp, label '$attachLabel')" `
+    "+ is not the leading Attach control (x1=${attachX1Dp}dp, label '$attachLabel')"
+
+# Order: + < permission < model < mic < primary, left to right.
+$ordered = @($idle.Attach, $idle.Permission, $idle.Model, $idle.Mic, $idle.Primary) | Where-Object { $_ }
+if ($ordered.Count -eq 5) {
+    $xs = @($ordered | ForEach-Object { $_.X1 })
+    Assert-That (($xs -join ',') -eq (($xs | Sort-Object) -join ',')) `
+        'row order is + | permission | model | mic | primary' `
+        "row controls are out of order (x1: $($xs -join ', '))"
 } else {
-    $gapDp = [int](($chip.X1 - $attach.X2) / $script:Density)
-    $chipLabel = Label-In $idle.Nodes $chip
-    $adjacent = ($chip.X1 -le ($attach.X2 + (Dp 32))) -and ($chip.X1 -lt ($script:ScreenW * 0.5))
-    Assert-That $adjacent `
-        "model chip follows + (gap ${gapDp}dp, label '$chipLabel')" `
-        "the control after + is not the model chip (x1=${chip.X1}px, gap ${gapDp}dp, label '$chipLabel')"
+    $script:Ok = $false
+    $script:Bad += "only $($ordered.Count) of the 5 composer controls were located"
 }
 
-# Spec: two trailing controls *while a run is active*. The run is a real one:
-# the agent is asked to run a long command, so the composer stays live.
+# Spec: one stateful primary control. During a run with an empty field it is
+# Stop run; typing text turns the same control into Queue message.
 if ($script:Ok) {
-    Send-Prompt 'Run this exact shell command and wait for it: sleep 20'
+    Send-Prompt 'Run this exact shell command and wait for it: sleep 40'
 
     $active = $null
-    $deadline = (Get-Date).AddSeconds(30)
+    $deadline = (Get-Date).AddSeconds(40)
     while ((Get-Date) -lt $deadline -and -not $active) {
         Start-Sleep -Milliseconds 700
         $state = Read-Composer
         if (Approve-Dialog $state.Nodes) { continue }
-        if ($state.Trailing.Count -ge 2) { $active = $state }
+        if ($state.Running) { $active = $state }
     }
     if (-not $active) {
-        Fail 'the composer never showed two trailing controls while a run was active' 1
+        Fail 'the composer never reported a live run after sending a prompt' 1
     }
+    $activeLabel = Label-In $active.Nodes $active.Primary
+    Assert-That ($activeLabel -match '^(Stop run|Queue message)') `
+        "running primary control reads '$activeLabel'" `
+        "running primary control reads '$activeLabel' instead of Stop run / Queue message"
 
-    Assert-That ($active.Trailing.Count -eq 2) `
-        'active composer has exactly 2 trailing controls (Stop + send/queue)' `
-        "active composer has $($active.Trailing.Count) trailing controls, expected exactly 2"
+    # Typing during the run must flip the same control to Queue message.
+    Tap-Node $active.Field
+    Start-Sleep -Milliseconds 350
+    $escaped = 'queued probe' -replace ' ', '%s'
+    Adb "input text `"$escaped`"" | Out-Null
+    Start-Sleep -Milliseconds 400
+    Adb 'input keyevent 4' | Out-Null
+    Start-Sleep -Milliseconds 400
+    $typed = Read-Composer
+    $typedLabel = if ($typed.Primary) { Label-In $typed.Nodes $typed.Primary } else { '' }
+    Assert-That ($typedLabel -match '^Queue message') `
+        "with text during a run the same control reads '$typedLabel'" `
+        "with text during a run the primary control reads '$typedLabel' instead of Queue message"
 
-    # Leftmost trailing control is Stop; pressing it must collapse the cluster.
-    Tap-Node $active.Trailing[0]
-    $backToOne = $null
-    $deadline = (Get-Date).AddSeconds(18)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 700
-        $state = Read-Composer
-        if (Approve-Dialog $state.Nodes) { continue }
-        if ($state.Trailing.Count -eq 1) { $backToOne = $state; break }
+    # Empty it again: the control returns to Stop run, and pressing it ends the run.
+    Clear-Composer
+    Start-Sleep -Milliseconds 400
+    $state = Read-Composer
+    if ($state.StopRun) {
+        Tap-Node $state.StopRun
+        $backToSend = $null
+        $deadline = (Get-Date).AddSeconds(18)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 700
+            $state = Read-Composer
+            if (Approve-Dialog $state.Nodes) { continue }
+            if ($state.Send -and -not $state.Running) { $backToSend = $state; break }
+        }
+        Assert-That ($null -ne $backToSend) `
+            'after Stop the primary control is back to Send message' `
+            'the primary control did not return to Send message after Stop was pressed'
+    } else {
+        $script:Ok = $false
+        $script:Bad += 'no Stop run control after clearing the field during a run'
     }
-    Assert-That ($null -ne $backToOne) `
-        'after Stop the composer is back to 1 trailing control' `
-        'the composer did not return to 1 trailing control after Stop was pressed'
 }
 
 if ($script:Ok) { Pass ($script:Notes -join '; ') }

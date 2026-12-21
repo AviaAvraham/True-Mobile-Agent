@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 
+import '../core/bridge.dart';
 import '../core/models.dart';
 import 'theme.dart';
 
@@ -15,12 +16,28 @@ class MarkdownView extends StatelessWidget {
   final String text;
   final Color color;
 
+  /// Tapping a link leaves the app for the user's default browser.
+  Future<void> _openLink(BuildContext context, String? href) async {
+    final url = href?.trim() ?? '';
+    final uri = Uri.tryParse(url);
+    if (uri == null || !['http', 'https'].contains(uri.scheme)) return;
+    try {
+      await Device.openExternalUrl(url);
+    } catch (_) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+        const SnackBar(content: Text('Could not open that link')),
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return MarkdownBody(
       data: text,
       selectable: true,
-      styleSheet: MarkdownStyleSheet.fromTheme(Theme.of(context)).copyWith(
+      styleSheet: MarkdownStyleSheet.fromTheme(theme).copyWith(
         p: TextStyle(color: color, fontSize: 15.5, height: 1.45),
         strong: TextStyle(color: color, fontWeight: FontWeight.w700),
         em: TextStyle(color: color, fontStyle: FontStyle.italic),
@@ -63,10 +80,10 @@ class MarkdownView extends StatelessWidget {
           border: Border(top: BorderSide(color: kLine)),
         ),
       ),
+      onTapLink: (text, href, title) => _openLink(context, href),
     );
   }
 }
-
 /// Expanded/collapsed choice the user made by tapping an inline activity
 /// or thinking line, keyed by entry id so it survives rebuilds, list
 /// reshuffles and remounts. A missing entry means "auto": open while the
@@ -297,8 +314,8 @@ String _compactNumber(double value) {
       : rounded.toStringAsFixed(1);
 }
 
-/// The collapsed line for one run of tool calls: `+ 5 commands`,
-/// `+ 1 command, 1 tool`, with a failed suffix so collapsing never hides
+/// The collapsed line for one run of tool calls: `5 commands`,
+/// `1 command, 1 tool`, with a failed suffix so collapsing never hides
 /// a failure (`· 1 failed`).
 String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
   final parts = <String>[
@@ -306,7 +323,7 @@ String toolGroupLine({int tools = 0, int commands = 0, int failed = 0}) {
     if (tools > 0) _count(tools, 'tool', 'tools'),
   ];
   if (parts.isEmpty) return '';
-  return '+ ${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
+  return '${parts.join(', ')}${failed > 0 ? ' · $failed failed' : ''}';
 }
 
 /// Removes the live marker line from a streamed row's text: the display
@@ -324,14 +341,6 @@ String _stripLiveMarker(String text) {
 String? _lastOutputLine(String text) {
   final lines = commandPreviewLines(text, 1);
   return lines.isEmpty ? null : lines.single;
-}
-
-/// First [max] lines of a multi-line command, with an ellipsis when more
-/// follow; text with [max] lines or fewer comes back trimmed only.
-String _firstLines(String text, int max) {
-  final lines = text.split('\n');
-  if (lines.length <= max) return text.trim();
-  return '${lines.take(max).join('\n').trimRight()}…';
 }
 
 /// The expanded output of one tool call: the single renderer every detail
@@ -495,7 +504,7 @@ class _ThinkingInlineState extends State<ThinkingInline> {
 }
 
 /// One run of consecutive tool calls, inline in the flow: a single muted
-/// line (`+ 5 commands`) that expands to the per-call rows. Collapsed by
+/// line (`5 commands`) that expands to the per-call rows. Collapsed by
 /// default (live included); the choice persists by the run's first
 /// message id.
 class ToolActivityGroup extends StatefulWidget {
@@ -600,15 +609,18 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                       onTap: _toggle,
                       child: Row(
                         children: [
-                          if (_live) ...[
-                            SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(
-                                  strokeWidth: 1.3, color: kAccent),
-                            ),
-                            const SizedBox(width: 8),
-                          ],
+                          // Reserved slot: arming/disarming the live spinner
+                          // must not shift the header text sideways on every
+                          // new tool call.
+                          SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: _live
+                                ? CircularProgressIndicator(
+                                    strokeWidth: 1.3, color: kAccent)
+                                : null,
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text.rich(
                               TextSpan(
@@ -642,8 +654,8 @@ class _ToolActivityGroupState extends State<ToolActivityGroup> {
                           const SizedBox(width: 4),
                           Icon(
                               expanded
-                                  ? Icons.chevron_right
-                                  : Icons.expand_more,
+                                  ? Icons.expand_more
+                                  : Icons.chevron_right,
                               size: 16,
                               color: kDim),
                         ],
@@ -815,11 +827,27 @@ class _TurnActivityRow extends StatelessWidget {
     final label = failed ? '${activity.heading} failed' : activity.heading;
     final isThought = activity.kind == TurnActivityKind.thought;
     final isCommand = activity.kind == TurnActivityKind.command;
-    // The command itself is visible only here (expanded view), capped at
-    // its first two lines; every other kind keeps the one-line budget.
-    final preview = isCommand && activity.command != null
-        ? _firstLines(activity.command!, 2)
-        : activity.preview;
+    // Commands give their short title its own line and the actual shell
+    // command the next, clipped to one ellipsized line (full text stays in
+    // semantics). Other kinds keep heading + preview inline.
+    final command = isCommand ? activity.command : null;
+    final preview = command != null ? _oneLine(command) : activity.preview;
+    final semanticsPreview = command ?? preview;
+    final icon = SizedBox(
+      width: 16,
+      height: 16,
+      child: running
+          ? CircularProgressIndicator(strokeWidth: 1.3, color: kAccent)
+          : Icon(activity.icon, size: 16, color: failed ? kDanger : kDim),
+    );
+    final title = Text(
+      label,
+      style: TextStyle(
+        fontSize: 12.5,
+        fontWeight: FontWeight.w600,
+        color: failed ? kDanger : kText,
+      ),
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -830,7 +858,7 @@ class _TurnActivityRow extends StatelessWidget {
             Expanded(
               child: Semantics(
                 button: true,
-                label: '$label: $preview',
+                label: '$label: $semanticsPreview',
                 onTap: onToggle,
                 excludeSemantics: true,
                 child: InkWell(
@@ -838,45 +866,54 @@ class _TurnActivityRow extends StatelessWidget {
                   onTap: onToggle,
                   child: ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 32),
-                    child: Row(
-                      children: [
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: running
-                              ? CircularProgressIndicator(
-                                  strokeWidth: 1.3, color: kAccent)
-                              : Icon(activity.icon,
-                                  size: 16,
-                                  color: failed ? kDanger : kDim),
-                        ),
-                        const SizedBox(width: 10),
-                        // Flexible: a longer command title shrinks here
-                        // instead of pushing the preview out of the row.
-                        Flexible(
-                          child: Text(
-                            label,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w600,
-                              color: failed ? kDanger : kText,
-                            ),
+                    child: command != null
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  icon,
+                                  const SizedBox(width: 10),
+                                  // Full title, never ellipsized: a long
+                                  // title wraps rather than losing words.
+                                  Expanded(child: title),
+                                ],
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(
+                                    left: 26, top: 2, bottom: 4),
+                                child: Text(
+                                  preview,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: kMono.copyWith(
+                                      fontSize: 12, color: kDim),
+                                ),
+                              ),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              icon,
+                              const SizedBox(width: 10),
+                              // Flexible: a longer title shrinks here
+                              // instead of pushing the preview out.
+                              Flexible(child: title),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  preview,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  softWrap: false,
+                                  style: kMono.copyWith(
+                                      fontSize: 12, color: kDim),
+                                ),
+                              ),
+                            ],
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            preview,
-                            maxLines: isCommand ? 2 : 1,
-                            overflow: TextOverflow.ellipsis,
-                            softWrap: false,
-                            style: kMono.copyWith(fontSize: 12, color: kDim),
-                          ),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               ),

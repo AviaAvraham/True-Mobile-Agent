@@ -13,7 +13,8 @@
 param(
     [string]$Adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe",
     [string]$Serial = "",
-    [string]$Filter = ""
+    [string]$Filter = "",
+    [switch]$Live
 )
 
 $ErrorActionPreference = 'Continue'
@@ -43,6 +44,12 @@ if ($Filter) {
         $hit
     })
 }
+if (-not $Filter -and -not $Live) {
+    $liveNames = @('calendar', 'messages', 'run-lifecycle', 'screen-speed')
+    $cases = @($cases | Where-Object { $liveNames -notcontains ($_.Name -replace '\.case\.ps1$', '') })
+    Write-Host 'Skipped live-model cases (use -Live or -Filter): calendar, messages, run-lifecycle, screen-speed' -ForegroundColor DarkGray
+}
+
 if ($cases.Count -eq 0) {
     Write-Host 'No cases matched. Put *.case.ps1 files in tools/ui-cases.' -ForegroundColor Yellow
     exit 2
@@ -99,7 +106,14 @@ foreach ($case in $cases) {
     & $Adb -s $Serial shell uiautomator dump /sdcard/ui_pre.xml 2>&1 | Out-Null
     $pre = ((& $Adb -s $Serial exec-out cat /sdcard/ui_pre.xml 2>&1) -join '')
     $stale = $pre -match 'Dismiss menu|Permissions: (Manual|Auto|Unrestricted)|Select model|SCREEN LOOP'
-    $onComposer = $pre -match 'Ask anything'
+    # The composer hint is not exposed in the dump on every build, so "on the
+    # composer" is measured: a wide text field in the bottom band.
+    $onComposer = $false
+    foreach ($m in [regex]::Matches($pre, 'class="android.widget.EditText"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')) {
+        $x1 = [int]$m.Groups[1].Value; $y1 = [int]$m.Groups[2].Value
+        $x2 = [int]$m.Groups[3].Value; $y2 = [int]$m.Groups[4].Value
+        if (($x2 - $x1) -gt ($screenW * 0.4) -and $y2 -gt ($screenH * 0.45)) { $onComposer = $true; break }
+    }
     if ($stale -or (-not $onComposer -and $pre -match 'SCREEN LOOP|Memory|Provider|Behaviour')) {
         & $Adb -s $Serial shell input keyevent 4 2>&1 | Out-Null
         Start-Sleep -Milliseconds 500
@@ -111,7 +125,6 @@ foreach ($case in $cases) {
     for ($attempt = 0; $attempt -lt 3 -and -not $composerBand; $attempt++) {
         & $Adb -s $Serial shell uiautomator dump /sdcard/ui_ready.xml 2>&1 | Out-Null
         $xml = ((& $Adb -s $Serial exec-out cat /sdcard/ui_ready.xml 2>&1) -join '')
-        if ($xml -match 'Ask anything') { $composerBand = $true; break }
         foreach ($m in [regex]::Matches($xml, 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"')) {
             $x1 = [int]$m.Groups[1].Value; $y1 = [int]$m.Groups[2].Value
             $x2 = [int]$m.Groups[3].Value; $y2 = [int]$m.Groups[4].Value

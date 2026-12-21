@@ -282,39 +282,6 @@ function Get-PixelDiff {
     } finally { $a.Dispose(); $b.Dispose() }
 }
 
-function Get-PixelBlock {
-    param([string]$Path, [int]$X0, [int]$Y0, [int]$X1, [int]$Y1, [scriptblock]$Match)
-    Add-Type -AssemblyName System.Drawing -ErrorAction SilentlyContinue
-    $bmp = [System.Drawing.Bitmap]::FromFile($Path)
-    try {
-        $best = 0
-        for ($y = $Y0; $y -lt $Y1; $y += 2) {
-            $run = 0; $maxRun = 0
-            for ($x = $X0; $x -lt $X1; $x += 2) {
-                $px = $bmp.GetPixel($x, $y)
-                if (& $Match $px.R $px.G $px.B) { $run++; if ($run -gt $maxRun) { $maxRun = $run } }
-                else { $run = 0 }
-            }
-            if ($maxRun -gt $best) { $best = $maxRun }
-        }
-        return $best
-    } finally { $bmp.Dispose() }
-}
-
-# The working pill is a dark rounded pill with a #FF8A3D stroke, top centre, y = 48dp.
-# A horizontal run of orange inside that strip only exists when the pill is drawn.
-function Test-WorkingPill {
-    param([string]$Label = 'probe')
-    if (-not (Show-Screenshot $script:PngPath)) { return $false }
-    $keep = Join-Path $script:TestRoot ("pill-" + ($Label -replace '[^\w\-]', '_') + '.png')
-    Copy-Item $script:PngPath $keep -Force -ErrorAction SilentlyContinue
-    $strip = Get-PixelBlock -Path $script:PngPath `
-        -X0 ([int]($script:ScreenW * 0.20)) -X1 ([int]($script:ScreenW * 0.80)) `
-        -Y0 ([int](40 * $script:Density)) -Y1 ([int](95 * $script:Density)) `
-        -Match { param($r, $g, $b) ($r -gt 170 -and $g -gt 70 -and $g -lt 200 -and $b -lt 140 -and ($r - $b) -gt 80) }
-    Write-Log "pill $Label orange-run=$strip px2"
-    return ($strip -ge 40)
-}
 
 # Control overlay windows (pill, frame, stop square) are added by the
 # accessibility service. On this ROM dumpsys reports them with appop=NONE, so
@@ -349,31 +316,58 @@ function Get-ComposerLayout {
         Sort-Object { $_.Y2 } -Descending | Select-Object -First 1
     if (-not $edit) { return $null }
 
-    # Buttons that share the composer band (row under the text field).
-    $buttons = @($Dump.All | Where-Object {
-            $_.Class -eq 'android.widget.Button' -and $_.Y1 -ge ($edit.Y2 - 20) -and $_.Y2 -le ($script:ScreenH)
-        } | Sort-Object { $_.X1 })
+    # The controls row under the field, one node per control: the dump repeats
+    # the send button (a labelled node plus a blank one with identical bounds),
+    # so identical bounds collapse - keeping the labelled one, since the tie
+    # order of a sort is not guaranteed.
+    $unique = @{}
+    $order = @()
+    foreach ($n in @($Dump.All | Where-Object { $_.Y1 -ge ($edit.Y2 - 24) -and $_.Y2 -le $script:ScreenH } | Sort-Object X1)) {
+        $key = "$($n.X1),$($n.Y1),$($n.X2),$($n.Y2)"
+        if ($unique.ContainsKey($key)) {
+            $old = $unique[$key]
+            if (-not ("$($old.Text)$($old.Desc)".Trim()) -and ("$($n.Text)$($n.Desc)".Trim())) {
+                $unique[$key] = $n
+            }
+            continue
+        }
+        $unique[$key] = $n
+        $order += $key
+    }
+    $band = @($order | ForEach-Object { $unique[$_] })
 
-    $attach = $buttons | Select-Object -First 1
-    $chip = $Dump.All |
-        Where-Object {
-            $_.Clickable -and $_.Class -ne 'android.widget.Button' -and $_.Y1 -ge ($edit.Y2 - 20) -and
-            $_.H -lt 200 -and ($_.Text -ne '' -or $_.Desc -ne '')
-        } |
-        Sort-Object { $_.X1 } | Select-Object -First 1
-
-    # Everything after the attach control is trailing: stop (while a run is
-    # live) and send. The model chip is a plain view, so it never counts here.
-    $trailing = @($buttons | Select-Object -Skip 1)
-    if ($buttons.Count -eq 0) { $trailing = @() }
+    # Controls are identified by the semantics labels the app gives them, never
+    # by position: the row is + | permission | model | spacer | mic | primary,
+    # so a positional count mistakes a chip (or the mic) for the send control.
+    # The primary control is one stateful button: "Send message" idle,
+    # "Queue message" while a run is live with text, "Stop run" while a run is
+    # live with an empty field.
+    $byLabel = {
+        param([string]$Pattern)
+        $band | Where-Object { ("$($_.Text) $($_.Desc)").Trim() -match $Pattern } | Select-Object -First 1
+    }
+    $attach = & $byLabel '^(Attach|Close attach menu)$'
+    if (-not $attach) {
+        $attach = @($band | Where-Object { $_.Class -eq 'android.widget.Button' } | Sort-Object X1) | Select-Object -First 1
+    }
+    $permission = & $byLabel '^Permission mode:'
+    $chip = & $byLabel '^Model:'
+    $mic = & $byLabel '^(Dictate|Listening)$'
+    $send = & $byLabel '(Send message|Queue message)'
+    $stopRun = & $byLabel 'Stop run'
+    $primary = if ($stopRun) { $stopRun } elseif ($send) { $send } else { $null }
 
     $layout = [pscustomobject]@{
-        Edit     = $edit
-        Attach   = $attach
-        Chip     = $chip
-        Trailing = $trailing
-        Buttons  = $buttons
-        Running  = ($trailing.Count -ge 2)
+        Edit       = $edit
+        Band       = $band
+        Attach     = $attach
+        Permission = $permission
+        Chip       = $chip
+        Mic        = $mic
+        Send       = $send
+        StopRun    = $stopRun
+        Primary    = $primary
+        Running    = ($null -ne $stopRun) -or ($null -ne $send -and $send.Text -match 'Queue message')
     }
     # Remembered so a run can still be stopped while the window is too busy to
     # dump (uiautomator refuses to dump mid-stream).
@@ -390,13 +384,20 @@ function Stop-AnyRun {
             $composer = Get-ComposerLayout $dump
             if (-not $composer) { return }
             if (-not $composer.Running) { return }
-            Tap-Node ($composer.Trailing | Select-Object -First 1)
+            if (-not $composer.StopRun) {
+                # A live run with text in the field shows "Queue message"; an
+                # empty field turns the same button into "Stop run".
+                Clear-Composer $dump
+                Start-Sleep -Milliseconds 500
+                $composer = Get-ComposerLayout (Get-UiDump)
+            }
+            if ($composer -and $composer.StopRun) { Tap-Node $composer.StopRun }
             Start-Sleep -Milliseconds 1500
             return
         }
         # No tree: the window is animating, which in practice means a live run.
-        if ($script:ComposerCache -and $script:ComposerCache.Trailing.Count -ge 2) {
-            Tap-Node ($script:ComposerCache.Trailing | Select-Object -First 1)
+        if ($script:ComposerCache -and $script:ComposerCache.Running -and $script:ComposerCache.StopRun) {
+            Tap-Node $script:ComposerCache.StopRun
             Start-Sleep -Milliseconds 1800
         } else {
             Start-Sleep -Milliseconds 800
@@ -433,10 +434,26 @@ function Reset-ToChat {
         $allow = $dump.All | Where-Object { $_.Desc -eq 'Cancel' -or $_.Text -eq 'Cancel' } | Select-Object -First 1
         if ($allow) { Tap-Node $allow; Start-Sleep -Milliseconds 500; continue }
 
+        $composer = Get-ComposerLayout $dump
+
+        # A permission sheet or the attach menu can be open over the chat; it is
+        # backed out, never tapped through (its rows look like composer buttons).
+        $permSheet = $dump.All | Where-Object {
+            ("$($_.Text)$($_.Desc)").Trim() -eq 'Permission mode'
+        } | Select-Object -First 1
+        $attachRow = $dump.All | Where-Object {
+            $_.Y1 -gt ($script:ScreenH * 0.35) -and
+            ("$($_.Text)$($_.Desc)").Trim() -match '^(Camera|Photos|Files|Location)$'
+        } | Select-Object -First 1
+        if ($permSheet -or $attachRow) {
+            AdbShell 'input keyevent KEYCODE_BACK' | Out-Null
+            Start-Sleep -Milliseconds 600
+            continue
+        }
+
         # A sheet or drawer covers the chat: back out of it.
         $free = $dump.All | Where-Object { Test-NodeText $_ '^Free$' } | Select-Object -First 1
         $sectionHeader = $dump.All | Where-Object { Test-NodeText $_ '\(\d+\)$' } | Select-Object -First 1
-        $composer = Get-ComposerLayout $dump
         if (($free -and $sectionHeader) -or (-not $composer)) {
             AdbShell 'input keyevent KEYCODE_BACK' | Out-Null
             Start-Sleep -Milliseconds 600
@@ -444,20 +461,32 @@ function Reset-ToChat {
         }
 
         # A queued chip survives a stop and would fire a new run; drop it first.
-        $chip = $dump.All | Where-Object {
-            $_.Class -eq 'android.widget.Button' -and $_.Desc -match '^\s*\S' -and $_.Y2 -lt $composer.Edit.Y1 -and $_.W -lt ($script:ScreenW * 0.6)
-        } | Select-Object -First 1
-        if ($chip) {
-            $delete = $dump.All | Where-Object {
-                $_.Clickable -and $_.X1 -ge ($chip.X2 - 80) -and $_.X2 -le ($chip.X2 + 40) -and
-                $_.Y1 -ge ($chip.Y1 - 20) -and $_.Y2 -le ($chip.Y2 + 20) -and ($_.W -lt 120)
-            } | Select-Object -First 1
-            if ($delete) { Tap-Node $delete; Start-Sleep -Milliseconds 400; continue }
+        $delete = $dump.All | Where-Object {
+            ("$($_.Text)$($_.Desc)").Trim() -eq 'Delete' -and $_.Y2 -lt $composer.Edit.Y1
+        } | Sort-Object { $_.Y2 } -Descending | Select-Object -First 1
+        if (-not $delete) {
+            $chip = $dump.All | Where-Object {
+                $_.Text -and $_.Y2 -lt $composer.Edit.Y1 -and $_.W -lt ($script:ScreenW * 0.6) -and
+                $_.Y1 -gt ($composer.Edit.Y1 - (90 * $script:Density))
+            } | Sort-Object { $_.Y2 } -Descending | Select-Object -First 1
+            if ($chip) {
+                $delete = $dump.All | Where-Object {
+                    $_.Clickable -and $_.X1 -ge ($chip.X2 - 80) -and $_.X2 -le ($chip.X2 + 40) -and
+                    $_.Y1 -ge ($chip.Y1 - 20) -and $_.Y2 -le ($chip.Y2 + 20) -and ($_.W -lt 120)
+                } | Select-Object -First 1
+            }
         }
+        if ($delete) { Tap-Node $delete; Start-Sleep -Milliseconds 400; continue }
 
         if ($composer.Running) {
-            $stop = $composer.Trailing | Select-Object -First 1
-            Tap-Node $stop
+            if (-not $composer.StopRun) {
+                # Live run with text in the field: empty it so the same button
+                # becomes Stop run, then stop.
+                Clear-Composer $dump
+                Start-Sleep -Milliseconds 500
+                $composer = Get-ComposerLayout (Get-UiDump)
+            }
+            if ($composer -and $composer.StopRun) { Tap-Node $composer.StopRun }
             Start-Sleep -Milliseconds 1200
             continue
         }
@@ -510,15 +539,15 @@ function Start-AgentRun {
 
     $dump = Get-UiDump
     $composer = Get-ComposerLayout $dump
-    if (-not $composer -or $composer.Trailing.Count -lt 1) {
+    if (-not $composer -or -not $composer.Primary) {
         $edits = @($dump.All | Where-Object { $_.Class -eq 'android.widget.EditText' } | ForEach-Object { "[$($_.X1),$($_.Y1)][$($_.X2),$($_.Y2)]" })
-        $btns = @($dump.All | Where-Object { $_.Class -eq 'android.widget.Button' } | ForEach-Object { "[$($_.X1),$($_.Y1)] c=$($_.Clickable)" })
-        $state = if ($composer) { "edit=$($composer.Edit.Y1) buttons=$($composer.Buttons.Count) chip=$([bool]$composer.Chip) trailing=$($composer.Trailing.Count)" } else { 'composer null' }
+        $btns = @($dump.All | Where-Object { $_.Class -eq 'android.widget.Button' } | ForEach-Object { "[$($_.X1),$($_.Y1)] $($_.Desc)" })
+        $state = if ($composer) { "edit=$($composer.Edit.Y1) controls=$($composer.Band.Count) permission=$([bool]$composer.Permission) model=$([bool]$composer.Chip) mic=$([bool]$composer.Mic) primary=$([bool]$composer.Primary)" } else { 'composer null' }
         throw "send control not found ($state; edits: $([string]::Join(' | ', $edits)); buttons: $([string]::Join(' | ', $btns)))"
     }
-    Tap-Node ($composer.Trailing | Select-Object -Last 1)
+    Tap-Node $composer.Primary
     $banner = $dump.All | Where-Object { Test-NodeText $_ 'Limited access' } | Select-Object -First 1
-    Write-Log "sent '$($composer.Edit.Text)' via $($composer.Trailing.Count) trailing control(s); banner: $(if ($banner) { $banner.Desc } else { 'none' })"
+    Write-Log "sent '$($composer.Edit.Text)' via primary control '$("$($composer.Primary.Text) $($composer.Primary.Desc)".Trim())'; banner: $(if ($banner) { $banner.Desc } else { 'none' })"
     if ($NoActiveWait) {
         Start-Sleep -Milliseconds 700
         return (Get-UiDump)
@@ -538,21 +567,26 @@ function Start-AgentRun {
         $composer = Get-ComposerLayout $dump
         if ($composer -and $composer.Running) { return $dump }
     }
-    throw 'run never reached the active (stop + send) state'
+    throw 'run never reached the active state (Stop run / Queue message)'
 }
 
 function Stop-AgentRun {
-    $dump = Get-UiDump
-    $composer = Get-ComposerLayout $dump
-    if (-not $composer) { return }
-    if (-not $composer.Running) { return }
-    Tap-Node ($composer.Trailing | Select-Object -First 1)
-    $deadline = (Get-Date).AddSeconds(8)
-    while ((Get-Date) -lt $deadline) {
-        Start-Sleep -Milliseconds 500
-        $dump = Get-UiDump
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        try { $dump = Get-UiDump } catch { Start-Sleep -Milliseconds 600; continue }
         $composer = Get-ComposerLayout $dump
         if (-not $composer -or -not $composer.Running) { return }
+        if (-not $composer.StopRun) {
+            Clear-Composer $dump
+            Start-Sleep -Milliseconds 500
+            $composer = Get-ComposerLayout (Get-UiDump)
+        }
+        if ($composer -and $composer.StopRun) { Tap-Node $composer.StopRun }
+        $deadline = (Get-Date).AddSeconds(8)
+        while ((Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+            $composer = Get-ComposerLayout (Get-UiDump)
+            if (-not $composer -or -not $composer.Running) { return }
+        }
     }
 }
 
@@ -599,15 +633,23 @@ function Test-Composer {
     if (-not $composer.Attach) {
         $ok = $false
         $notes += 'no attach control in the composer row'
+    } elseif ($composer.Attach.CenterX -ge ($script:ScreenW * 0.2)) {
+        $ok = $false
+        $notes += "attach is not at the leading edge (x=$($composer.Attach.CenterX))"
     } else {
-        $leftmost = $composer.Buttons | Select-Object -First 1
-        $isLeading = ($composer.Attach.CenterX -lt ($script:ScreenW * 0.2)) -and
-                     ($leftmost.X1 -eq $composer.Attach.X1)
-        if (-not $isLeading) {
+        $notes += "attach at leading edge x=$($composer.Attach.CenterX)"
+    }
+
+    if (-not $composer.Permission) {
+        $ok = $false
+        $notes += 'no permission chip in the composer row'
+    } else {
+        $permLabel = "$($composer.Permission.Text) $($composer.Permission.Desc)".Trim()
+        if ($permLabel -notmatch '^Permission mode:\s*(Manual|Auto|Unrestricted)') {
             $ok = $false
-            $notes += "attach is not at the leading edge (x=$($composer.Attach.CenterX), leftmost button x=$($leftmost.X1))"
+            $notes += "permission chip does not name a mode ('$permLabel')"
         } else {
-            $notes += "attach at leading edge x=$($composer.Attach.CenterX)"
+            $notes += "permission chip '$permLabel'"
         }
     }
 
@@ -615,24 +657,58 @@ function Test-Composer {
         $ok = $false
         $notes += 'no model chip in the composer row'
     } else {
-        $notes += "model chip '$($composer.Chip.Desc)$($composer.Chip.Text)'"
+        $modelLabel = "$($composer.Chip.Text) $($composer.Chip.Desc)".Trim()
+        $notes += "model chip '$modelLabel'"
+        if ($modelLabel -notmatch '^Model:') {
+            $ok = $false
+            $notes += "model chip is not labelled Model: ('$modelLabel')"
+        }
     }
 
-    $idleTrailing = $composer.Trailing.Count
-    if ($idleTrailing -ne 1) {
+    if (-not $composer.Mic) { $ok = $false; $notes += 'no dictate control in the composer row' }
+
+    if (-not $composer.Send) {
         $ok = $false
-        $notes += "idle composer should have 1 trailing control, saw $idleTrailing"
+        $notes += 'idle primary control is not labelled Send message'
+    } elseif ($composer.Running) {
+        $ok = $false
+        $notes += 'composer reports a live run right after the reset'
+    } else {
+        $notes += 'idle primary control reads Send message'
     }
 
-    # Spec: exactly two trailing controls *while a run is active*.
+    # Spec order: + | permission | model | spacer | mic | primary.
+    $ordered = @($composer.Attach, $composer.Permission, $composer.Chip, $composer.Mic, $composer.Primary) |
+        Where-Object { $_ }
+    if ($ordered.Count -eq 5) {
+        $xs = @($ordered | ForEach-Object { $_.X1 })
+        $sorted = @($xs | Sort-Object)
+        if (($xs -join ',') -ne ($sorted -join ',')) {
+            $ok = $false
+            $notes += "composer controls are out of order (x1: $($xs -join ', '))"
+        } else {
+            $notes += 'controls ordered + permission model mic primary'
+        }
+    }
+
+    # Spec: while a run is live the SAME primary control becomes Stop run (empty
+    # field) or Queue message (text typed); no extra trailing button appears.
     $dump = Start-AgentRun -Prompt "Run this exact shell command and wait for it: sleep $RunHoldSeconds"
     $composer = Get-ComposerLayout $dump
-    $activeTrailing = $composer.Trailing.Count
-    if ($activeTrailing -ne 2) {
+    if (-not $composer -or -not $composer.Running) {
         $ok = $false
-        $notes += "active composer should have 2 trailing controls (stop + send), saw $activeTrailing"
+        $notes += 'composer did not report a live run after sending'
     } else {
-        $notes += 'two trailing controls while running'
+        $label = "$($composer.Primary.Text) $($composer.Primary.Desc)".Trim()
+        $notes += "running primary control '$label'"
+        if ($label -notmatch 'Stop run|Queue message') {
+            $ok = $false
+            $notes += "running primary control has the wrong label ('$label')"
+        }
+        if ($composer.Mic -and $composer.Primary.X1 -lt $composer.Mic.X1) {
+            $ok = $false
+            $notes += 'primary control is not the trailing-most control while running'
+        }
     }
     Stop-AgentRun
 
@@ -923,16 +999,21 @@ function Test-ModelSheet {
 
 function Test-OverlayLifecycle {
     $dump = Reset-ToChat
-    # Send, then sample the overlay straight away: the pill is raised when the
-    # run starts, and a slow first dump would let us miss it.
-    $dump = Start-AgentRun -Prompt "Run this exact shell command and wait for it: sleep $RunHoldSeconds" -NoActiveWait
+    # A run that opens a screen-control session. The indicator is the
+    # screen-control bar, an accessibility overlay window: it is only up during
+    # an explicit session, and the agent's first gesture raises it.
+    $dump = Start-AgentRun -Prompt "Call start_screen_control, take a screenshot, then run this exact shell command and wait for it: sleep $RunHoldSeconds" -NoActiveWait
     $sentAt = Get-Date
-    $pillEarly = Test-WorkingPill 'just-after-send'
-    $overlaysEarly = Get-ControlOverlayWindows
-    Write-Log ("first sample " + [int](((Get-Date) - $sentAt).TotalMilliseconds) + " ms after send: pill=$pillEarly, control overlay windows=$overlaysEarly")
+    $early = 0
+    $deadline = (Get-Date).AddSeconds(30)
+    while ((Get-Date) -lt $deadline) {
+        Start-Sleep -Milliseconds 700
+        $early = Get-ControlOverlayWindows
+        if ($early -ge 1) { break }
+    }
+    Write-Log ("after send " + [int](((Get-Date) - $sentAt).TotalMilliseconds) + " ms: control overlay windows=$early")
 
-    # Then wait for the run to be properly live (approving any dialog on the way)
-    # and sample again, so we also catch a pill that drops out mid-run.
+    # Then wait for the run to be properly live (approving any dialog on the way).
     $composer = $null
     $deadline = (Get-Date).AddSeconds(25)
     while ((Get-Date) -lt $deadline) {
@@ -946,78 +1027,43 @@ function Test-OverlayLifecycle {
         return New-Result 'OverlayLifecycle' $false 'run was not active long enough to inspect the overlay'
     }
 
-    $pillLate = Test-WorkingPill 'mid-run'
-    $overlaysLate = Get-ControlOverlayWindows
-    Write-Log "mid-run sample " + [int](((Get-Date) - $sentAt).TotalMilliseconds) + " ms after send: pill=$pillLate, control overlay windows=$overlaysLate"
-
-    # The stop must land on a run that is still live, otherwise the timing half
-    # proves nothing. Re-read the composer immediately before tapping.
-    $preStop = Get-UiDump
-    $composer = Get-ComposerLayout $preStop
-    if (-not $composer -or -not $composer.Running) {
-        return New-Result 'OverlayLifecycle' $false 'the run finished before stop could be pressed, so the ~2 s disappearance could not be measured'
-    }
-    if ($composer.Trailing.Count -ne 2) {
-        Write-Log "composer had $($composer.Trailing.Count) trailing control(s) just before stop"
-    }
-
-    # Tap and capture on-device, so the samples are spaced in real time rather
-    # than by adb round-trips: ~0.3 s, ~1.2 s and ~2.4 s after the stop tap.
-    $stopNode = $composer.Trailing | Select-Object -First 1
-    $script = "input tap $($stopNode.CenterX) $($stopNode.CenterY); echo T0=`$(date +%s%3N); " +
-              "sleep 0.3; echo C1=`$(date +%s%3N); screencap -p /sdcard/stop1.png; " +
-              "sleep 0.6; echo C2=`$(date +%s%3N); screencap -p /sdcard/stop2.png; " +
-              "sleep 0.9; echo C3=`$(date +%s%3N); screencap -p /sdcard/stop3.png"
-    $stamps = AdbShell $script
-    $t0 = 0; $marks = @{}
-    foreach ($line in ($stamps -split "`n")) {
-        if ($line -match 'T0=(\d+)') { $t0 = [int64]$Matches[1] }
-        if ($line -match '(C[123])=(\d+)') { $marks[$Matches[1]] = [int64]$Matches[2] }
-    }
-
-    $samples = @()
-    foreach ($name in @('C1', 'C2', 'C3')) {
-        $local = Join-Path $script:TestRoot ("stop-" + $name + ".png")
-        & adb -s $script:Serial pull "/sdcard/stop$($name.Substring(1)).png" $local 2>$null | Out-Null
-        if (-not (Test-Path $local)) { continue }
-        $run = Get-PixelBlock -Path $local `
-            -X0 ([int]($script:ScreenW * 0.20)) -X1 ([int]($script:ScreenW * 0.80)) `
-            -Y0 ([int](40 * $script:Density)) -Y1 ([int](95 * $script:Density)) `
-            -Match { param($r, $g, $b) ($r -gt 170 -and $g -gt 70 -and $g -lt 200 -and $b -lt 140 -and ($r - $b) -gt 80) }
-        $at = if ($t0 -gt 0) { [int]($marks[$name] - $t0) } else { 0 }
-        $samples += [pscustomobject]@{ At = $at; Pill = ($run -ge 40) }
-        Write-Log "after-stop capture $name at ${at} ms: pill=$($run -ge 40) (orange-run=$run)"
-    }
-
-    $goneAfterMs = $null
-    foreach ($sample in $samples) {
-        if (-not $sample.Pill) { $goneAfterMs = $sample.At; break }
-    }
-    $lastVisible = $samples | Where-Object { $_.Pill } | Sort-Object At | Select-Object -Last 1
+    $late = Get-ControlOverlayWindows
+    Write-Log ("mid-run " + [int](((Get-Date) - $sentAt).TotalMilliseconds) + " ms: control overlay windows=$late")
 
     $notes = @()
     $ok = $true
-    if (-not $pillEarly -and -not $pillLate) {
+    if ($early -lt 1 -and $late -lt 1) {
         $ok = $false
-        $notes += "no 'Mobile Agent is working' pill while the run was active (no pill pixels, $overlaysEarly/$overlaysLate control overlay windows)"
-        $notes += 'disappearance check not applicable: nothing was showing'
-    } elseif (-not $pillLate) {
+        $notes += 'no screen-control overlay window appeared while the run was active'
+    } elseif ($late -lt 1) {
         $ok = $false
-        $notes += "pill showed at run start but was gone mid-run while the run was still active ($overlaysLate control overlay windows)"
+        $notes += 'the bar was up at run start but was gone mid-run while the run was still active'
     } else {
-        $notes += 'pill visible while the run was active'
-        if ($goneAfterMs -eq $null) {
+        $notes += 'screen-control bar up while the run was active'
+    }
+
+    # The stop must land on a run that is still live. Sampled by adb round trip
+    # (~300-700 ms per read), so the 2 s bound is judged at that resolution.
+    $stop = $composer.StopRun
+    if (-not $stop) {
+        $ok = $false
+        $notes += 'no Stop run control while the run was active'
+    } else {
+        $t0 = Get-Date
+        Tap-Node $stop
+        $gone = $null
+        while (((Get-Date) - $t0).TotalMilliseconds -lt 8000) {
+            if ((Get-ControlOverlayWindows) -eq 0) { $gone = [int](((Get-Date) - $t0).TotalMilliseconds); break }
+            Start-Sleep -Milliseconds 250
+        }
+        if ($gone -eq $null) {
             $ok = $false
-            $lastAt = if ($lastVisible) { $lastVisible.At } else { 0 }
-            $notes += "pill still on screen ${lastAt} ms after stop (no sample was clear)"
+            $notes += 'the bar was still up 8 s after Stop'
+        } elseif ($gone -gt 2000) {
+            $ok = $false
+            $notes += "the bar took ${gone} ms to clear after Stop, longer than the 2 s requirement (adb sampling resolution)"
         } else {
-            $notes += "pill gone ${goneAfterMs} ms after stop"
-            if ($goneAfterMs -gt 2000) {
-                $ok = $false
-                $notes += 'that is longer than the ~2 s requirement'
-                $windows = (AdbShell 'dumpsys window windows') -split "`n" | Select-String -Pattern 'Window #|package=com.mobileagent' 
-                Write-Log ("window dump at that moment: " + (($windows | ForEach-Object { $_.Line.Trim() }) -join ' | '))
-            }
+            $notes += "bar gone ${gone} ms after Stop"
         }
     }
 
@@ -1028,8 +1074,8 @@ function Test-OverlayLifecycle {
 function Test-Queue {
     $dump = Reset-ToChat
     # The queue check needs the run to stay live while the second message is
-    # typed and sent, so give it a longer hold than the other cases.
-    $hold = [Math]::Max($RunHoldSeconds, 45)
+    # typed and sent, so give it a much longer hold than the other cases.
+    $hold = [Math]::Max($RunHoldSeconds, 90)
     $dump = Start-AgentRun -Prompt "Run this exact shell command and wait for it: sleep $hold"
     $marker = 'QUEUEMARK' + (Get-Random -Minimum 1000 -Maximum 9999)
 
@@ -1063,8 +1109,13 @@ function Test-Queue {
         Stop-AgentRun
         return New-Result 'Queue' $false "could not type the second message into the composer (field: '$($composer.Edit.Text)')"
     }
+    if (-not $composer.Primary -or $composer.Primary.Text -notmatch 'Queue message') {
+        $label = if ($composer.Primary) { (($composer.Primary.Text) -split "`n")[0] } else { 'none' }
+        Stop-AgentRun
+        return New-Result 'Queue' $false "text typed during a run did not turn the primary control into Queue message (saw '$label')"
+    }
 
-    Tap-Node ($composer.Trailing | Select-Object -Last 1)
+    Tap-Node $composer.Primary
 
     $hit = $null
     for ($attempt = 0; $attempt -lt 8; $attempt++) {
@@ -1192,9 +1243,13 @@ function Test-JumpToBottom {
     $backTexts = @(Get-MessageNodes $dump | Where-Object { $_.Text -ne '' } | Sort-Object { $_.Y2 })
     $backBottom = if ($backTexts.Count -gt 0) { $backTexts[-1].Text } else { '' }
 
-    $ok = ($backBottom -eq $bottomText) -and ($backBottom -ne '')
+    # The newest row may have streamed on since it was sampled, so the check is
+    # that the transcript is back at its end, not string equality.
+    $backTexts = @(Get-MessageNodes $dump | Where-Object { $_.Text -ne '' } | Sort-Object { $_.Y2 })
+    $backLast = $backTexts | Select-Object -Last 1
+    $ok = $backLast -and ($backLast.Y2 -ge ($composer.Edit.Y1 - (120 * $script:Density)))
     $detail = if ($ok) { 'a control appeared when scrolled up and returned the transcript to the end' }
-              else { "a control appeared but the transcript did not return to the bottom (bottom text '$backBottom' vs '$bottomText')" }
+              else { "a control appeared but the transcript is not at the end (last row ends at $(if ($backLast) { $backLast.Y2 } else { 'nothing' }), composer starts at $($composer.Edit.Y1))" }
     New-Result 'JumpToBottom' $ok $detail
 }
 
@@ -1229,7 +1284,7 @@ function Test-AttachPicker {
         for ($attempt = 0; $attempt -lt 3; $attempt++) {
             Start-Sleep -Milliseconds 900
             $dump = Get-UiDump
-            if ($dump.All | Where-Object { (& $rowLabel $_) -match '^(Camera|Gallery|Files)$' }) { $found = $true; break }
+            if ($dump.All | Where-Object { (& $rowLabel $_) -match '^(Camera|Photos|Files|Location)$' }) { $found = $true; break }
         }
     }
     if (-not $dump) { return New-Result 'AttachPicker' $false 'no readable screen after tapping attach' }
@@ -1238,14 +1293,15 @@ function Test-AttachPicker {
     $focusText = if ($focusLine) { $focusLine.Line.Trim() } else { '' }
     $foreground = if ($focusText -match '(\S+/\S+)\}') { $Matches[1] } elseif ($focusText) { $focusText } else { 'unknown' }
 
-    # A chooser entry is a row labelled Camera / Gallery / Files. Compare the
-    # row's first line so subtitles ("Files — anything on the phone…") still match
-    # while transcript prose does not.
+    # A chooser entry is a row labelled Camera / Photos / Files / Location.
+    # Compare the row's first line so subtitles ("Files - anything on the
+    # phone...") still match while transcript prose does not.
     $label = { param($name) $dump.All | Where-Object { $_.H -lt 220 -and (& $rowLabel $_) -eq $name } | Select-Object -First 1 }
     $camera = & $label 'Camera'
-    $gallery = & $label 'Gallery'
+    $photos = & $label 'Photos'
     $files = & $label 'Files'
-    $offersAll = $camera -and $gallery -and $files
+    $location = & $label 'Location'
+    $offersAll = $camera -and $photos -and $files -and $location
 
     # Leave whatever opened (system photo picker, chooser, sheet) and put the
     # app back in front; the next case starts from a reset anyway.
@@ -1255,16 +1311,17 @@ function Test-AttachPicker {
     Start-Sleep -Milliseconds 800
 
     if ($offersAll) {
-        return New-Result 'AttachPicker' $true 'attach opened a chooser with Camera, Gallery and Files'
+        return New-Result 'AttachPicker' $true 'attach opened a chooser with Camera, Photos, Files and Location'
     }
 
     $seen = @()
     if ($camera) { $seen += 'Camera' }
-    if ($gallery) { $seen += 'Gallery' }
+    if ($photos) { $seen += 'Photos' }
     if ($files) { $seen += 'Files' }
+    if ($location) { $seen += 'Location' }
     $crash = ((AdbShell 'logcat -d -b crash -t 60') -split "`n" | Select-String -Pattern 'FATAL EXCEPTION|com.mobileagent' | Select-Object -First 1)
     $crashNote = if ($crash) { '; the app logged a crash' } else { '' }
-    $detail = "attach opened no chooser offering Camera/Gallery/Files (offered: $(if ($seen.Count) { $seen -join ', ' } else { 'nothing' }); foreground: $foreground$crashNote)"
+    $detail = "attach opened no chooser offering Camera/Photos/Files/Location (offered: $(if ($seen.Count) { $seen -join ', ' } else { 'nothing' }); foreground: $foreground$crashNote)"
     New-Result 'AttachPicker' $false $detail
 }
 

@@ -2,7 +2,7 @@
 #
 # Area: AttachPicker. Spec (TODO items 7 + 14):
 #   * "+" is the leading control of the composer row
-#   * tapping it opens a chooser offering exactly three sources: Camera, Gallery, Files
+#   * tapping it opens a chooser offering exactly four sources: Camera, Photos, Files, Location
 #   * nothing is picked; the chooser is dismissed with BACK
 #
 # Rules that make the suite trustworthy:
@@ -72,9 +72,16 @@ function Dp([double]$Value) { return [int][Math]::Round($Value * $script:Density
 
 # One dump, parsed once. Nodes carry Text and bounds as ints.
 function Get-Dump {
-    Adb 'uiautomator dump /sdcard/ui_spec.xml' | Out-Null
-    $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
-    $raw = ($xml -join "`n")
+    $raw = ''
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        Adb 'rm -f /sdcard/ui_spec.xml' | Out-Null
+        $dump = Adb 'uiautomator dump /sdcard/ui_spec.xml'
+        if ($dump -notmatch 'dumped to') { Start-Sleep -Milliseconds 250; continue }
+        $xml = & $script:Adb @script:S exec-out cat /sdcard/ui_spec.xml 2>&1
+        $raw = ($xml -join "`n")
+        if ($raw -match '<hierarchy') { break }
+        Start-Sleep -Milliseconds 250
+    }
     if ($raw -notmatch '<hierarchy') { return @() }
 
     $nodes = New-Object System.Collections.Generic.List[object]
@@ -84,8 +91,11 @@ function Get-Dump {
         if ($node -match 'text="([^"]*)"') { $text = $Matches[1] }
         $desc = ''
         if ($node -match 'content-desc="([^"]*)"') { $desc = $Matches[1] }
+        $cls = ''
+        if ($node -match 'class="([^"]*)"') { $cls = $Matches[1] }
         if ($node -match 'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"') {
             $nodes.Add([pscustomobject]@{
+                Class = $cls
                 Text = ([System.Web.HttpUtility]::HtmlDecode($text + $desc)).Trim()
                 X1   = [int]$Matches[1]
                 Y1   = [int]$Matches[2]
@@ -120,9 +130,17 @@ function Start-Chat {
             Start-Sleep -Milliseconds 300
             continue
         }
-        $texts = ((Get-Dump) | ForEach-Object { $_.Text }) -join ' | '
-        if ($texts -match 'Select model' -or $texts -match 'Permission mode' -or
-            $texts -match 'Images attach, other files') {
+        # A sheet left open by an earlier case: exact markers only. The
+        # composer chip reads "Permission mode: <mode>", so the bare sheet
+        # title is the discriminator - never a substring match.
+        $nodes = Get-Dump
+        $sheet = @($nodes | Where-Object {
+                $t = $_.Text.Trim()
+                ($t -eq 'Permission mode') -or ($t -match '^Free( \(\d+\))?$') -or
+                ($t -match '^Search models') -or ($t -eq 'Camera') -or
+                ($t -eq 'Photos') -or ($t -eq 'Location')
+            })
+        if ($sheet.Count -gt 0) {
             Adb 'input keyevent 4' | Out-Null
             Start-Sleep -Milliseconds 300
             continue
@@ -146,26 +164,22 @@ function Clear-Composer {
     Start-Sleep -Milliseconds 300
 }
 
-# Sends a prompt through the composer and returns once the run is observable.
+# Sends a prompt through the composer, using whatever the primary control is
+# at that moment ("Send message" idle, "Queue message" during a run).
 function Send-Prompt([string]$Prompt) {
     Clear-Composer
-    $input = (Get-Dump) | Where-Object {
-        $_.Text -eq 'Ask anything about this phone' -or
-        ($_.Y1 -gt ($script:ScreenH * 0.72) -and $_.X2 - $_.X1 -gt ($script:ScreenW * 0.4))
-    } | Select-Object -First 1
-    if (-not $input) { Fail 'composer not found' 2 }
-    Tap-Node $input
+    $state = Read-Composer
+    if (-not $state.Field) { Fail 'composer not found' 2 }
+    Tap-Node $state.Field
     Start-Sleep -Milliseconds 300
     $escaped = $Prompt -replace ' ', '%s'
     Adb "input text `"$escaped`"" | Out-Null
     Start-Sleep -Milliseconds 400
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 400
-    $send = (Get-Dump) | Where-Object {
-        $_.Y1 -gt ($script:ScreenH * 0.72) -and ($_.X2 - $_.X1) -lt (Dp 70) -and ($_.X2 - $_.X1) -gt (Dp 28)
-    } | Sort-Object X2 -Descending | Select-Object -First 1
-    if (-not $send) { Fail 'send control not found' 2 }
-    Tap-Node $send
+    $state = Read-Composer
+    if (-not $state.Primary) { Fail 'primary control not found' 2 }
+    Tap-Node $state.Primary
 }
 
 Pick-Device
@@ -179,13 +193,17 @@ Start-Chat
 # that containers, message bubbles and the field itself never count as controls.
 
 function Get-ComposerField([object[]]$Nodes) {
-    $hit = @($Nodes | Where-Object { $_.Text -eq 'Ask anything about this phone' } | Select-Object -First 1)
+    $hit = @($Nodes | Where-Object { $_.Text -eq 'Message' } | Select-Object -First 1)
     if ($hit.Count -eq 0) {
+        # The field is an EditText that spans most of the width, low on the
+        # screen. A raised keyboard lifts it, so the test is on its bottom edge
+        # (Y2), not on where it starts.
         $hit = @($Nodes | Where-Object {
-                $_.Y1 -gt ($script:ScreenH * 0.70) -and
+                $_.Class -eq 'android.widget.EditText' -and
                 ($_.X2 - $_.X1) -gt ($script:ScreenW * 0.40) -and
-                ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25)
-            } | Sort-Object { ($_.X2 - $_.X1) } -Descending | Select-Object -First 1)
+                ($_.Y2 - $_.Y1) -lt ($script:ScreenH * 0.25) -and
+                $_.Y2 -gt ($script:ScreenH * 0.45)
+            } | Sort-Object Y2 -Descending | Select-Object -First 1)
     }
     if ($hit.Count -eq 0) { return $null }
     return $hit[0]
@@ -239,43 +257,44 @@ function Get-AttachControl([object[]]$Row) {
     return $ordered[0]
 }
 
-function Get-TrailingControls([object[]]$Row) {
-    # Right-flush button-sized cluster: one control idle, two while a run is live.
-    # A leftover run from an earlier case would swallow the tap on "+".
-    $ordered = @($Row | Sort-Object X1)
-    $chain = @()
-    $cursor = $null
-    for ($i = $ordered.Count - 1; $i -ge 0; $i--) {
-        $n = $ordered[$i]
-        $w = $n.X2 - $n.X1
-        # The attach control and the chips live on the left; trailing controls
-        # never start left of the middle of the row.
-        if ($n.X1 -lt ($script:ScreenW * 0.55)) { break }
-        if ($w -gt (Dp 76) -or $w -lt (Dp 20)) { break }
-        if (-not $cursor) {
-            if ($n.X2 -lt ($script:ScreenW * 0.90)) { break }
-            $chain = @($n)
-            $cursor = $n
-            continue
-        }
-        $gap = $cursor.X1 - $n.X2
-        if ($gap -lt 0) { continue }
-        if ($gap -gt (Dp 20)) { break }
-        $chain = @($n) + $chain
-        $cursor = $n
-    }
-    return $chain
+function Get-ControlLabel([object[]]$Nodes, $Box) {
+    # A control can carry its label on a child node, and the dump can repeat it
+    # (a labelled node plus a blank twin with identical bounds): take the first
+    # NON-EMPTY label, never the first node.
+    $labels = @($Nodes | Where-Object {
+            $_.Text -and
+            $_.X1 -ge ($Box.X1 - 1) -and $_.Y1 -ge ($Box.Y1 - 1) -and
+            $_.X2 -le ($Box.X2 + 1) -and $_.Y2 -le ($Box.Y2 + 1)
+        } | ForEach-Object { $_.Text } | Where-Object { $_ })
+    if ($labels.Count -eq 0) { return '' }
+    return (($labels[0] -split "`n")[0]).Trim()
 }
 
 function Read-Composer {
+    # One dump, parsed once: field, row, and the controls by semantics label.
+    # The primary control is ONE stateful button ("Send message" idle,
+    # "Queue message"/"Stop run" during a run); positional trailing counts
+    # would mistake the permission chip or the mic for it.
     $nodes = @(Get-Dump)
     $field = Get-ComposerField $nodes
     $row = @(Get-ComposerRow $nodes $field)
+    $byLabel = {
+        param([string]$Pattern)
+        $row | Where-Object { (Get-ControlLabel $nodes $_) -match $Pattern } | Select-Object -First 1
+    }
+    $attach = & $byLabel '^(Attach|Close attach menu)'
+    if (-not $attach -and $row.Count -gt 0) { $attach = @($row | Sort-Object X1)[0] }
+    $send = & $byLabel '(Send message|Queue message)'
+    $stopRun = & $byLabel 'Stop run'
     return [pscustomobject]@{
-        Nodes    = $nodes
-        Field    = $field
-        Row      = $row
-        Trailing = @(Get-TrailingControls $row)
+        Nodes   = $nodes
+        Field   = $field
+        Row     = $row
+        Attach  = $attach
+        Send    = $send
+        StopRun = $stopRun
+        Primary = $(if ($stopRun) { $stopRun } elseif ($send) { $send } else { $null })
+        Running = (($null -ne $stopRun) -or ($null -ne $send -and (Get-ControlLabel $nodes $send) -match 'Queue message'))
     }
 }
 
@@ -370,7 +389,7 @@ function Assert-That([bool]$Condition, [string]$WhenTrue, [string]$WhenFalse) {
     if ($Condition) { Note $WhenTrue } else { $script:Ok = $false; Note $WhenFalse }
 }
 
-$sourcePattern = '^(Camera|Gallery|Files)$'
+$sourcePattern = '^(Camera|Photos|Files|Location)$'
 
 # Reach an idle composer: a run left live by an earlier case owns the trailing
 # controls and can eat the tap on "+".
@@ -379,8 +398,10 @@ for ($attempt = 0; $attempt -lt 6; $attempt++) {
     $state = Read-Composer
     if (-not $state.Field) { Start-Sleep -Milliseconds 700; continue }
     if (Approve-Dialog $state.Nodes) { continue }
-    if ($state.Trailing.Count -ge 2) {
-        Tap-Node $state.Trailing[0]
+    if ($state.Running) {
+        # Stop is the same primary control once the field is empty.
+        if (-not $state.StopRun) { Clear-Composer; continue }
+        Tap-Node $state.StopRun
         Start-Sleep -Milliseconds 1400
         continue
     }
@@ -394,7 +415,7 @@ for ($attempt = 0; $attempt -lt 6; $attempt++) {
 }
 if (-not $state -or -not $state.Field) { Fail 'no composer text field in the dump' 2 }
 
-$attach = Get-AttachControl $state.Row
+$attach = $state.Attach
 if (-not $attach) { Fail 'no control at all in the composer row, so "+" cannot be located' 2 }
 
 $attachX1Dp = [int]($attach.X1 / $script:Density)
@@ -413,7 +434,7 @@ for ($tap = 0; $tap -lt 3 -and -not $chooser; $tap++) {
     if (-not $state.Field) { Start-Sleep -Milliseconds 700; continue }
     $partlyOpen = @($state.Nodes | Where-Object { (Get-RowLabel $_) -match $sourcePattern })
     if ($partlyOpen.Count -eq 0) {
-        $attachNow = Get-AttachControl $state.Row
+        $attachNow = $state.Attach
         if (-not $attachNow) { break }
         Tap-Node $attachNow
     }
@@ -437,19 +458,19 @@ if (-not $chooser) {
     # Leave whatever opened behind, then report.
     Adb 'input keyevent 4' | Out-Null
     Start-Sleep -Milliseconds 600
-    Fail ("tapping + never opened a chooser offering Camera/Gallery/Files (screen offered: $offered)") 1
+    Fail ("tapping + never opened a chooser offering Camera/Photos/Files/Location (screen offered: $offered)") 1
 }
 
 $labels = @($sourceRows | ForEach-Object { Get-RowLabel $_ } | Select-Object -Unique)
 $asSet = ($labels | Sort-Object) -join ','
-Assert-That ($labels.Count -eq 3 -and $asSet -eq 'Camera,Files,Gallery') `
-    ("the chooser offers exactly three sources: " + (($labels | Sort-Object) -join ', ')) `
+Assert-That ($labels.Count -eq 4 -and $asSet -eq 'Camera,Files,Location,Photos') `
+    ("the chooser offers exactly four sources: " + (($labels | Sort-Object) -join ', ')) `
     ("the chooser offered " + $labels.Count + " of the required sources: " + (($labels | Sort-Object) -join ', '))
 
 # "Exactly three" also means no fourth source row; see Measure-ChooserRows.
 $measured = Measure-ChooserRows $chooser $sourceRows
-Assert-That ($measured.RowCount -eq 3 -and $measured.Extras.Count -eq 0) `
-    'the chooser lists exactly three rows and no fourth source' `
+Assert-That ($measured.RowCount -eq 4 -and $measured.Extras.Count -eq 0) `
+    'the chooser lists exactly four rows and no fifth source' `
     ("the chooser shows " + $measured.RowCount + " source row(s)" +
      $(if ($measured.Extras.Count -gt 0) { ', including ' + ($measured.Extras -join ', ') } else { '' }))
 

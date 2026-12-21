@@ -83,10 +83,31 @@ class AppState extends ChangeNotifier {
   ChatThread thread;
   ChatThread? _runThread;
 
+  /// Claims the single engine for [target] before any await, so a double tap
+  /// cannot start two runs and a stop always knows which thread it stops.
+  void _claimRun(ChatThread target) {
+    _runThread = target;
+    running = true;
+  }
+
+  /// Ends the run owned by [owned], or whatever run is live when [owned] is
+  /// null. A stale [owned] (a newer run already claimed) is ignored, so the
+  /// newer run keeps its thread and its `running` flag.
+  void _releaseRun([ChatThread? owned]) {
+    if (owned != null && !identical(_runThread, owned)) return;
+    _runThread = null;
+    running = false;
+  }
+
   List<ChatMessage> get messages => thread.messages;
 
   bool running = false;
   String? status;
+
+  /// True only while the open thread owns the live run. A run in another
+  /// thread must not paint its status row (or stop button) under an idle
+  /// chat the user switched to.
+  bool get viewingRun => running && _runThread?.id == thread.id;
   PendingConfirm? pending;
   List<QueuedMessage> queued = const [];
   List<ThreadMeta> threads = const [];
@@ -574,8 +595,8 @@ class AppState extends ChangeNotifier {
     }
     if (!running) return;
     _runToken++;
-    running = false;
     status = null;
+    _releaseRun();
     try {
       await Device.stopRun();
     } catch (_) {}
@@ -618,7 +639,7 @@ class AppState extends ChangeNotifier {
     // Capture the target thread now: switching chats during the awaits below
     // must not run the new thread with this message stranded in the old one.
     final targetThread = thread;
-    running = true;
+    _claimRun(targetThread);
     targetThread.messages.add(ChatMessage(
       id: _newId(),
       role: Role.user,
@@ -639,7 +660,7 @@ class AppState extends ChangeNotifier {
       // message stays persisted in its own thread; release the run claim
       // (and drain anything queued for the now-current thread) instead of
       // stranding `running` true forever.
-      running = false;
+      _releaseRun(targetThread);
       notifyListeners();
       _drainQueue();
       return;
@@ -719,11 +740,11 @@ class AppState extends ChangeNotifier {
       images: images,
       edited: true,
     ));
-    running = true;
+    _claimRun(targetThread);
     notifyListeners();
     await _persistThread(targetThread);
     if (!identical(thread, targetThread)) {
-      running = false;
+      _releaseRun(targetThread);
       notifyListeners();
       _drainQueue();
       return;
@@ -743,7 +764,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> retryLast() async {
     if (running) return;
-    running = true;
+    _claimRun(thread);
     while (
         thread.messages.isNotEmpty && thread.messages.last.role != Role.user) {
       thread.messages.removeLast();
@@ -759,9 +780,9 @@ class AppState extends ChangeNotifier {
       if (!waiting.completer.isCompleted) waiting.completer.complete(null);
     }
     _runToken++;
-    running = false;
     status = null;
     final target = _runThread ?? thread;
+    _releaseRun();
     for (var i = 0; i < target.messages.length; i++) {
       final message = target.messages[i];
       if (message.streaming) {
@@ -801,7 +822,7 @@ class AppState extends ChangeNotifier {
   Future<void> _run() async {
     final token = ++_runToken;
     final runThread = thread;
-    _runThread = runThread;
+    _claimRun(runThread);
     if (running && !identical(runThread, thread)) return;
     Settings effective = settings;
     runtimeOverrides = const {};
@@ -815,7 +836,6 @@ class AppState extends ChangeNotifier {
       // A broken override file must never stop a send.
     }
     if (token != _runToken) return;
-    running = true;
     notifyListeners();
     try {
       await Device.startRun('Agent is working on your phone');
@@ -896,7 +916,7 @@ class AppState extends ChangeNotifier {
         await _persistThread(runThread);
         // Clear running only after cleanup finishes: clearing it before the
         // awaits lets a fresh send start a run that this finally then stops.
-        running = false;
+        _releaseRun(runThread);
         if (identical(runThread, thread)) notifyListeners();
         _drainQueue();
       }
