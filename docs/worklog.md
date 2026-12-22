@@ -1059,3 +1059,11 @@ User's uncommitted fix, synced and verified:
   `showModelSheet` for the classifier picker instead of `_ModelPicker`, and
   invalidated cached `/models` catalogs and Responses-API routing ids on
   provider/base URL/API key changes.
+
+## Return to chat after screen control (#35, 2026-12-21)
+
+- Added a 3-way **Return to chat** setting (`auto` / `always` / `never`,
+  default `auto`) in Settings → Behaviour paired with an optional
+  `return_to_chat` bool on `stop_screen_control`. Staying in the target app
+  saves the reply in chat and shows a background-only `LENGTH_LONG` toast
+  snippet; errors and overlay Stop still return to chat.

@@ -641,6 +641,9 @@ class AppState extends ChangeNotifier {
     try {
       await Device.hideControlIndicator();
     } catch (_) {}
+    try {
+      await Device.stopControlSession(bringToFront: true);
+    } catch (_) {}
     for (var i = 0; i < thread.messages.length; i++) {
       if (thread.messages[i].streaming) {
         thread.messages[i] = thread.messages[i].copyWith(streaming: false);
@@ -846,6 +849,9 @@ class AppState extends ChangeNotifier {
     try {
       await Device.hideControlIndicator();
     } catch (_) {}
+    try {
+      await Device.stopControlSession(bringToFront: true);
+    } catch (_) {}
     await _persistThread(target);
     notifyListeners();
     // Stop is Ctrl-C, not a queue wipe: the run aborts, but messages the
@@ -929,8 +935,9 @@ class AppState extends ChangeNotifier {
       beginCommand: beginCommand,
     );
 
+    var outcome = const AgentRunOutcome(failed: true);
     try {
-      await Agent(hooks).run(List.of(runThread.messages));
+      outcome = await Agent(hooks).run(List.of(runThread.messages));
     } finally {
       // A superseded run must not touch the current one's state or the service.
       if (token == _runToken) {
@@ -947,9 +954,26 @@ class AppState extends ChangeNotifier {
         try {
           await Device.hideControlIndicator();
         } catch (_) {}
+        final bringToFront = settings.returnToChatMode.shouldBringToFront(
+          agentHint: outcome.stayedInApp ? false : null,
+          failed: outcome.failed,
+        );
+        final stayedByFinally =
+            outcome.screenSessionOpen && !bringToFront && !outcome.failed;
         try {
-          await Device.stopControlSession();
+          await Device.stopControlSession(bringToFront: bringToFront);
         } catch (_) {}
+        final stayedInApp = !outcome.failed &&
+            !outcome.cancelled &&
+            (outcome.stayedInApp || stayedByFinally);
+        if (stayedInApp) {
+          final snippet = formatBackgroundToast(outcome.finalReply);
+          if (snippet.isNotEmpty) {
+            try {
+              await Device.toast(snippet, long: true, onlyIfBackground: true);
+            } catch (_) {}
+          }
+        }
         memory = await MemoryStore().read();
         await _persistThread(runThread);
         // Clear running only after cleanup finishes: clearing it before the

@@ -40,6 +40,7 @@ class _SettingsScreenState extends State<SettingsScreen>
   late bool _allowWrites;
   late bool _confirmDestructive;
   late PermissionMode _permissionMode;
+  late ReturnToChatMode _returnToChatMode;
   late bool _showUsage;
   bool _revealKey = false;
   bool _testing = false;
@@ -95,6 +96,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _allowWrites = s.allowWrites;
     _confirmDestructive = s.confirmDestructive;
     _permissionMode = s.permissionMode;
+    _returnToChatMode = s.returnToChatMode;
     _showUsage = s.showToolDetails;
   }
 
@@ -136,6 +138,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       allowWrites: _allowWrites,
       confirmDestructive: _confirmDestructive,
       permissionMode: _permissionMode,
+      returnToChatMode: _returnToChatMode,
       classifierModel: _classifierModel.text.trim(),
       showToolDetails: _showUsage,
       systemPrompt: _systemPrompt.text.trim(),
@@ -1568,6 +1571,43 @@ class _SettingsScreenState extends State<SettingsScreen>
               const SizedBox(height: 6),
               Text(
                 _permissionMode.detail,
+                style: TextStyle(fontSize: 11.5, color: kDim, height: 1.4),
+              ),
+              const SizedBox(height: 10),
+              Align(
+                alignment: AlignmentDirectional.centerStart,
+                child: Text('Return to chat',
+                    style: TextStyle(fontSize: 13.5, color: kText)),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final mode in ReturnToChatMode.values)
+                    ChoiceChip(
+                      label: Text(mode.label,
+                          style: const TextStyle(fontSize: 12)),
+                      selected: _returnToChatMode == mode,
+                      showCheckmark: false,
+                      selectedColor: kAccentSoft,
+                      backgroundColor: kPanelHi,
+                      side: BorderSide(
+                          color: _returnToChatMode == mode ? kAccent : kLine),
+                      labelStyle: TextStyle(
+                        color: _returnToChatMode == mode ? kAccent : kText,
+                      ),
+                      onSelected: (selected) {
+                        if (!selected) return;
+                        setState(() => _returnToChatMode = mode);
+                        _persistNow();
+                      },
+                    ),
+                ],
+              ),
+              const SizedBox(height: 6),
+              Text(
+                _returnToChatMode.detail,
                 style: TextStyle(fontSize: 11.5, color: kDim, height: 1.4),
               ),
               _switchRow('Show token usage', 'Under each answer', _showUsage,

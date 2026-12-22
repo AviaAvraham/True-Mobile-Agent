@@ -75,6 +75,10 @@ class ToolContext {
   /// by the run merely existing.
   bool screenSession = false;
 
+  /// True after stop_screen_control ended a session without bringing Mobile
+  /// Agent back to the foreground.
+  bool stayedInApp = false;
+
   /// Detach slot for the run_command currently in flight. The agent loop
   /// (which runs one tool call at a time, so a single slot is safe) sets it
   /// around each run_command dispatch; completing it with a native job id
@@ -1795,6 +1799,7 @@ List<ToolDef> buildTools(
           );
         }
         ctx.screenSession = true;
+        ctx.stayedInApp = false;
         final status = await Device.accessibilityStatus();
         return ToolResult.ok(
           'Screen control started (connected: ${status['connected'] == true}). '
@@ -1806,11 +1811,35 @@ List<ToolDef> buildTools(
       name: 'stop_screen_control',
       description:
           'End the screen-control session and hide the bottom bar. Call this when '
-          'the screen task is finished.',
-      parameters: _obj({}),
+          'the screen task is finished. Set return_to_chat=false when leaving '
+          'the user in the opened app to watch, listen, navigate, or keep using '
+          'it; leave true (default) when they need to read your answer in chat, '
+          'answer a follow-up question, or do not need to stay on that screen.',
+      parameters: _obj({
+        'return_to_chat': _bool(
+          'Bring Mobile Agent back to the foreground (default true). Set false '
+          'to leave the user in the current app when they want to watch, '
+          'listen, navigate, or keep using it (e.g. YouTube, Maps, a screen '
+          'they asked to open). Leave true when they need to read your answer '
+          'in chat, answer a follow-up question, or do not need to stay on '
+          'that screen.',
+        ),
+      }),
       run: (args, ctx) async {
+        final rawHint = args['return_to_chat'];
+        final hint = rawHint is bool ? rawHint : null;
+        final bringToFront = ctx.settings.returnToChatMode
+            .shouldBringToFront(agentHint: hint);
+        final wasActive = ctx.screenSession;
         ctx.screenSession = false;
-        await Device.stopControlSession();
+        ctx.stayedInApp = wasActive && !bringToFront;
+        await Device.stopControlSession(bringToFront: bringToFront);
+        if (wasActive && !bringToFront) {
+          return ToolResult.ok(
+            'Screen control stopped (staying in current app). Keep your final '
+            'confirmation to one short sentence — it will also show as a brief toast.',
+          );
+        }
         return ToolResult.ok('Screen control stopped.');
       },
     ),
@@ -3110,6 +3139,7 @@ List<ToolDef> buildTools(
           try {
             if (await Device.startControlSession()) {
               ctx.screenSession = true;
+              ctx.stayedInApp = false;
             } else {
               lines.add('FAIL  session: start — service not bound');
             }

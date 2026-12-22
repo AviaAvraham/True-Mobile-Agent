@@ -40,6 +40,50 @@ enum PermissionMode {
   }
 }
 
+/// Whether finishing a screen-control session returns Mobile Agent to the front.
+enum ReturnToChatMode {
+  /// Let the agent decide per task via stop_screen_control's return_to_chat.
+  auto,
+
+  /// Always bring Mobile Agent back to the foreground.
+  always,
+
+  /// Stay in the target app on normal completion (errors and Stop still return).
+  never;
+
+  String get label => switch (this) {
+        ReturnToChatMode.auto => 'Auto',
+        ReturnToChatMode.always => 'Always',
+        ReturnToChatMode.never => 'Never',
+      };
+
+  String get detail => switch (this) {
+        ReturnToChatMode.auto =>
+          'Let the agent decide — stay in apps you asked to open or play, return for answers.',
+        ReturnToChatMode.always =>
+          'Always come back to chat when screen control ends.',
+        ReturnToChatMode.never =>
+          'Stay in the target app on completion (errors and Stop still return).',
+      };
+
+  static ReturnToChatMode fromWire(Object? value) {
+    for (final mode in ReturnToChatMode.values) {
+      if (mode.name == value) return mode;
+    }
+    return ReturnToChatMode.auto;
+  }
+
+  /// Single source of truth for runtime cleanup and stop_screen_control.
+  bool shouldBringToFront({bool? agentHint, bool failed = false}) {
+    if (failed) return true;
+    return switch (this) {
+      ReturnToChatMode.always => true,
+      ReturnToChatMode.never => false,
+      ReturnToChatMode.auto => agentHint ?? true,
+    };
+  }
+}
+
 /// Presets that only need a base URL (and sometimes a model) to be usable.
 /// They exist so switching providers does not mean deleting and retyping URLs.
 class ProviderPreset {
@@ -132,6 +176,7 @@ class Settings {
     this.confirmDestructive = true,
     PermissionMode? permissionMode,
     bool? autoApproveShell,
+    this.returnToChatMode = ReturnToChatMode.auto,
     this.classifierModel = '',
     this.showToolDetails = false,
     bool? vision,
@@ -177,6 +222,7 @@ class Settings {
   final bool allowWrites;
   final bool confirmDestructive;
   final PermissionMode permissionMode;
+  final ReturnToChatMode returnToChatMode;
   final String classifierModel;
   final bool showToolDetails;
   final bool vision;
@@ -256,6 +302,7 @@ class Settings {
     bool? confirmDestructive,
     PermissionMode? permissionMode,
     bool? autoApproveShell,
+    ReturnToChatMode? returnToChatMode,
     String? classifierModel,
     bool? showToolDetails,
     bool? vision,
@@ -286,6 +333,7 @@ class Settings {
                 : (autoApproveShell
                     ? PermissionMode.unrestricted
                     : PermissionMode.manual)),
+        returnToChatMode: returnToChatMode ?? this.returnToChatMode,
         classifierModel: classifierModel ?? this.classifierModel,
         showToolDetails: showToolDetails ?? this.showToolDetails,
         vision: vision ?? this.vision,
@@ -311,6 +359,7 @@ class Settings {
         'confirmDestructive': confirmDestructive,
         'permissionMode': permissionMode.name,
         'autoApproveShell': autoApproveShell,
+        'returnToChatMode': returnToChatMode.name,
         'classifierModel': classifierModel,
         'showToolDetails': showToolDetails,
         'vision': vision,
@@ -348,6 +397,7 @@ class Settings {
       autoApproveShell: json['permissionMode'] == null
           ? (json['autoApproveShell'] as bool? ?? false)
           : null,
+      returnToChatMode: ReturnToChatMode.fromWire(json['returnToChatMode']),
       classifierModel: json['classifierModel'] as String? ?? '',
       showToolDetails: json['showToolDetails'] as bool? ?? false,
       vision: json['vision'] as bool?,

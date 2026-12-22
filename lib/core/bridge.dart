@@ -342,7 +342,8 @@ class Device {
   static Future<bool> startControlSession() async =>
       (await _call('startControl')) == true;
 
-  static Future<void> stopControlSession() => _call('stopControl');
+  static Future<void> stopControlSession({bool bringToFront = true}) =>
+      _call('stopControl', {'bringToFront': bringToFront});
 
   /// At-rest encryption for stored secrets (provider keys, MCP tokens):
   /// AES-GCM under an Android-Keystore key, returned base64. Throws
@@ -435,5 +436,14 @@ class Device {
 
   static Future<void> stopRun() => _call('stopRun');
 
-  static Future<void> toast(String text) => _call('toast', {'text': text});
+  static Future<void> toast(
+    String text, {
+    bool long = false,
+    bool onlyIfBackground = false,
+  }) =>
+      _call('toast', {
+        'text': text,
+        if (long) 'long': true,
+        if (onlyIfBackground) 'onlyIfBackground': true,
+      });
 }

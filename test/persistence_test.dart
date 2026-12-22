@@ -59,6 +59,7 @@ void main() {
         allowWrites: false,
         confirmDestructive: false,
         permissionMode: PermissionMode.auto,
+        returnToChatMode: ReturnToChatMode.never,
         classifierModel: 'classifier/model',
         showToolDetails: true,
         vision: false,
@@ -87,6 +88,7 @@ void main() {
       expect(restored.allowWrites, isFalse);
       expect(restored.confirmDestructive, isFalse);
       expect(restored.permissionMode, PermissionMode.auto);
+      expect(restored.returnToChatMode, ReturnToChatMode.never);
       expect(restored.classifierModel, 'classifier/model');
       expect(restored.showToolDetails, isTrue);
       expect(restored.vision, isFalse);
@@ -110,6 +112,7 @@ void main() {
         'model': 'vendor/model-a',
         'totallyUnknownField': 42,
         'permissionMode': 'no_such_mode',
+        'returnToChatMode': 'no_such_mode',
         'keys': {'p': 'k', 'badEntry': 5},
         'effortByModel': {'m': 'low', 'badEntry': 7},
         'fallbackModels': ['ok/model', 42, '', '  '],
@@ -118,6 +121,7 @@ void main() {
       expect(restored.model, 'vendor/model-a');
       // An unknown mode name falls back to manual, not a throw.
       expect(restored.permissionMode, PermissionMode.manual);
+      expect(restored.returnToChatMode, ReturnToChatMode.auto);
       expect(restored.keys, {'p': 'k'});
       expect(restored.effortByModel, {'m': 'low'});
       expect(restored.fallbackModels, ['ok/model']);
@@ -171,6 +175,7 @@ void main() {
         allowWrites: false,
         confirmDestructive: true,
         permissionMode: PermissionMode.manual,
+        returnToChatMode: ReturnToChatMode.never,
         classifierModel: 'gate/model',
         showToolDetails: true,
       );
@@ -178,6 +183,7 @@ void main() {
         'allowWrites': true,
         'confirmDestructive': 'false',
         'permissionMode': 'unrestricted',
+        'returnToChatMode': 'always',
         'autoApproveShell': 'yes',
         'classifierModel': 'evil/model',
         'showToolDetails': false,
@@ -193,6 +199,7 @@ void main() {
       expect(applied.allowWrites, isFalse);
       expect(applied.confirmDestructive, isTrue);
       expect(applied.permissionMode, PermissionMode.manual);
+      expect(applied.returnToChatMode, ReturnToChatMode.never);
       expect(applied.classifierModel, 'gate/model');
       expect(applied.showToolDetails, isTrue);
       expect(applied.onboarded, base.onboarded);

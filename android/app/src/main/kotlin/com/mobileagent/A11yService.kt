@@ -195,26 +195,16 @@ class A11yService : AccessibilityService() {
         showIndicator("Screen control on")
     }
 
-    fun stopControlSession() {
+    fun stopControlSession(
+        bringToFront: Boolean = true,
+        wasRequested: Boolean = false,
+    ) {
         val wasActive = controlSession
         controlSession = false
         sessionWanted = false
+        overlayVisible = false
         hideIndicator()
-        // Stopping (by button, tool, or run end) always brings the app
-        // forward so the user sees what the agent wrote / is writing.
-        if (wasActive) bringAppFront()
-    }
-
-    private fun bringAppFront() {
-        try {
-            val intent = android.content.Intent(this, MainActivity::class.java).apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
-            }
-            startActivity(intent)
-        } catch (_: Throwable) {
-        }
+        if ((wasActive || wasRequested) && bringToFront) bringAppFront(this)
     }
 
     private fun recordRecent(label: String) {
@@ -584,7 +574,7 @@ class A11yService : AccessibilityService() {
                     android.view.MotionEvent.ACTION_UP -> {
                         if (!dragging && v === stop) {
                             onStopRequested?.invoke()
-                            stopControlSession()
+                            stopControlSession(bringToFront = true)
                         }
                         dragging = false
                         true
@@ -1800,7 +1790,21 @@ class A11yService : AccessibilityService() {
         internal fun clearControlSessionRequest(): Boolean {
             val had = sessionWanted
             sessionWanted = false
+            overlayVisible = false
             return had
+        }
+
+        internal fun bringAppFront(context: Context) {
+            try {
+                val intent =
+                    android.content.Intent(context, MainActivity::class.java).apply {
+                        flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+                    }
+                context.startActivity(intent)
+            } catch (_: Throwable) {
+            }
         }
 
         /** Replay the overlay after a rebind, without a new gesture. */
