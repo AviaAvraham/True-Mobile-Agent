@@ -1052,3 +1052,10 @@ User's uncommitted fix, synced and verified:
 - Reversed the earlier left-pointing collapsed chevron: collapsed tool-activity
   groups show `chevron_right`; expanded show `expand_more` (down). Test updated.
 
+## Simplify Provider model settings (#4, 2026-12-19)
+
+- Removed Model, Fallback models, Temperature, and Max tokens from Settings →
+  Model (and clear legacy saved values on boot/save so chats use provider
+  defaults and no fallbacks), reused `showModelSheet` for the classifier picker
+  instead of `_ModelPicker`, and invalidated cached `/models` catalogs and
+  Responses-API routing ids on provider/base URL/API key changes.

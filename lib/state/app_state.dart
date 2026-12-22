@@ -74,10 +74,17 @@ class _CommandJob {
 }
 
 class AppState extends ChangeNotifier {
-  AppState._(this._settingsStore, this._store, this.settings, this.thread);
+  AppState._(
+    this._settingsStore,
+    this._store,
+    this.settings,
+    this.thread, {
+    Future<List<ModelInfo>> Function(Settings)? catalogFetcher,
+  }) : _catalogFetcher = catalogFetcher;
 
   final SettingsStore _settingsStore;
   final ThreadStore _store;
+  final Future<List<ModelInfo>> Function(Settings)? _catalogFetcher;
 
   Settings settings;
   ChatThread thread;
@@ -357,15 +364,35 @@ class AppState extends ChangeNotifier {
   List<ModelInfo> catalog = const [];
   String catalogError = '';
   bool _catalogLoading = false;
+  bool get catalogLoading => _catalogLoading;
+  int _catalogGeneration = 0;
 
   int _runToken = 0;
   Timer? _notifyTimer;
   Future<void> _saveQueue = Future<void>.value();
   DateTime _lastRepair = DateTime.fromMillisecondsSinceEpoch(0);
 
+  /// Drops removed Settings > Model tuning fields on upgraded installs so
+  /// regular chats always use default temperature, no max tokens, and no
+  /// fallback models.
+  @visibleForTesting
+  static Settings normalizeLoadedSettings(Settings loaded) {
+    if (loaded.temperature == null &&
+        loaded.maxTokens == null &&
+        loaded.fallbackModels.isEmpty) {
+      return loaded;
+    }
+    return loaded.copyWith(
+      clearTemperature: true,
+      clearMaxTokens: true,
+      fallbackModels: const [],
+    );
+  }
+
   static Future<AppState> boot() async {
     final settingsStore = SettingsStore();
-    final settings = await settingsStore.load();
+    final loaded = await settingsStore.load();
+    final settings = normalizeLoadedSettings(loaded);
     final store = await ThreadStore.open();
     final metas = await store.list();
     final overrides = await RuntimeConfig.read();
@@ -379,6 +406,9 @@ class AppState extends ChangeNotifier {
           await store.load(metas.first.id) ?? ChatThread(id: metas.first.id);
     }
     final state = AppState._(settingsStore, store, settings, thread);
+    if (!identical(settings, loaded)) {
+      unawaited(state._saveSettings(settings));
+    }
     state.threads = metas;
     await state.refresh();
     await state.loadMcpServers();
@@ -396,14 +426,16 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   static Future<AppState> forTest(
     SettingsStore settingsStore,
-    ThreadStore store,
-  ) async {
+    ThreadStore store, {
+    Future<List<ModelInfo>> Function(Settings)? catalogFetcher,
+  }) async {
     final settings = await settingsStore.load();
     return AppState._(
       settingsStore,
       store,
       settings,
       ChatThread(id: 'test-thread'),
+      catalogFetcher: catalogFetcher,
     );
   }
 
@@ -465,15 +497,26 @@ class AppState extends ChangeNotifier {
 
   Future<void> updateSettings(Settings next) async {
     final prev = settings;
-    settings = next;
-    if (prev.effectiveClassifierModel != next.effectiveClassifierModel ||
-        prev.provider != next.provider ||
+    final endpointChanged = prev.provider != next.provider ||
         prev.baseUrl != next.baseUrl ||
-        prev.effectiveApiKey != next.effectiveApiKey) {
+        prev.effectiveApiKey != next.effectiveApiKey;
+    final effective = endpointChanged
+        ? next.copyWith(responsesModels: const {})
+        : next;
+    settings = effective;
+    if (prev.effectiveClassifierModel != effective.effectiveClassifierModel ||
+        endpointChanged) {
       PermissionGate.clearCache();
     }
+    if (endpointChanged) {
+      LlmClient.clearResponsesCache();
+      catalog = const [];
+      catalogError = '';
+      _catalogLoading = false;
+      _catalogGeneration++;
+    }
     notifyListeners();
-    await _saveSettings(next);
+    await _saveSettings(effective);
   }
 
   /// Serializes settings writes so overlapping saves land in order; without it
@@ -536,30 +579,46 @@ class AppState extends ChangeNotifier {
   Future<void> loadCatalog({bool force = false}) async {
     if (_catalogLoading) return;
     if (!force && catalog.isNotEmpty) return;
+    final generation = _catalogGeneration;
+    final target = settings;
     _catalogLoading = true;
     catalogError = '';
     notifyListeners();
     try {
-      catalog = await LlmClient(settings).modelsDetailed();
+      final loaded = await (_catalogFetcher?.call(target) ??
+          LlmClient(target).modelsDetailed(cacheResponses: false));
+      if (generation != _catalogGeneration) return;
+      catalog = loaded;
+      if (loaded.isEmpty) {
+        catalogError = 'The provider returned no models.';
+      }
       // Persist which models route over the Responses API so the transport
       // choice survives restarts, before any catalog load this session.
       final responsesIds = {
-        for (final m in catalog)
+        for (final m in loaded)
           if (m.responses) m.id,
       };
+      LlmClient.setResponsesCache(responsesIds);
       if (responsesIds.length != settings.responsesModels.length ||
           !responsesIds.containsAll(settings.responsesModels)) {
-        settings = settings.copyWith(responsesModels: responsesIds);
-        await _saveSettings(settings);
+        final updated = settings.copyWith(responsesModels: responsesIds);
+        settings = updated;
+        try {
+          await _saveSettings(updated);
+        } catch (_) {}
+        if (generation != _catalogGeneration) return;
       }
-      if (catalog.isEmpty) catalogError = 'The provider returned no models.';
     } on LlmException catch (e) {
+      if (generation != _catalogGeneration) return;
       catalogError = e.message;
     } catch (e) {
+      if (generation != _catalogGeneration) return;
       catalogError = '$e';
     } finally {
-      _catalogLoading = false;
-      notifyListeners();
+      if (generation == _catalogGeneration) {
+        _catalogLoading = false;
+        notifyListeners();
+      }
     }
   }
 
