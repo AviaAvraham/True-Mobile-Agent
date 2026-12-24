@@ -59,6 +59,59 @@ class AgentHooks {
   final Completer<int?>? Function(String rowId)? beginCommand;
 }
 
+/// Outcome of one [Agent.run] call so callers can decide post-run UX
+/// (returning to chat vs. staying in the target app and showing a toast).
+class AgentRunOutcome {
+  const AgentRunOutcome({
+    this.failed = false,
+    this.cancelled = false,
+    this.screenSessionOpen = false,
+    this.stayedInApp = false,
+    this.finalReply = '',
+  });
+
+  final bool failed;
+  final bool cancelled;
+  final bool screenSessionOpen;
+  final bool stayedInApp;
+  final String finalReply;
+}
+
+/// Cleans markdown and collapses whitespace for a short background Toast.
+String formatBackgroundToast(String raw, {int maxChars = 110}) {
+  var text = raw;
+  // Code blocks and inline code.
+  text = text.replaceAll(RegExp(r'```[\s\S]*?```'), ' ');
+  text = text.replaceAll('`', '');
+  // Markdown links: [label](url) -> label.
+  text = text.replaceAllMapped(
+    RegExp(r'\[([^\]]+)\]\([^)]+\)'),
+    (m) => m.group(1) ?? '',
+  );
+  // Leading heading / list / quote markers per line.
+  text = text.replaceAll(
+    RegExp(r'^\s*(?:#{1,6}\s+|[-*+]\s+|>\s+)', multiLine: true),
+    '',
+  );
+  // Emphasis markers without touching underscores inside identifiers.
+  text = text.replaceAll('**', '');
+  text = text.replaceAll('__', '');
+  text = text.replaceAllMapped(
+    RegExp(r'\*([^*\n]+)\*'),
+    (m) => m.group(1) ?? '',
+  );
+  // Collapse whitespace / newlines.
+  text = text.replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (text.isEmpty) return '';
+  if (text.length <= maxChars) return text;
+  final cut = text.substring(0, maxChars - 1);
+  final lastSpace = cut.lastIndexOf(' ');
+  final boundary = (maxChars * 2) ~/ 3;
+  final head = (lastSpace >= boundary ? cut.substring(0, lastSpace) : cut)
+      .trimRight();
+  return '$head…';
+}
+
 class Agent {
   Agent(this.hooks);
 
@@ -143,7 +196,7 @@ class Agent {
         t.contains('now i');
   }
 
-  Future<void> run(List<ChatMessage> history) async {
+  Future<AgentRunOutcome> run(List<ChatMessage> history) async {
     var settings = await hooks.settings();
     final baseTools = buildTools(capabilities: hooks.capabilities);
     final mcpServers = await McpStore().load();
@@ -206,6 +259,16 @@ class Agent {
           buildSystemPrompt(settings, device, hooks.capabilities, memory),
     });
 
+    var failed = false;
+    var finalReply = '';
+    AgentRunOutcome outcome() => AgentRunOutcome(
+          failed: failed,
+          cancelled: hooks.isCancelled(),
+          screenSessionOpen: ctx.screenSession,
+          stayedInApp: ctx.stayedInApp,
+          finalReply: finalReply,
+        );
+
     try {
       // Run-wide counters for the intent nudge and the batching hint.
       var intentNudges = 0;
@@ -214,7 +277,7 @@ class Agent {
       var batchHintShown = false;
 
       for (var step = 0; settings.maxSteps <= 0 || step < settings.maxSteps; step++) {
-        if (hooks.isCancelled()) return;
+        if (hooks.isCancelled()) return outcome();
         // Live settings per step: a mode/permission change made mid-run (or
         // by a queued message in this same run) applies from this batch.
         settings = await hooks.settings();
@@ -264,6 +327,7 @@ class Agent {
             },
           );
         } on LlmException catch (e) {
+          failed = true;
           hooks.update(
             messageId,
             (message) => message.copyWith(
@@ -275,10 +339,11 @@ class Agent {
             ),
           );
           hooks.setStatus(null);
-          return;
+          return outcome();
         }
 
         if (turn.finishReason == 'length' && turn.toolCalls.isEmpty) {
+          failed = true;
           hooks.update(
             messageId,
             (message) => message.copyWith(
@@ -290,7 +355,7 @@ class Agent {
             ),
           );
           hooks.setStatus(null);
-          return;
+          return outcome();
         }
 
         final assistant = ChatMessage(
@@ -334,8 +399,9 @@ class Agent {
             });
             continue;
           }
+          finalReply = turn.text;
           hooks.setStatus(null);
-          return;
+          return outcome();
         }
 
         // Images must arrive after every tool result of this turn, or providers
@@ -344,7 +410,7 @@ class Agent {
         final batchNotes = <String>[];
 
         for (final call in turn.toolCalls) {
-          if (hooks.isCancelled()) return;
+          if (hooks.isCancelled()) return outcome();
           final rowId = _newId();
           final tool = byName[call.name];
           hooks.append(ChatMessage(
@@ -469,10 +535,11 @@ class Agent {
           wire.add({'role': 'user', 'content': note});
         }
 
-        if (hooks.isCancelled()) return;
+        if (hooks.isCancelled()) return outcome();
       }
 
       if (settings.maxSteps > 0) {
+        failed = true;
         hooks.setStatus(null);
         hooks.append(ChatMessage(
           id: _newId(),
@@ -481,7 +548,9 @@ class Agent {
               'Step limit reached (${settings.maxSteps}). Say "continue" and I will keep going.',
         ));
       }
+      return outcome();
     } catch (e) {
+      failed = true;
       hooks.setStatus(null);
       hooks.append(ChatMessage(
         id: _newId(),
@@ -489,6 +558,7 @@ class Agent {
         text: 'Agent stopped: ${e is LlmException ? e.message : e}',
         isError: true,
       ));
+      return outcome();
     } finally {
       if (!hooks.isCancelled()) hooks.setStatus(null);
     }

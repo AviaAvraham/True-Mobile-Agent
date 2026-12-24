@@ -321,9 +321,17 @@ object DeviceBridge {
             "startControl" -> A11yService.requestControlSession()
 
             "stopControl" -> {
-                val hadRequest = A11yService.clearControlSessionRequest()
+                val bringToFront = boolArg(args, "bringToFront", true)
                 val svc = A11yService.instance
-                svc?.stopControlSession()
+                val hadRequest = A11yService.clearControlSessionRequest()
+                if (svc != null) {
+                    svc.stopControlSession(
+                        bringToFront = bringToFront,
+                        wasRequested = hadRequest,
+                    )
+                } else if (hadRequest && bringToFront) {
+                    A11yService.bringAppFront(ctx)
+                }
                 hadRequest || svc != null
             }
 
@@ -404,7 +412,12 @@ object DeviceBridge {
 
             "toast" -> {
                 val text = strArg(args, "text", "")
-                mainThread { Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show() }
+                val long = boolArg(args, "long", false)
+                val onlyIfBackground = boolArg(args, "onlyIfBackground", false)
+                if (text.isNotEmpty() && (!onlyIfBackground || !MainActivity.isInForeground)) {
+                    val duration = if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+                    mainThread { Toast.makeText(ctx, text, duration).show() }
+                }
                 true
             }
 
