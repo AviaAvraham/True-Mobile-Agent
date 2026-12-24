@@ -361,6 +361,18 @@ class LlmClient {
   /// process (the persisted copy lives in Settings.responsesModels).
   static final Set<String> _catalogResponsesIds = {};
 
+  /// Clears process-wide Responses API routing ids learned from a previous
+  /// provider's `/models` catalog.
+  static void clearResponsesCache() => _catalogResponsesIds.clear();
+
+  /// Replaces process-wide Responses API routing ids from a validated catalog
+  /// generation so stale in-flight `/models` fetches cannot clobber it.
+  static void setResponsesCache(Iterable<String> ids) {
+    _catalogResponsesIds
+      ..clear()
+      ..addAll(ids);
+  }
+
   /// OpenCode Go routes some models (muse-ember, grok, gpt-luna…) over the
   /// Responses API: on chat completions their reasoning arrives only as
   /// encrypted blobs, while `/responses` with a summary request returns
@@ -933,7 +945,7 @@ class LlmClient {
   }
 
   /// Same call, but keeps the price signal so the picker can mark free models.
-  Future<List<ModelInfo>> modelsDetailed() async {
+  Future<List<ModelInfo>> modelsDetailed({bool cacheResponses = true}) async {
     final http = HttpClient()..connectionTimeout = const Duration(seconds: 20);
     try {
       final request = await http.getUrl(_uri('/models'));
@@ -998,9 +1010,9 @@ class LlmClient {
         ));
       }
       models.sort((a, b) => a.id.compareTo(b.id));
-      _catalogResponsesIds
-        ..clear()
-        ..addAll([for (final m in models) if (m.responses) m.id]);
+      if (cacheResponses) {
+        setResponsesCache([for (final m in models) if (m.responses) m.id]);
+      }
       return models;
     } finally {
       http.close(force: false);
@@ -1010,7 +1022,7 @@ class LlmClient {
   /// Google's OpenAI-compat `/models` omits `type` and lists everything from
   /// Gemma (no tool calling) to embeddings, image/video/audio generators and
   /// numbered snapshots. Keep only tool-capable Gemini chat models in the
-  /// picker; any other id can still be typed manually in Settings.
+  /// picker.
   String _inferGoogleModelKind(String id) {
     final lower = id.toLowerCase();
     if (lower.contains('embedding') || lower.contains('gecko')) {
