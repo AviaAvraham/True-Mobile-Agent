@@ -844,8 +844,7 @@ void main() {
 
   test(
       'AppState.loadCatalog ignores provider switch while responsesModels save '
-      'is pending and normalizeLoadedSettings strips removed tuning fields',
-      () async {
+      'is pending', () async {
     final saveGate = Completer<void>();
     final delayedStore = _DelayedSettingsStore(saveGate);
     final app = await AppState.forTest(
@@ -874,19 +873,8 @@ void main() {
     expect(app.settings.provider, 'gemini');
     expect(app.settings.responsesModels, isEmpty);
 
-    // Upgraded installs with saved temperature/maxTokens/fallbackModels are
-    // normalized on boot, and fresh Settings() defaults fallbackModels to [].
+    // Fresh Settings() defaults fallbackModels to [].
     expect(Settings().fallbackModels, isEmpty);
-    final upgraded = AppState.normalizeLoadedSettings(
-      Settings(
-        temperature: 0.6,
-        maxTokens: 1024,
-        fallbackModels: const ['old-fallback'],
-      ),
-    );
-    expect(upgraded.temperature, isNull);
-    expect(upgraded.maxTokens, isNull);
-    expect(upgraded.fallbackModels, isEmpty);
   });
 
   test(

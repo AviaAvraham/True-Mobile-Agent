@@ -372,27 +372,9 @@ class AppState extends ChangeNotifier {
   Future<void> _saveQueue = Future<void>.value();
   DateTime _lastRepair = DateTime.fromMillisecondsSinceEpoch(0);
 
-  /// Drops removed Settings > Model tuning fields on upgraded installs so
-  /// regular chats always use default temperature, no max tokens, and no
-  /// fallback models.
-  @visibleForTesting
-  static Settings normalizeLoadedSettings(Settings loaded) {
-    if (loaded.temperature == null &&
-        loaded.maxTokens == null &&
-        loaded.fallbackModels.isEmpty) {
-      return loaded;
-    }
-    return loaded.copyWith(
-      clearTemperature: true,
-      clearMaxTokens: true,
-      fallbackModels: const [],
-    );
-  }
-
   static Future<AppState> boot() async {
     final settingsStore = SettingsStore();
-    final loaded = await settingsStore.load();
-    final settings = normalizeLoadedSettings(loaded);
+    final settings = await settingsStore.load();
     final store = await ThreadStore.open();
     final metas = await store.list();
     final overrides = await RuntimeConfig.read();
@@ -406,9 +388,6 @@ class AppState extends ChangeNotifier {
           await store.load(metas.first.id) ?? ChatThread(id: metas.first.id);
     }
     final state = AppState._(settingsStore, store, settings, thread);
-    if (!identical(settings, loaded)) {
-      unawaited(state._saveSettings(settings));
-    }
     state.threads = metas;
     await state.refresh();
     await state.loadMcpServers();
