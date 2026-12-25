@@ -1,6 +1,7 @@
 // Dart - lib/ui/widgets.dart - shared visual pieces
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,8 +26,10 @@ class MarkdownView extends StatelessWidget {
       await Device.openExternalUrl(url);
     } catch (_) {
       if (!context.mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Could not open that link')),
+      showAppNotice(
+        context,
+        'Could not open that link',
+        tone: AppNoticeTone.error,
       );
     }
   }
@@ -1170,10 +1173,212 @@ class _AppNote extends StatelessWidget {
   }
 }
 
+enum AppNoticeTone {
+  info,
+  success,
+  error;
+
+  Color get dotColor => switch (this) {
+        AppNoticeTone.info => kAccent,
+        AppNoticeTone.success => kOk,
+        AppNoticeTone.error => kDanger,
+      };
+
+  Color get borderColor => switch (this) {
+        AppNoticeTone.info => kLine,
+        AppNoticeTone.success => kOk.withValues(alpha: 0.45),
+        AppNoticeTone.error => kDanger.withValues(alpha: 0.55),
+      };
+
+  Duration get defaultDuration => switch (this) {
+        AppNoticeTone.error => const Duration(seconds: 6),
+        AppNoticeTone.info || AppNoticeTone.success => const Duration(seconds: 4),
+      };
+}
+
+OverlayEntry? _activeNoticeEntry;
+
+/// Shows a floating bottom notification that dismisses when tapped anywhere
+/// on its surface (or swiped down), replacing any currently visible notice.
+///
+/// Uses the root [Overlay] rather than [ScaffoldMessenger.showSnackBar] so
+/// notices animate with a pure fade (Material 3 floating SnackBars hardcode a
+/// bottom-to-top height reveal) and render above open dialogs during validation.
+void showAppNotice(
+  BuildContext context,
+  String message, {
+  AppNoticeTone tone = AppNoticeTone.info,
+  Duration? duration,
+}) {
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay == null) return;
+
+  final prev = _activeNoticeEntry;
+  _activeNoticeEntry = null;
+  if (prev != null && prev.mounted) {
+    prev.remove();
+  }
+
+  late final OverlayEntry entry;
+  void removeEntry() {
+    if (_activeNoticeEntry == entry) _activeNoticeEntry = null;
+    if (entry.mounted) entry.remove();
+  }
+
+  entry = OverlayEntry(
+    builder: (overlayContext) {
+      final bottom = math.max(
+            MediaQuery.viewInsetsOf(overlayContext).bottom,
+            MediaQuery.viewPaddingOf(overlayContext).bottom,
+          ) +
+          14;
+      return Positioned(
+        left: 16,
+        right: 16,
+        bottom: bottom,
+        child: _AppNoticeOverlay(
+          key: ValueKey(entry),
+          message: message,
+          tone: tone,
+          duration: duration ?? tone.defaultDuration,
+          onRemoved: removeEntry,
+        ),
+      );
+    },
+  );
+  _activeNoticeEntry = entry;
+  overlay.insert(entry);
+}
+
+class _AppNoticeOverlay extends StatefulWidget {
+  const _AppNoticeOverlay({
+    super.key,
+    required this.message,
+    required this.tone,
+    required this.duration,
+    required this.onRemoved,
+  });
+
+  final String message;
+  final AppNoticeTone tone;
+  final Duration duration;
+  final VoidCallback onRemoved;
+
+  @override
+  State<_AppNoticeOverlay> createState() => _AppNoticeOverlayState();
+}
+
+class _AppNoticeOverlayState extends State<_AppNoticeOverlay>
+    with SingleTickerProviderStateMixin {
+  final Key _dismissKey = UniqueKey();
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+    reverseDuration: const Duration(milliseconds: 140),
+  );
+  late final Animation<double> _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOut,
+    reverseCurve: Curves.easeIn,
+  );
+  Timer? _timer;
+  bool _dismissing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.forward();
+    _timer = Timer(widget.duration, _dismiss);
+  }
+
+  void _dismiss() {
+    if (_dismissing || !mounted) return;
+    _dismissing = true;
+    _timer?.cancel();
+    _controller.reverse().whenComplete(() {
+      if (mounted) widget.onRemoved();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _opacity,
+      child: Dismissible(
+        key: _dismissKey,
+        direction: DismissDirection.down,
+        onDismissed: (_) {
+          _timer?.cancel();
+          widget.onRemoved();
+        },
+        child: Semantics(
+          button: true,
+          liveRegion: true,
+          hint: 'Tap to dismiss',
+          child: Material(
+            color: kPanelHi,
+            elevation: 6,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: widget.tone.borderColor),
+            ),
+            child: InkWell(
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.white.withValues(alpha: 0.05),
+              onTap: _dismiss,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: widget.tone.dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.message,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: kText,
+                          fontSize: 13,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Icon(Icons.close, size: 16, color: kDim),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 void copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
-  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-    SnackBar(content: Text('Copied'), duration: Duration(milliseconds: 900)),
+  showAppNotice(
+    context,
+    'Copied',
+    duration: const Duration(milliseconds: 900),
   );
 }
 

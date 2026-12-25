@@ -6,6 +6,7 @@ import 'package:webview_flutter/webview_flutter.dart';
 
 import 'orientation_lock.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, this.initialUrl = 'https://www.google.com'});
@@ -184,8 +185,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: _current));
                   if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Link copied')),
+                  showAppNotice(
+                    context,
+                    'Link copied',
+                    duration: const Duration(milliseconds: 900),
                   );
                 },
               ),

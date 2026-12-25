@@ -337,4 +337,124 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('showAppNotice dismisses immediately when tapped',
+      (tester) async {
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showAppNotice(
+              context,
+              'Saved successfully',
+              tone: AppNoticeTone.success,
+              duration: const Duration(seconds: 10),
+            ),
+            child: const Text('Trigger'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Trigger'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved successfully'), findsOneWidget);
+    expect(find.byIcon(Icons.close), findsOneWidget);
+
+    await tester.tap(find.text('Saved successfully'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved successfully'), findsNothing);
+  });
+
+  testWidgets('showAppNotice replaces an active notice and swipes down to dismiss',
+      (tester) async {
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) => Column(
+            children: [
+              TextButton(
+                onPressed: () => showAppNotice(
+                  context,
+                  'First notice',
+                  duration: const Duration(seconds: 10),
+                ),
+                child: const Text('One'),
+              ),
+              TextButton(
+                onPressed: () => showAppNotice(
+                  context,
+                  'Second notice',
+                  tone: AppNoticeTone.error,
+                  duration: const Duration(seconds: 10),
+                ),
+                child: const Text('Two'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    expect(find.text('First notice'), findsOneWidget);
+
+    await tester.tap(find.text('Two'));
+    await tester.pumpAndSettle();
+    expect(find.text('First notice'), findsNothing);
+    expect(find.text('Second notice'), findsOneWidget);
+
+    await tester.fling(find.text('Second notice'), const Offset(0, 200), 1000);
+    await tester.pumpAndSettle();
+    expect(find.text('Second notice'), findsNothing);
+  });
+
+  testWidgets('showAppNotice auto-dismisses after its tone default duration',
+      (tester) async {
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) => Column(
+            children: [
+              TextButton(
+                onPressed: () => showAppNotice(context, 'Info notice'),
+                child: const Text('Info'),
+              ),
+              TextButton(
+                onPressed: () => showAppNotice(
+                  context,
+                  'Error notice',
+                  tone: AppNoticeTone.error,
+                ),
+                child: const Text('Error'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Info'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Info notice'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(find.text('Info notice'), findsNothing);
+
+    await tester.tap(find.text('Error'));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Error notice'), findsOneWidget);
+
+    // Errors stay longer than info notices (6s default vs 4s).
+    await tester.pump(const Duration(seconds: 4));
+    expect(find.text('Error notice'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('Error notice'), findsNothing);
+  });
 }

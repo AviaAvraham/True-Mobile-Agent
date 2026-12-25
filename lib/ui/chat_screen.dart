@@ -122,8 +122,10 @@ class _ChatScreenState extends State<ChatScreen> {
           () => _pending.add(Attachment(base64: base64, label: picked.name)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not attach image: $e')),
+      showAppNotice(
+        context,
+        'Could not attach image: $e',
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -158,8 +160,10 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not attach file: $e')),
+      showAppNotice(
+        context,
+        'Could not attach file: $e',
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -253,8 +257,10 @@ class _ChatScreenState extends State<ChatScreen> {
       _insertText(formatLocationSnippet(lat, lon));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not get the location: $e')),
+      showAppNotice(
+        context,
+        'Could not get the location: $e',
+        tone: AppNoticeTone.error,
       );
     }
   }
@@ -294,8 +300,10 @@ class _ChatScreenState extends State<ChatScreen> {
       _insertAtCursor(transcript);
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Could not dictate: $e')),
+      showAppNotice(
+        context,
+        'Could not dictate: $e',
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _dictating = false);
