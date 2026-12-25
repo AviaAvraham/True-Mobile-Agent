@@ -1,0 +1,28 @@
+{
+  "ok": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "isError": false,
+      "content": [
+        {
+          "type": "text",
+          "text": "hello"
+        }
+      ]
+    }
+  },
+  "error": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "isError": true,
+      "content": [
+        {
+          "type": "text",
+          "text": "boom"
+        }
+      ]
+    }
+  }
+}

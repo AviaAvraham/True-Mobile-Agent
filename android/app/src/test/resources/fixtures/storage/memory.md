@@ -1,0 +1,2 @@
+- 2026-12-03 09:15 — likes dark theme
+- 2026-12-04 18:40 — prefers COFFEE in the morning

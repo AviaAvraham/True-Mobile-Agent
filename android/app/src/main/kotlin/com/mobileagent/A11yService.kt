@@ -206,11 +206,17 @@ class A11yService : AccessibilityService() {
     }
 
     private fun bringAppFront() {
+        // Already visible: launching again would spawn a duplicate activity
+        // instance (and disturb ActivityScenario-driven tests).
+        if (isAppInForeground()) return
         try {
-            val intent = android.content.Intent(this, MainActivity::class.java).apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                    android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                    android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP
+            val launch = packageManager.getLaunchIntentForPackage(packageName)
+            val intent = (launch ?: android.content.Intent(this, MainActivity::class.java)).apply {
+                addFlags(
+                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                )
             }
             startActivity(intent)
         } catch (_: Throwable) {
@@ -505,7 +511,11 @@ class A11yService : AccessibilityService() {
                 barWidth,
                 WindowManager.LayoutParams.WRAP_CONTENT,
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                // NOT_TOUCH_MODAL keeps touches outside the bar going to the
+                // app below; without it the bar window is touch-modal and
+                // swallows every agent tap on the rest of the screen.
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
@@ -955,19 +965,19 @@ class A11yService : AccessibilityService() {
         // post-action capture can still describe the previous screen for
         // ~1s (screenshots are already current). With [changedFrom] (the
         // hash taken before the action) wait until the tree actually
-        // differs from it, then one confirming stable sample — exiting on
-        // the first unchanged sample returns the pre-action tree. Without
-        // it, require two consecutive equal samples. Both paths are bounded:
-        // a screen that genuinely did not change is returned as-is.
+        // differs from it. Either way the capture then needs two confirming
+        // stable samples ~180 ms apart: a slow emulator can hold one
+        // mid-transition frame for longer than a 120 ms poll. Bounded: a
+        // screen that genuinely did not change is returned as-is.
         val startedAt = System.currentTimeMillis()
-        val changeDeadline = startedAt + 1100
-        val deadline = startedAt + 1800
+        val changeDeadline = startedAt + 2000
+        val deadline = startedAt + 2600
         var lastHash = screenHash()
         var stableSamples = 0
         var sawChange = changedFrom.isEmpty()
-        val stableNeeded = if (changedFrom.isEmpty()) 2 else 1
+        val stableNeeded = 2
         while (System.currentTimeMillis() < deadline) {
-            Thread.sleep(120)
+            Thread.sleep(180)
             val h = screenHash()
             if (h == lastHash) {
                 stableSamples++
@@ -1521,14 +1531,14 @@ class A11yService : AccessibilityService() {
      * bar materializes (add failed), proceed — there is nothing to hit.
      */
     private fun awaitBarReady() {
-        if (statusBarView != null || stopRect != null) return
-        val deadline = System.currentTimeMillis() + 350
+        if (stopRect != null) return
+        // Wait for the layout pass that sets stopRect: dispatching a gesture
+        // while the overlay window is still being added/laid out can lose the
+        // tap on both MIUI and slow emulators.
+        val deadline = System.currentTimeMillis() + 800
         while (System.currentTimeMillis() < deadline) {
-            if (statusBarView != null || stopRect != null ||
-                suppressed || !controlSession
-            ) {
-                return
-            }
+            if (stopRect != null) return
+            if (suppressed || !controlSession) return
             Thread.sleep(10)
         }
     }
@@ -1731,9 +1741,13 @@ class A11yService : AccessibilityService() {
         var instance: A11yService? = null
             private set
 
-        /** Called from the Stop button on the pill, wired by MainActivity. */
+        /** Called from the Stop button on the pill, wired by AppContainer. */
         @Volatile
         var onStopRequested: (() -> Unit)? = null
+
+        /** Wired by AppContainer to the host Activity's foreground state. */
+        @Volatile
+        var isAppInForeground: () -> Boolean = { false }
 
         /**
          * True while a run owns the screen. MIUI tears the service down and

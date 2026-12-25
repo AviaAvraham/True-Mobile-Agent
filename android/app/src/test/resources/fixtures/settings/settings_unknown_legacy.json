@@ -1,0 +1,16 @@
+{
+  "model": "vendor/model-a",
+  "totallyUnknownField": 42,
+  "permissionMode": "no_such_mode",
+  "autoApproveShell": true,
+  "keys": {
+    "p": "k",
+    "badEntry": 5
+  },
+  "effortByModel": {
+    "m": "low",
+    "badEntry": 7
+  },
+  "fallbackModels": ["ok/model", 42, "", "  "],
+  "recentModels": ["ok/model", 42]
+}

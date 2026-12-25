@@ -1,0 +1,53 @@
+{
+  "id": "t_full",
+  "title": "Everything",
+  "updatedAt": 1700000000000,
+  "messages": [
+    {
+      "id": "a1",
+      "role": "assistant",
+      "text": "answering",
+      "reasoning": "thinking out loud",
+      "createdAt": 1700000001000,
+      "toolCalls": [
+        {
+          "id": "call_1",
+          "name": "shell",
+          "arguments": "{\"cmd\":\"ls\"}"
+        },
+        {
+          "id": "call_2",
+          "name": "screenshot",
+          "arguments": "{}"
+        }
+      ],
+      "usage": {
+        "prompt": 123,
+        "completion": 45
+      }
+    },
+    {
+      "id": "u1",
+      "role": "user",
+      "text": "look at this",
+      "createdAt": 1700000002000,
+      "images": [
+        {
+          "base64": "aGk=",
+          "mime": "image/png",
+          "label": "x.png"
+        }
+      ],
+      "edited": true
+    },
+    {
+      "id": "r1",
+      "role": "tool",
+      "text": "file list",
+      "createdAt": 1700000003000,
+      "toolCallId": "call_1",
+      "toolName": "shell",
+      "toolArgs": "{\"cmd\":\"ls\"}"
+    }
+  ]
+}
