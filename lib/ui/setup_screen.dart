@@ -5,6 +5,7 @@ import '../core/bridge.dart';
 import '../state/app_state.dart';
 import 'settings_screen.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
 class SetupScreen extends StatelessWidget {
   const SetupScreen({super.key});
@@ -71,8 +72,10 @@ class SetupScreen extends StatelessWidget {
                         await Device.requestAllFiles();
                       } catch (e) {
                         if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Grant failed: $e')),
+                        showAppSnackBar(
+                          context,
+                          'Grant failed: $e',
+                          tone: AppSnackTone.error,
                         );
                       }
                     },
@@ -91,8 +94,10 @@ class SetupScreen extends StatelessWidget {
                         await Device.openAccessibilitySettings();
                       } catch (e) {
                         if (!context.mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(content: Text('Grant failed: $e')),
+                        showAppSnackBar(
+                          context,
+                          'Grant failed: $e',
+                          tone: AppSnackTone.error,
                         );
                       }
                     },
@@ -112,8 +117,10 @@ class SetupScreen extends StatelessWidget {
                   await Device.requestNotifications();
                 } catch (e) {
                   if (!context.mounted) return;
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Grant failed: $e')),
+                  showAppSnackBar(
+                    context,
+                    'Grant failed: $e',
+                    tone: AppSnackTone.error,
                   );
                 }
               },

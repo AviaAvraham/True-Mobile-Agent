@@ -204,9 +204,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     await _app.updateSettings(defaults);
     if (!mounted) return;
     setState(() => _seedControllers(defaults));
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Settings restored to defaults')),
-    );
+    _snack('Settings restored to defaults');
   }
 
   // ---- permission grants ---------------------------------------------------
@@ -356,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _disarmWatchers();
     await _app.refresh();
     if (!mounted) return;
-    _snack('${kind.label} granted');
+    _snack('${kind.label} granted', tone: AppSnackTone.success);
   }
 
   /// The user came back without the permission: refresh the row and end in
@@ -375,9 +373,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     _app.permStateHook = null;
   }
 
-  void _snack(String text) {
+  void _snack(String text, {AppSnackTone tone = AppSnackTone.info}) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    showAppSnackBar(context, text, tone: tone);
   }
 
   Future<void> _showExplainSheet(PermKind kind) async {
@@ -472,19 +470,16 @@ class _SettingsScreenState extends State<SettingsScreen>
       final models = await LlmClient(settings).modelsDetailed();
       if (!mounted) return;
       final contains = models.any((model) => model.id == settings.model);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            models.isEmpty
-                ? 'Reached the provider but it listed no models.'
-                : 'Connected. ${models.length} models available'
-                    '${contains ? ', including ${modelDisplayName(models, settings.model)}' : ''}.',
-          ),
-        ),
+      _snack(
+        models.isEmpty
+            ? 'Reached the provider but it listed no models.'
+            : 'Connected. ${models.length} models available'
+                '${contains ? ', including ${modelDisplayName(models, settings.model)}' : ''}.',
+        tone: models.isEmpty ? AppSnackTone.info : AppSnackTone.success,
       );
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('$e')));
+      _snack('$e', tone: AppSnackTone.error);
     } finally {
       if (mounted) setState(() => _testing = false);
     }
@@ -560,7 +555,10 @@ class _SettingsScreenState extends State<SettingsScreen>
           .firstWhere((s) => s.id == server.id, orElse: () => server);
       await _storeMcp(fresh.copyWith(tools: tools, lastError: ''));
       if (!silent && mounted) {
-        _snack('${server.name} connected · ${tools.length} tools');
+        _snack(
+          '${server.name} connected · ${tools.length} tools',
+          tone: AppSnackTone.success,
+        );
       }
       return true;
     } catch (e) {
@@ -569,7 +567,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           .firstWhere((s) => s.id == server.id, orElse: () => server);
       await _storeMcp(fresh.copyWith(lastError: message));
       if (!silent && mounted) {
-        _snack('${server.name}: $message');
+        _snack('${server.name}: $message', tone: AppSnackTone.error);
       }
       return false;
     } finally {
@@ -657,7 +655,10 @@ class _SettingsScreenState extends State<SettingsScreen>
               if (!mounted) {
                 return;
               }
-              _snack('Google granted no usable access — nothing connected');
+              _snack(
+                'Google granted no usable access — nothing connected',
+                tone: AppSnackTone.error,
+              );
               return;
             }
           }
@@ -666,7 +667,9 @@ class _SettingsScreenState extends State<SettingsScreen>
             return;
           }
           _snack(
-              'Google sign-in failed: ${e is McpException ? e.message : e}');
+            'Google sign-in failed: ${e is McpException ? e.message : e}',
+            tone: AppSnackTone.error,
+          );
           return;
         }
       }
@@ -706,9 +709,12 @@ class _SettingsScreenState extends State<SettingsScreen>
         for (final s in _app.mcpServers)
           if (effectiveEndpoints.contains(s.endpoint)) s.tools.length,
       ].fold<int>(0, (a, b) => a + b);
-      _snack(failures == 0
-          ? 'Google connected · ${effectiveEndpoints.length} services, $toolTotal tools'
-          : 'Google connected with errors · $failures service(s) failed — see list');
+      _snack(
+        failures == 0
+            ? 'Google connected · ${effectiveEndpoints.length} services, $toolTotal tools'
+            : 'Google connected with errors · $failures service(s) failed — see list',
+        tone: failures == 0 ? AppSnackTone.success : AppSnackTone.error,
+      );
     } finally {
       if (mounted) {
         setState(() => _googleConnecting = false);
@@ -862,8 +868,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: () {
               final value = controller.text.trim();
               if (value.isEmpty) {
-                ScaffoldMessenger.of(dialog).showSnackBar(
-                  const SnackBar(content: Text('Paste the Client ID first')),
+                showAppSnackBar(
+                  dialog,
+                  'Paste the Client ID first',
+                  tone: AppSnackTone.error,
                 );
                 return;
               }
@@ -949,10 +957,13 @@ class _SettingsScreenState extends State<SettingsScreen>
       await _storeMcp(cfg);
       signedIn = true;
       if (!mounted) return;
-      _snack('${cfg.name} signed in');
+      _snack('${cfg.name} signed in', tone: AppSnackTone.success);
     } catch (e) {
       if (!mounted) return;
-      _snack('${cfg.name}: ${e is McpException ? e.message : e}');
+      _snack(
+        '${cfg.name}: ${e is McpException ? e.message : e}',
+        tone: AppSnackTone.error,
+      );
     } finally {
       if (mounted) setState(() => _mcpBusy.remove(cfg.id));
     }
@@ -1049,11 +1060,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: () {
               final endpoint = urlC.text.trim();
               if (!_mcpEndpointOk(endpoint)) {
-                ScaffoldMessenger.of(dialog).showSnackBar(
-                  const SnackBar(
-                    content: Text(
-                        'Use an https endpoint (http only for loopback/LAN)'),
-                  ),
+                showAppSnackBar(
+                  dialog,
+                  'Use an https endpoint (http only for loopback/LAN)',
+                  tone: AppSnackTone.error,
                 );
                 return;
               }
@@ -1103,7 +1113,10 @@ class _SettingsScreenState extends State<SettingsScreen>
     });
     if (saved == null || !mounted) return;
     if (!_mcpEndpointOk(saved.endpoint)) {
-      _snack('Use an https endpoint (http only for loopback/LAN)');
+      _snack(
+        'Use an https endpoint (http only for loopback/LAN)',
+        tone: AppSnackTone.error,
+      );
       return;
     }
     await _storeMcp(saved);
@@ -1172,7 +1185,10 @@ class _SettingsScreenState extends State<SettingsScreen>
                       await Device.openApp('com.termux');
                     } catch (e) {
                       if (!mounted) return;
-                      _snack('Could not open Termux: $e');
+                      _snack(
+                        'Could not open Termux: $e',
+                        tone: AppSnackTone.error,
+                      );
                     }
                   },
                   style: FilledButton.styleFrom(
@@ -1756,13 +1772,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             title: 'Memory',
             trailing: TextButton(
               onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
                 await app.setMemory(_memory.text);
                 if (!mounted) return;
                 setState(() => _memoryDirty = false);
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('Memory saved')),
-                );
+                _snack('Memory saved', tone: AppSnackTone.success);
               },
               style: TextButton.styleFrom(
                 foregroundColor: kAccent,
@@ -1849,9 +1862,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     onPressed: () async {
                       await app.clearRuntimeOverrides();
                       if (!context.mounted) return;
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text('Runtime overrides cleared')),
-                      );
+                      showAppSnackBar(context, 'Runtime overrides cleared');
                     },
                     style: TextButton.styleFrom(
                       foregroundColor: kDanger,

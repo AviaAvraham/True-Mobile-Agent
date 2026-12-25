@@ -337,4 +337,95 @@ void main() {
 
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('showAppSnackBar dismisses immediately when tapped',
+      (tester) async {
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) => TextButton(
+            onPressed: () => showAppSnackBar(
+              context,
+              'Saved successfully',
+              tone: AppSnackTone.success,
+              duration: const Duration(seconds: 10),
+            ),
+            child: const Text('Trigger'),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Trigger'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved successfully'), findsOneWidget);
+    expect(find.byIcon(Icons.close), findsOneWidget);
+
+    await tester.tap(find.text('Saved successfully'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Saved successfully'), findsNothing);
+  });
+
+  testWidgets('showAppSnackBar replaces an active notification instead of stacking',
+      (tester) async {
+    await tester.pumpWidget(
+      harness(
+        Builder(
+          builder: (context) => Column(
+            children: [
+              TextButton(
+                onPressed: () => showAppSnackBar(
+                  context,
+                  'First notice',
+                  duration: const Duration(seconds: 10),
+                ),
+                child: const Text('One'),
+              ),
+              TextButton(
+                onPressed: () => showAppSnackBar(
+                  context,
+                  'Second notice',
+                  tone: AppSnackTone.error,
+                  duration: const Duration(seconds: 10),
+                ),
+                child: const Text('Two'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('One'));
+    await tester.pumpAndSettle();
+    expect(find.text('First notice'), findsOneWidget);
+
+    await tester.tap(find.text('Two'));
+    await tester.pumpAndSettle();
+    expect(find.text('First notice'), findsNothing);
+    expect(find.text('Second notice'), findsOneWidget);
+
+    final pill = tester.widget<Material>(
+      find.ancestor(
+        of: find.text('Second notice'),
+        matching: find.byWidgetPredicate(
+          (w) =>
+              w is Material &&
+              w.color == kPanelHi &&
+              w.shape is RoundedRectangleBorder,
+        ),
+      ),
+    );
+    final shape = pill.shape! as RoundedRectangleBorder;
+    expect(shape.side.color, kDanger.withValues(alpha: 0.55));
+    final label = tester.widget<Text>(find.text('Second notice'));
+    expect(label.maxLines, 4);
+    expect(label.overflow, TextOverflow.ellipsis);
+
+    await tester.tap(find.text('Second notice'));
+    await tester.pumpAndSettle();
+    expect(find.text('Second notice'), findsNothing);
+  });
 }

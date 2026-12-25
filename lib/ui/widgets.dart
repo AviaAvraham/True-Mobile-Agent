@@ -1,6 +1,7 @@
 // Dart - lib/ui/widgets.dart - shared visual pieces
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -25,8 +26,10 @@ class MarkdownView extends StatelessWidget {
       await Device.openExternalUrl(url);
     } catch (_) {
       if (!context.mounted) return;
-      ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-        const SnackBar(content: Text('Could not open that link')),
+      showAppSnackBar(
+        context,
+        'Could not open that link',
+        tone: AppSnackTone.error,
       );
     }
   }
@@ -1170,10 +1173,206 @@ class _AppNote extends StatelessWidget {
   }
 }
 
+enum AppSnackTone {
+  info,
+  success,
+  error;
+
+  Color get dotColor => switch (this) {
+        AppSnackTone.info => kAccent,
+        AppSnackTone.success => kOk,
+        AppSnackTone.error => kDanger,
+      };
+
+  Color get borderColor => switch (this) {
+        AppSnackTone.info => kLine,
+        AppSnackTone.success => kOk.withValues(alpha: 0.45),
+        AppSnackTone.error => kDanger.withValues(alpha: 0.55),
+      };
+}
+
+OverlayEntry? _activeSnackEntry;
+
+/// Shows a floating bottom notification with a pure fade-in / fade-out that
+/// dismisses when tapped anywhere on its surface (or swiped down). Replaces
+/// any currently visible notification so rapid actions do not stack.
+void showAppSnackBar(
+  BuildContext context,
+  String message, {
+  AppSnackTone tone = AppSnackTone.info,
+  Duration duration = const Duration(seconds: 4),
+}) {
+  final overlay = Overlay.maybeOf(context, rootOverlay: true);
+  if (overlay == null) return;
+
+  final prev = _activeSnackEntry;
+  _activeSnackEntry = null;
+  if (prev != null && prev.mounted) {
+    prev.remove();
+  }
+
+  late final OverlayEntry entry;
+  void removeEntry() {
+    if (_activeSnackEntry == entry) _activeSnackEntry = null;
+    if (entry.mounted) entry.remove();
+  }
+
+  entry = OverlayEntry(
+    builder: (overlayContext) {
+      final bottom = math.max(
+            MediaQuery.viewInsetsOf(overlayContext).bottom,
+            MediaQuery.viewPaddingOf(overlayContext).bottom,
+          ) +
+          14;
+      return Positioned(
+        left: 16,
+        right: 16,
+        bottom: bottom,
+        child: _AppSnackOverlay(
+          key: ValueKey(entry),
+          message: message,
+          dotColor: tone.dotColor,
+          borderColor: tone.borderColor,
+          duration: duration,
+          onRemoved: removeEntry,
+        ),
+      );
+    },
+  );
+  _activeSnackEntry = entry;
+  overlay.insert(entry);
+}
+
+class _AppSnackOverlay extends StatefulWidget {
+  const _AppSnackOverlay({
+    super.key,
+    required this.message,
+    required this.dotColor,
+    required this.borderColor,
+    required this.duration,
+    required this.onRemoved,
+  });
+
+  final String message;
+  final Color dotColor;
+  final Color borderColor;
+  final Duration duration;
+  final VoidCallback onRemoved;
+
+  @override
+  State<_AppSnackOverlay> createState() => _AppSnackOverlayState();
+}
+
+class _AppSnackOverlayState extends State<_AppSnackOverlay>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 160),
+    reverseDuration: const Duration(milliseconds: 140),
+  );
+  late final Animation<double> _opacity = CurvedAnimation(
+    parent: _controller,
+    curve: Curves.easeOut,
+    reverseCurve: Curves.easeIn,
+  );
+  Timer? _timer;
+  bool _dismissing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.forward();
+    _timer = Timer(widget.duration, _dismiss);
+  }
+
+  void _dismiss() {
+    if (_dismissing || !mounted) return;
+    _dismissing = true;
+    _timer?.cancel();
+    _controller.reverse().whenComplete(() {
+      if (mounted) widget.onRemoved();
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(
+      opacity: _opacity,
+      child: Dismissible(
+        key: ValueKey(widget.key),
+        direction: DismissDirection.down,
+        onDismissed: (_) {
+          _timer?.cancel();
+          widget.onRemoved();
+        },
+        child: Semantics(
+          button: true,
+          liveRegion: true,
+          hint: 'Tap to dismiss',
+          child: Material(
+            color: kPanelHi,
+            elevation: 6,
+            clipBehavior: Clip.antiAlias,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+              side: BorderSide(color: widget.borderColor),
+            ),
+            child: InkWell(
+              splashFactory: NoSplash.splashFactory,
+              highlightColor: Colors.white.withValues(alpha: 0.05),
+              onTap: _dismiss,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: widget.dotColor,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        widget.message,
+                        maxLines: 4,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: kText,
+                          fontSize: 13,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    const Icon(Icons.close, size: 16, color: kDim),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 void copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
-  ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-    SnackBar(content: Text('Copied'), duration: Duration(milliseconds: 900)),
+  showAppSnackBar(
+    context,
+    'Copied',
+    duration: const Duration(milliseconds: 900),
   );
 }
 
