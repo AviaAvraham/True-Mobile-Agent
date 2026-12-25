@@ -26,8 +26,8 @@ When an item is done, delete it here and add the evidence to the work log.
 
 Code, tests and install are done; the run stopped at the Go weekly limit.
 
-- [ ] Phone proofs on the Poco: the one-call 4-step batch through `ui_do`, and the stale-ref error.
-  Broadcast prompts don't work on MIUI; use `tools/send-prompt.ps1`.
+- [ ] Phone proofs on the Poco: the one-call 4-step batch through `ui_do`, and the stale-ref error
+  (now covered by `ScreenRefsTest` in the instrumentation suite).
 - [ ] Timing: median of 5 runs.
 - [ ] Logcat check for the accessibility states.
 
@@ -49,8 +49,8 @@ Code, tests and install are done; the run stopped at the Go weekly limit.
 - [~] Stop/send control while a run is live.
 - [~] `configure_agent`: `RuntimeConfig.write` copies the map before `addAll`.
 - [~] Latency rule in the system prompt, plus `ui_find`, `ui_tap_text`, `tap_sequence`, `web_click_text`.
-- [~] Per-area UI suite: 6 of 10 cases pass; the other 4 lose text inside Flutter modal sheets on
-  MIUI (harness issue, not the app).
+- [~] Per-area UI suite: the PowerShell cases were replaced by the Kotlin instrumentation suite
+  (41 tests, `docs/testing.md`).
 
 ## Known issues
 
