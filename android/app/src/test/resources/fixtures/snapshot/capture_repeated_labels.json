@@ -1,0 +1,78 @@
+{
+  "ok": true,
+  "id": 56,
+  "package": "com.example",
+  "window": "Activity",
+  "width": 1080,
+  "height": 2400,
+  "ime": false,
+  "overlays": [],
+  "nodes": [
+    {
+      "p": "0",
+      "c": "android.widget.TextView",
+      "t": "Camera",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 128,
+      "x": ""
+    },
+    {
+      "p": "0/0",
+      "c": "android.widget.Button",
+      "t": "Allow",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 129,
+      "x": "Camera"
+    },
+    {
+      "p": "1",
+      "c": "android.widget.TextView",
+      "t": "Microphone",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 128,
+      "x": ""
+    },
+    {
+      "p": "1/0",
+      "c": "android.widget.Button",
+      "t": "Allow",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 129,
+      "x": "Microphone"
+    },
+    {
+      "p": "2/0",
+      "c": "android.widget.Button",
+      "t": "Allow",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 129,
+      "x": ""
+    },
+    {
+      "p": "3/0",
+      "c": "android.widget.Button",
+      "t": "Allow",
+      "d": "",
+      "h": "",
+      "r": "",
+      "b": [0, 0, 100, 60],
+      "f": 129,
+      "x": ""
+    }
+  ]
+}

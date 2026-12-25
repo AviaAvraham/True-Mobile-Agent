@@ -1,0 +1,19 @@
+[
+  {
+    "id": "1700000000000000",
+    "name": "morning",
+    "createdAt": 1700000000000,
+    "steps": [
+      {
+        "tool": "ui_snapshot",
+        "args": {}
+      },
+      {
+        "tool": "ui_do",
+        "args": {
+          "tap": "n3"
+        }
+      }
+    ]
+  }
+]

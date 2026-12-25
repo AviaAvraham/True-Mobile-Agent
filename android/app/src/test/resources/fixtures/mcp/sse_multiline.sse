@@ -1,0 +1,5 @@
+data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
+
+data: {"jsonrpc":"2.0","id":2,
+data: "result":{"content":[{"type":"text","text":"joined-ok"}]}}
+

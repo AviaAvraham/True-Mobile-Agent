@@ -1,0 +1,24 @@
+{
+  "prompt_tokens": 1532,
+  "completion_tokens": 5,
+  "prompt_tokens_details": {
+    "cached_tokens": 1408
+  },
+  "completion_tokens_details": {
+    "reasoning_tokens": 5
+  },
+  "cost": 0,
+  "opencode": {
+    "billing_source": "go",
+    "list_cost": 0.0002328,
+    "allowance": 0.00013968,
+    "tokens": {
+      "input": 1532,
+      "output": 5,
+      "reasoning": 5,
+      "cache_read": 1408,
+      "cache_write_5m": 0,
+      "cache_write_1h": 0
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "created": {
+    "ok": true,
+    "id": "42",
+    "calendar": "Personal"
+  },
+  "inserted": {
+    "ok": true,
+    "id": "43",
+    "calendar": "Work"
+  },
+  "deleted": {
+    "ok": true,
+    "id": "77",
+    "deleted": 1
+  }
+}

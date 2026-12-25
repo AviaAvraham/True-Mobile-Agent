@@ -1,0 +1,4 @@
+screen n42 com.whatsapp 1080x2400 window=Dialog focus=n1 ime=open truncated=false
+overlays: com.android.systemui system
+n0   Text      "Title"                                               enabled
+n1   Edit      "Query"                                id=search      focused

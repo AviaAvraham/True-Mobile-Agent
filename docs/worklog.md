@@ -1059,3 +1059,104 @@ User's uncommitted fix, synced and verified:
   `showModelSheet` for the classifier picker instead of `_ModelPicker`, and
   invalidated cached `/models` catalogs and Responses-API routing ids on
   provider/base URL/API key changes.
+
+## Dart → Kotlin cutover (2026-12-25)
+
+- Phase 10 cutover: the migration branch became `master`. Removed the Flutter/Dart tree
+  (`lib/`, `test/`, `integration_test/`, `pubspec.*`, `.metadata`,
+  `analysis_options.yaml`) and the old PowerShell black-box harness
+  (`tools/ui-tests.ps1`, `ui-suite.ps1`, `ui-cases/`, `overlay-proof.ps1`,
+  `perm-rows-proof.ps1`, `send-prompt.ps1`); kept `tools/grant-permissions.ps1`.
+  Promoted `.github/workflows/migration-ci.yml` to `.github/workflows/ci.yml`
+  (runs on `master`, strict by default via `E2E_STRICT` || `true`).
+  README, `docs/testing.md`, `docs/collaboration.md`, `PUBLISHING.md`,
+  `PORTING-IOS.md`, TODO and the GitHub templates now describe the Kotlin app.
+- Verification (2026-12-25): phone Poco X3 Pro (Android 13/MIUI 13, real
+  accessibility service) ran the full instrumentation suite: `OK (42 tests)`,
+  `Time: 220.521` (41 dots; the not-granted calendar copy test assumption-skips
+  because calendar permissions are granted). GitHub Actions run `51776398604`
+  on commit `ab6704d`, `E2E_STRICT=true`: `unit` (755 tests + lint) and `build`
+  green; API 28 smoke 3/3; API 33 and API 34 full suite 42 tests, 0 failures,
+  3 assumption skips (1 calendar not-granted + 2 Termux on the emulator).
+- Flake fixes that made those gates green: touch clicks wait for stable node
+  bounds (IME moves the composer); scripted-turn tests gate the fake LLM with
+  latches instead of wall-clock holds; emulator CI enables a hardware keyboard
+  and keeps the soft IME closed (headless swiftshader stalls the IME insets
+  animation for 10–40 s); `A11yService.captureUi` needs two stable samples
+  180 ms apart; `ui_do` re-samples a mid-transition a11y tree before declaring
+  a ref stale; harness waits default to 30 s; `E2E_STRICT` defaults to true in
+  the workflow.
+
+## Cutover follow-ups (2026-12-25)
+
+- **LTR-only UI:** the Compose port inherited the phone's Hebrew RTL layout
+  (Flutter had defaulted to LTR), mirroring the main screen, top bar, composer
+  and Settings menus. `AppTheme` now pins `LocalLayoutDirection.Ltr`,
+  `AndroidManifest` sets `android:supportsRtl="false"`, `Drawer` is LTR-only,
+  and the top-bar hamburger (`Open navigation menu`) that Flutter's `Scaffold`
+  added automatically is back. RTL branches removed from Drawer/Message/Attach/
+  Composer tests; `AppThemeTest` pins LTR. No locale is forced.
+- **Wedge fix:** MIUI wedged `Binding services` when the app toggled the
+  accessibility setting while the service was still binding (launch `refresh()`
+  repaired immediately because `lastRepairMs` started at 0). `AppState` now
+  repairs only after ≥20 s of continuous disconnect (explicit repair ≥10 s),
+  `PlatformFacade.fixAccessibility()` returns early when connected, and
+  `tools/grant-permissions.ps1` waits for in-flight binds, skips the toggle
+  when already bound, and never toggles while `Binding services` is non-empty.
+  Verified: install + launch kept `Bound services` present / `Binding services`
+  empty for 8 s.
+- **Tests:** removed the redundant `CalendarE2eTest` not-granted copy case
+  (unit-tested in `CalendarToolsTest`/`PlatformFacadeTest`; it always skipped
+  on provisioned devices) → suite is 41 tests; phone `OK (41 tests)`,
+  `Time: 217.273`. Targeted phone E2E after the LTR fix: `DrawerE2eTest`,
+  `ComposerE2eTest`, `AttachE2eTest` → `OK (8 tests)`, 31 s.
+- **Baked key:** gitignored `android/secrets.properties` (BuildConfig) holds
+  the OpenCode Go key with `deepseek-v4.1-flash` and no fallbacks;
+  `LiveProviderSmokeTest` passed (`pong`). Golden fixtures are forced LF in
+  `.gitattributes` so Windows checkouts don't break `SnapshotTest`/
+  `PersistenceTest`.
+- **Drawer drag:** `AppDrawerLayout`'s `SideEffect` reset `offset` to 0 on
+  every recomposition while dragging (flicker / swipe not opening). It now
+  only syncs width and open state; phone `DrawerE2eTest` passes. Drag reads
+  `offset` in `graphicsLayer` draw lambdas (no chat recomposition per frame),
+  catches up the touch-slop distance so the sheet stays under the finger, and
+  settles with a 220 ms tween on release/scrim tap.
+- **Upstream `f573e73` port:** Settings → Model drops Model, Fallback models,
+  Temperature and Max tokens; provider switch sets the preset model; saving
+  clears legacy temperature/maxTokens/fallbackModels; classifier picker reuses
+  `ModelSheet` (`title`/`selectedId`/`showEffort`/`onSelect`, no effort menu or
+  recents write); `AppState` invalidates the catalog and Responses routing ids
+  on provider/base URL/key changes with generation-guarded loads; default
+  fallback models are empty; agent output-limit copy updated. Unit suite:
+  753 tests, 1 skipped (live provider), 0 failures.
+- **Test harness / device state:** `AppHarness.close()` restores the device's
+  original settings after each test, so an instrumentation run no longer leaves
+  the app on the fake provider/key/model (`fake-key`/`fake-model`/loopback URL).
+  `seedSettings()` captures the original settings even when a test skips
+  `prepareChat()`; `ScriptedChatE2eTest` restores settings and clears its
+  endpoint override in teardown. `grant-permissions.ps1` bound check fixed:
+  `Bound services:\{\S` matched the empty `{}`; it now requires a non-empty
+  bound list before skipping the toggle, and preserves other enabled
+  accessibility services when toggling.
+- **Review fixes:** `AppState.updateSettings` invalidates the Responses cache,
+  catalog and generation synchronously before awaiting the DataStore save;
+  explicit `repairScreenControl` throttles at 15 s and never toggles during a
+  live run; Test connection fetches `/models` with `cacheResponses=false`;
+  settings writes from `persistNow()` use the app scope so Back cannot cancel
+  the save. Drawer gesture runs in `PointerEventPass.Initial` and bails on
+  consumed changes (no simultaneous scroll + drawer), interrupted settle snaps
+  to a consistent state, and pointer loss settles. `PendingConfirm` carries an
+  id so the dialog's `answered` guard resets for back-to-back confirmations.
+  Catalog assignment and Responses cache update happen under `catalogLock`.
+- **SubQ review fixes:** `refresh()` never toggles accessibility automatically
+  (explicit repair only, 15 s throttle, never during a run; disconnect timer
+  resets on resume); `grant-permissions.ps1` matches the bound service label
+  and handles an empty off-list under PowerShell 5.1; `ChatScreen` stays
+  mounted under Settings/Usage/Browser so composer drafts/attachments survive
+  (back handlers disabled while inactive); Settings Usage button flushes the
+  autosave; Setup/ModelSheet/Settings fire-and-forget writes use the app scope;
+  `secrets.dart` strings updated to the build-time key; drawer BackHandler
+  yields to the drawer while open and scrim/settle share one cancellable job;
+  `ModelRow` exposes selected semantics; lint back to the 2 pre-existing
+  `MissingPermission` errors; docs test counts corrected (753 unit / 41 E2E).
+
