@@ -3,10 +3,11 @@
 An AI agent that runs **on your Android phone** and does things with it: browses your files,
 looks at your images, and drives the screen of other apps through the accessibility service.
 
-Bring your own model. Any OpenAI-compatible endpoint works: OpenRouter, OpenAI, Groq,
-Together, DeepSeek, a local server on your LAN.
+Bring your own model. Any OpenAI-compatible endpoint works: OpenCode Go, OpenRouter, OpenAI,
+Groq, Gemini, or a local server on your LAN.
 
-Flutter/Dart UI and agent core, Kotlin for the platform bridge.
+Kotlin + Jetpack Compose Android app (single `:app` module); Kotlin coroutines/Flow,
+kotlinx.serialization, OkHttp, DataStore, AndroidX WebView.
 
 ---
 
@@ -16,9 +17,9 @@ Flutter/Dart UI and agent core, Kotlin for the platform bridge.
 | --- | --- |
 | Files | `list_dir`, `read_file`, `write_file`, `make_dir`, `delete_path`, `move_path`, `stat_path`, `search_files`, `grep_files` |
 | Media | `list_media`, `view_image` (sends the pixels to a vision model), `screenshot` |
-| Web | `fetch_url` (text), `web_open` / `web_snapshot` / `web_click` / `web_type` / `web_eval` / `web_close` (agent-owned hidden WebView, own cookies), `open_url` (the user's browser as a Custom Tab) |
-| Screen | `screen_ui` (accessibility tree with exact bounds), `tap`, `long_press`, `swipe`, `type_text`, `press`, `open_app`, `list_apps` |
-| System | `clipboard`, `device_info`, `wait`, `run_command` (Termux, headless), `remember` / `forget` (durable memory), `add_routine` / `list_routines` / `remove_routine`, `save_macro` / `run_macro` / `list_macros` / `delete_macro`, `configure_agent` (prompt, model, accent), `build_apk` + `install_apk`, `check_updates` / `install_update`, `refresh_pack` / `pack_status` |
+| Web | `fetch_url` (text), `web_open` / `web_snapshot` / `web_click_text` / `web_click` / `web_type` / `web_eval` / `web_close` (agent-owned hidden WebView, own cookies), `open_url` (the user's browser as a Custom Tab) |
+| Screen | `screen_ui` (accessibility tree with exact bounds), `ui_snapshot` / `ui_find` / `ui_tap_text` / `ui_scroll_to` / `ui_wait_for` / `ui_hash` / `ui_do` / `tap_sequence` / `ui_dump`, `start_screen_control` / `stop_screen_control` / `drive_screen_control`, `tap`, `long_press`, `swipe`, `type_text`, `press`, `open_app`, `list_apps` |
+| System | `clipboard`, `device_info`, `wait`, `run_command` (Termux, headless), `remember` / `forget` (durable memory), `add_routine` / `list_routines` / `remove_routine`, `save_macro` / `run_macro` / `list_macros` / `delete_macro`, `calendar`, `self_test`, `build_apk` + `install_apk`, `use_mcp` + dynamic `mcp_*` tools for configured MCP servers |
 
 Destructive tools (delete, overwrite, move) ask you first unless you turn that off in Settings.
 
@@ -26,19 +27,24 @@ Destructive tools (delete, overwrite, move) ask you first unless you turn that o
 
 ## Build
 
-Requires Flutter 3.27+ and the Android SDK.
+Requires JDK 17 and the Android SDK (compile/target 34, minSdk 26).
 
 ```powershell
-flutter pub get
-flutter build apk --release --target-platform android-arm64
-adb install -r build\app\outputs\flutter-apk\app-release.apk
+cd android
+.\gradlew.bat assembleDebug
+adb install -r -t app\build\outputs\apk\debug\app-debug.apk
 ```
 
-Debug build for development:
+Release build (R8 shrinking + resource shrinking; signed with the debug key out of the box, so it
+builds but is not distributable):
 
 ```powershell
-flutter run -d <device-id>            # hot reload with r, hot restart with R
+.\gradlew.bat assembleRelease
+adb install -r -t app\build\outputs\apk\release\app-release.apk
 ```
+
+There is no hot reload: UI/tool code changes need a rebuild and install. Runtime settings and
+`agent-config.json` apply without reinstalling.
 
 ## Install and permissions without touching the phone UI
 
@@ -59,31 +65,38 @@ adb shell appops get com.mobileagent MANAGE_EXTERNAL_STORAGE
 adb shell dumpsys accessibility | Select-String "Bound services"
 ```
 
-Or run `.\tools\grant-permissions.ps1` — it does all of the above and prints the state.
-**Re-run it after every install/update**: MIUI drops accessibility when the package is
-replaced, and that is the one prompt you cannot answer remotely.
+Or run `.\tools\grant-permissions.ps1 -Serial <serial>` — it grants the full permission set
+(media/audio/storage, calendar, location, microphone, notifications, Termux `RUN_COMMAND`,
+`WRITE_SECURE_SETTINGS`), toggles the accessibility service so it rebinds, and prints the state.
+**Re-run it after every install/update**: MIUI drops accessibility when the package is replaced,
+and that is the one prompt you cannot answer remotely. Never force-stop the app while
+`dumpsys accessibility` shows a non-empty `Binding services`: MIUI leaves the binding stuck until
+the phone reboots.
 
 ## Configure the model
 
 Default is **OpenCode Go** — a subscription key from opencode.ai works like any OpenAI-compatible
 provider, and the app sends `x-opencode-session` so a conversation stays on one route. Switch
-providers with the chips at the top of Settings: OpenCode Go, OpenRouter, OpenAI, Groq, Gemini,
-or any custom base URL. Keys are kept per provider, so switching back does not mean retyping.
+providers with the chips in Settings: OpenCode Go, OpenRouter, OpenAI, Groq, Gemini, or any custom
+base URL. Keys are kept per provider and stored encrypted at rest with an Android Keystore key
+(AES-GCM, `mobileagent_prefs_v1`) in the app's DataStore preferences, so switching back does not
+mean retyping.
 
-Build-time preset in `lib/core/secrets.dart` (gitignored):
+Optional build-time preset (gitignored `android/secrets.properties` or environment variables with
+the same names):
 
-```dart
-const String kApiKey = 'oc_sk_...';
-const String kBaseUrl = 'https://opencode.ai/inference/go/openai/v1';
-const String kModel = 'qwen3.8-flash';        // vision + tools
-const bool kModelSeesImages = true;
-const int kMaxTokens = 0;                      // 0 = provider default
-const List<String> kFallbackModels = ['glm-5.3-flash', 'mimo-v2.6-flash'];
+```properties
+MOBILEAGENT_API_KEY=oc_sk_...
+MOBILEAGENT_BASE_URL=https://opencode.ai/inference/go/openai/v1
+MOBILEAGENT_MODEL=qwen3.8-flash
+MOBILEAGENT_MODEL_SEES_IMAGES=true
+MOBILEAGENT_MAX_TOKENS=0
+MOBILEAGENT_FALLBACK_MODELS=glm-5.3-flash,mimo-v2.6-flash
 ```
 
-Fallbacks are tried only on 429/5xx and only before any token streamed. `kModelSeesImages: false`
-switches `view_image` and `screenshot` off with a clear message instead of sending pixels to a
-text-only model.
+Fallbacks are tried on 429/5xx and only before any token streamed. With
+`MOBILEAGENT_MODEL_SEES_IMAGES=false` (or the vision flag off) the prompt tells the model the
+model is text-only and `screenshot` / `view_image` are refused with a clear message.
 
 ### Notes from testing
 
@@ -99,41 +112,33 @@ text-only model.
 - Vision needs a multimodal model. With a text-only model the file and UI-tree tools still work,
   which covers most phone tasks.
 
-## Fast iteration
+## Runtime overrides (`agent-config.json`)
 
-Two separate things:
+The app reads `agent-config.json` from its files directory
+(`/data/data/com.mobileagent/files/agent-config.json`) before each message and merges the
+whitelisted keys over saved settings: `systemPrompt`, `model`, `baseUrl`, `maxSteps`,
+`temperature`, `maxTokens`, `stream`, `vision`. It can be written by hand or via adb on a debug
+build:
 
-**Your dev loop.** `flutter run` gives Flutter hot reload: edit Dart, press `r`, see it on the
-phone in about a second. Nothing is recompiled for Android; only the Dart kernel is swapped.
-
-**The agent patching itself.** `configure_agent` writes `agent-config.json` into the app's
-support directory (`/data/data/com.mobileagent/files/agent-config.json` on a debug build, visible
-with `adb shell run-as com.mobileagent cat files/agent-config.json`). The next message merges it
-over the saved settings: system prompt, model, step limit, vision flag.
-Same file can be written by hand or by adb:
-
-```json
-{ "systemPrompt": "Always answer in Hebrew.", "maxSteps": 12 }
+```powershell
+adb shell "run-as com.mobileagent sh -c 'cat > files/agent-config.json'"  # debug build: paste the JSON, Ctrl-Z
+adb shell run-as com.mobileagent cat files/agent-config.json               # read it back
 ```
 
-Settings survive. **Compiled code does not.** The APK holds AOT-compiled Dart, so the agent cannot
-edit its own UI or tools and see the change live; that needs a rebuild and an install. One thing does
-update without one:
-
-- `configure_agent` writes prompt, model, step limit and accent, applied from the next message.
-
-What it *can* change about its appearance through `configure_agent` is the accent colour:
-
 ```json
-{ "accent": "#6EE7A0" }
+{ "systemPrompt": "Always answer in Hebrew.", "maxSteps": 12, "accent": "#6EE7A0" }
 ```
+
+`accent` overrides the accent colour (`#RRGGBB`). Security-critical flags (`allowWrites`,
+`confirmDestructive`, `permissionMode`, ...) are never read from that file. Compiled Kotlin/DEX
+changes still need a rebuild and install.
 
 ## Memory
 
-`~/.local/share/...` no — on device it lives in the app's files directory as `memory.md`. The agent
-writes to it with `remember`, removes lines with `forget`, and the whole file is injected into the
-system prompt of every session. Settings has a Memory card to read, edit or wipe it. Capped at
-12 000 characters; new notes push out the oldest lines rather than being truncated.
+On device it lives in the app's files directory as `memory.md`. The agent writes to it with
+`remember`, removes lines with `forget`, and the whole file is injected into the system prompt of
+every session. Settings has a Memory card to read, edit or wipe it. Capped at 12 000 characters;
+new notes push out the oldest lines rather than being truncated.
 
 ## Building APKs on the phone
 
@@ -164,52 +169,69 @@ With it the agent gets `python3`, `pip`, `git`, `clang`, `ffmpeg`, `sqlite3`, `a
 `apksigner`. Without it, the tool answers with instructions and the agent falls back to JavaScript
 (`web_eval`) when the job allows. Building APKs on the phone is deliberately limited to
 framework-only projects; `aapt2`/`zipalign` are absent, so AndroidX and Gradle builds stay on a
-desktop. `install_apk` always needs a user tap; `install_update` is the signature-checked path, and
-only a rooted phone installs without the system dialog.
+desktop. `install_apk` always hands the APK to the system installer, which needs a user tap.
 
 ## How it is put together
 
 ```
-lib/
-  core/       agent loop, LLM client (SSE + tool calls), tools, prompts, storage, settings
-  state/      AppState: one ChangeNotifier, no dependencies
-  ui/         chat, settings, setup, theme
 android/app/src/main/kotlin/com/mobileagent/
-  MainActivity.kt     method channel "mobileagent/device"
-  DeviceBridge.kt     every native call, capability flags
-  A11yService.kt      UI tree, gestures, text input, screenshots
-  ImageOps.kt         decode, downscale, base64
-  AgentRunService.kt  foreground service so long runs survive the screen turning off
+  model/      JSON models, Settings, ProviderPreset, RuntimeConfig, Secrets, usage
+  storage/    DataStore settings (Keystore-encrypted), thread/memory/macro/routine files, agent-config.json
+  llm/        OkHttp LLM client: chat completions, SSE, Responses API, models catalog
+  agent/      Agent loop, RunController, AppState, snapshot parsing/ref resolution, permissions
+  tools/      the 59 built-ins (file/media/shell/memory/macros/routines/calendar/web/screen) + MCP tools
+  mcp/        MCP presets, Streamable HTTP client, OAuth (PKCE), encrypted server store
+  platform/   PlatformFacade, accessibility/overlay/screen backends, WebView + cookies, speech,
+              calendar, Termux, notifications, clipboard, image ops
+  app/        MobileAgentApp, AppContainer, AppEvents, foreground/accessibility services
+  ui/         Compose screens (chat, composer, model sheet, permissions, settings, setup, browser,
+              usage), theme, markdown, widgets
+android/app/src/test/         JVM/Robolectric unit + widget tests (755)
+android/app/src/sharedTest/   FakeLlmServer shared by JVM and instrumented tests
+android/app/src/androidTest/  instrumentation E2E suite (42 tests)
+tools/ci/                     emulator prepare + lane runner scripts
+tools/grant-permissions.ps1   adb permission + accessibility setup
 ```
 
-The Dart side never checks `Platform.isAndroid`. It asks the bridge for `capabilities` and hides
-tools the platform cannot honour, so a second bridge (iOS) is additive. See `PORTING-IOS.md`.
+Platform features sit behind `PlatformFacade` (capabilities + typed suspend calls) and
+`AppEvents`; `buildTools` filters tools by capability, so unimplemented platform features hide
+their tools rather than failing at call time. See `PORTING-IOS.md` for what a non-Android port
+would mean.
 
 ## Verified on device
 
-Tested on a Poco X3 Pro, Android 13 (API 33), 1080×2400, with `qwen/qwen3.8-27b` on Groq:
+Tested on a Poco X3 Pro, Android 13 (API 33), MIUI 13 (1080×2400) and across the emulator CI
+matrix (API 33/34 full suite, API 28 smoke):
 
-- `open_app` resolved the system Settings (an exact label match wins over a third-party
-  app also called "Settings") and launched it.
-- `screen_ui` returned the accessibility tree with bounds; the model described the screen accurately.
-- `type_text` put a Hebrew query into the Settings search field.
-- `tap` / `long_press` dispatch gestures and wait for the completion callback before returning.
-- `write_file` created `/storage/emulated/0/agent-test.txt` behind the in-app confirmation dialog.
-- Threads persist across app restarts and reinstalls, and a stop mid-run leaves a repairable history.
+- The full instrumentation suite (41 tests across 18 classes) reports `OK (41 tests)` on the
+  phone with the real accessibility service: app flows, overlay bar lifecycle, real screen
+  refs/`ui_do` batches, calendar, Termux background commands, and scripted LLM turns via the
+  in-process fake server. The calendar not-granted copy path is unit-tested; the E2E
+  assumption gates skip when a precondition is absent (e.g. Termux is absent on emulators).
+- Emulator CI (API 33/34): 41 tests run, 0 failures; the 2 Termux tests assumption-skip because
+  Termux is absent there. API 28 lane runs the 3 core smoke tests.
 
 ## Tests
 
 ```powershell
-flutter analyze
-flutter test
+cd android
+.\gradlew.bat testDebugUnitTest lintDebug
 ```
 
 Covers the SSE delta accumulator, tool-call assembly, wire format, path resolution, wire repair,
-settings round-trip, runtime-override parsing, and the capability-based tool filter.
+settings round-trip, runtime-override parsing, the capability-based tool filter, Compose screens
+and the agent loop. `lintDebug` reports two pre-existing `MissingPermission` errors in
+`PlatformFacade.kt` under `abortOnError = false`; the build does not fail on them.
+
+Instrumentation E2E (device/emulator), emulator CI lanes and the mandatory physical-phone run are
+documented in `docs/testing.md`. CI is `.github/workflows/ci.yml` (unit/lint, APKs, emulator
+matrix on `master`).
 
 ## Security
 
-- Keys live in `lib/core/secrets.dart` (gitignored) or in app-private preferences.
+- Keys entered in Settings are stored encrypted at rest with an Android Keystore key; an optional
+  build-time preset lives in gitignored `android/secrets.properties` (or environment variables) and
+  is compiled into the APK automatically. Never commit it.
 - Nothing is proxied: the app talks straight to the provider you configure.
 - Anything compiled into an APK can be extracted. Read `PUBLISHING.md` before sharing a build.
 - The agent can read every file you can and act on screen. That is the point, but it is also the
