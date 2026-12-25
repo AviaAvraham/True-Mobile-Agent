@@ -1,0 +1,30 @@
+{
+  "provider": "openrouter",
+  "baseUrl": "https://example.test/v1",
+  "apiKey": "sk-test",
+  "model": "vendor/model-a",
+  "temperature": 0.7,
+  "maxTokens": 2048,
+  "maxSteps": 25,
+  "stream": false,
+  "allowWrites": false,
+  "confirmDestructive": false,
+  "permissionMode": "auto",
+  "autoApproveShell": false,
+  "classifierModel": "classifier/model",
+  "showToolDetails": true,
+  "vision": false,
+  "onboarded": true,
+  "systemPrompt": "be brief",
+  "fallbackModels": ["vendor/model-b"],
+  "keys": {
+    "openrouter": "sk-stored",
+    "opencode": "sk-old"
+  },
+  "recentModels": ["vendor/model-a", "vendor/model-b"],
+  "favoriteModels": ["vendor/model-b"],
+  "effortByModel": {
+    "vendor/model-a": "high"
+  },
+  "responsesModels": []
+}

@@ -1,0 +1,10 @@
+[
+  {
+    "id": "r1",
+    "name": "morning brief",
+    "hour": 7,
+    "minute": 30,
+    "prompt": "summarize notifications",
+    "daily": true
+  }
+]

@@ -1,7 +1,27 @@
--keep class io.flutter.** { *; }
+# Keep the native bridge, services and receivers reached from the manifest.
 -keep class com.mobileagent.** { *; }
--dontwarn io.flutter.embedding.**
 
-# Flutter references Play Core for deferred components. This build does not
-# bundle it (no Play split installs), so R8 has no class to resolve.
--dontwarn com.google.android.play.core.**
+# kotlinx.serialization keeps generated serializers and Companion members.
+-keepattributes *Annotation*, InnerClasses
+-dontnote kotlinx.serialization.**
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class kotlinx.serialization.json.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class com.mobileagent.**$$serializer { *; }
+-keepclassmembers class com.mobileagent.** {
+    *** Companion;
+}
+-keepclasseswithmembers class com.mobileagent.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keepclassmembers enum * {
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+
+# OkHttp optional platform integrations not bundled on Android.
+-dontwarn okhttp3.**
+-dontwarn okio.**
