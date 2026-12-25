@@ -26,10 +26,10 @@ class MarkdownView extends StatelessWidget {
       await Device.openExternalUrl(url);
     } catch (_) {
       if (!context.mounted) return;
-      showAppSnackBar(
+      showAppNotice(
         context,
         'Could not open that link',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     }
   }
@@ -1173,47 +1173,55 @@ class _AppNote extends StatelessWidget {
   }
 }
 
-enum AppSnackTone {
+enum AppNoticeTone {
   info,
   success,
   error;
 
   Color get dotColor => switch (this) {
-        AppSnackTone.info => kAccent,
-        AppSnackTone.success => kOk,
-        AppSnackTone.error => kDanger,
+        AppNoticeTone.info => kAccent,
+        AppNoticeTone.success => kOk,
+        AppNoticeTone.error => kDanger,
       };
 
   Color get borderColor => switch (this) {
-        AppSnackTone.info => kLine,
-        AppSnackTone.success => kOk.withValues(alpha: 0.45),
-        AppSnackTone.error => kDanger.withValues(alpha: 0.55),
+        AppNoticeTone.info => kLine,
+        AppNoticeTone.success => kOk.withValues(alpha: 0.45),
+        AppNoticeTone.error => kDanger.withValues(alpha: 0.55),
+      };
+
+  Duration get defaultDuration => switch (this) {
+        AppNoticeTone.error => const Duration(seconds: 6),
+        AppNoticeTone.info || AppNoticeTone.success => const Duration(seconds: 4),
       };
 }
 
-OverlayEntry? _activeSnackEntry;
+OverlayEntry? _activeNoticeEntry;
 
-/// Shows a floating bottom notification with a pure fade-in / fade-out that
-/// dismisses when tapped anywhere on its surface (or swiped down). Replaces
-/// any currently visible notification so rapid actions do not stack.
-void showAppSnackBar(
+/// Shows a floating bottom notification that dismisses when tapped anywhere
+/// on its surface (or swiped down), replacing any currently visible notice.
+///
+/// Uses the root [Overlay] rather than [ScaffoldMessenger.showSnackBar] so
+/// notices animate with a pure fade (Material 3 floating SnackBars hardcode a
+/// bottom-to-top height reveal) and render above open dialogs during validation.
+void showAppNotice(
   BuildContext context,
   String message, {
-  AppSnackTone tone = AppSnackTone.info,
-  Duration duration = const Duration(seconds: 4),
+  AppNoticeTone tone = AppNoticeTone.info,
+  Duration? duration,
 }) {
   final overlay = Overlay.maybeOf(context, rootOverlay: true);
   if (overlay == null) return;
 
-  final prev = _activeSnackEntry;
-  _activeSnackEntry = null;
+  final prev = _activeNoticeEntry;
+  _activeNoticeEntry = null;
   if (prev != null && prev.mounted) {
     prev.remove();
   }
 
   late final OverlayEntry entry;
   void removeEntry() {
-    if (_activeSnackEntry == entry) _activeSnackEntry = null;
+    if (_activeNoticeEntry == entry) _activeNoticeEntry = null;
     if (entry.mounted) entry.remove();
   }
 
@@ -1228,43 +1236,41 @@ void showAppSnackBar(
         left: 16,
         right: 16,
         bottom: bottom,
-        child: _AppSnackOverlay(
+        child: _AppNoticeOverlay(
           key: ValueKey(entry),
           message: message,
-          dotColor: tone.dotColor,
-          borderColor: tone.borderColor,
-          duration: duration,
+          tone: tone,
+          duration: duration ?? tone.defaultDuration,
           onRemoved: removeEntry,
         ),
       );
     },
   );
-  _activeSnackEntry = entry;
+  _activeNoticeEntry = entry;
   overlay.insert(entry);
 }
 
-class _AppSnackOverlay extends StatefulWidget {
-  const _AppSnackOverlay({
+class _AppNoticeOverlay extends StatefulWidget {
+  const _AppNoticeOverlay({
     super.key,
     required this.message,
-    required this.dotColor,
-    required this.borderColor,
+    required this.tone,
     required this.duration,
     required this.onRemoved,
   });
 
   final String message;
-  final Color dotColor;
-  final Color borderColor;
+  final AppNoticeTone tone;
   final Duration duration;
   final VoidCallback onRemoved;
 
   @override
-  State<_AppSnackOverlay> createState() => _AppSnackOverlayState();
+  State<_AppNoticeOverlay> createState() => _AppNoticeOverlayState();
 }
 
-class _AppSnackOverlayState extends State<_AppSnackOverlay>
+class _AppNoticeOverlayState extends State<_AppNoticeOverlay>
     with SingleTickerProviderStateMixin {
+  final Key _dismissKey = UniqueKey();
   late final AnimationController _controller = AnimationController(
     vsync: this,
     duration: const Duration(milliseconds: 160),
@@ -1306,7 +1312,7 @@ class _AppSnackOverlayState extends State<_AppSnackOverlay>
     return FadeTransition(
       opacity: _opacity,
       child: Dismissible(
-        key: ValueKey(widget.key),
+        key: _dismissKey,
         direction: DismissDirection.down,
         onDismissed: (_) {
           _timer?.cancel();
@@ -1322,7 +1328,7 @@ class _AppSnackOverlayState extends State<_AppSnackOverlay>
             clipBehavior: Clip.antiAlias,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
-              side: BorderSide(color: widget.borderColor),
+              side: BorderSide(color: widget.tone.borderColor),
             ),
             child: InkWell(
               splashFactory: NoSplash.splashFactory,
@@ -1337,7 +1343,7 @@ class _AppSnackOverlayState extends State<_AppSnackOverlay>
                       width: 8,
                       height: 8,
                       decoration: BoxDecoration(
-                        color: widget.dotColor,
+                        color: widget.tone.dotColor,
                         shape: BoxShape.circle,
                       ),
                     ),
@@ -1369,7 +1375,7 @@ class _AppSnackOverlayState extends State<_AppSnackOverlay>
 
 void copyText(BuildContext context, String text) {
   Clipboard.setData(ClipboardData(text: text));
-  showAppSnackBar(
+  showAppNotice(
     context,
     'Copied',
     duration: const Duration(milliseconds: 900),

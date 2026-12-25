@@ -354,7 +354,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     _disarmWatchers();
     await _app.refresh();
     if (!mounted) return;
-    _snack('${kind.label} granted', tone: AppSnackTone.success);
+    _snack('${kind.label} granted', tone: AppNoticeTone.success);
   }
 
   /// The user came back without the permission: refresh the row and end in
@@ -373,9 +373,9 @@ class _SettingsScreenState extends State<SettingsScreen>
     _app.permStateHook = null;
   }
 
-  void _snack(String text, {AppSnackTone tone = AppSnackTone.info}) {
+  void _snack(String text, {AppNoticeTone tone = AppNoticeTone.info}) {
     if (!mounted) return;
-    showAppSnackBar(context, text, tone: tone);
+    showAppNotice(context, text, tone: tone);
   }
 
   Future<void> _showExplainSheet(PermKind kind) async {
@@ -475,11 +475,11 @@ class _SettingsScreenState extends State<SettingsScreen>
             ? 'Reached the provider but it listed no models.'
             : 'Connected. ${models.length} models available'
                 '${contains ? ', including ${modelDisplayName(models, settings.model)}' : ''}.',
-        tone: models.isEmpty ? AppSnackTone.info : AppSnackTone.success,
+        tone: models.isEmpty ? AppNoticeTone.info : AppNoticeTone.success,
       );
     } catch (e) {
       if (!mounted) return;
-      _snack('$e', tone: AppSnackTone.error);
+      _snack('$e', tone: AppNoticeTone.error);
     } finally {
       if (mounted) setState(() => _testing = false);
     }
@@ -557,7 +557,7 @@ class _SettingsScreenState extends State<SettingsScreen>
       if (!silent && mounted) {
         _snack(
           '${server.name} connected · ${tools.length} tools',
-          tone: AppSnackTone.success,
+          tone: AppNoticeTone.success,
         );
       }
       return true;
@@ -567,7 +567,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           .firstWhere((s) => s.id == server.id, orElse: () => server);
       await _storeMcp(fresh.copyWith(lastError: message));
       if (!silent && mounted) {
-        _snack('${server.name}: $message', tone: AppSnackTone.error);
+        _snack('${server.name}: $message', tone: AppNoticeTone.error);
       }
       return false;
     } finally {
@@ -657,7 +657,7 @@ class _SettingsScreenState extends State<SettingsScreen>
               }
               _snack(
                 'Google granted no usable access — nothing connected',
-                tone: AppSnackTone.error,
+                tone: AppNoticeTone.error,
               );
               return;
             }
@@ -668,7 +668,7 @@ class _SettingsScreenState extends State<SettingsScreen>
           }
           _snack(
             'Google sign-in failed: ${e is McpException ? e.message : e}',
-            tone: AppSnackTone.error,
+            tone: AppNoticeTone.error,
           );
           return;
         }
@@ -713,7 +713,7 @@ class _SettingsScreenState extends State<SettingsScreen>
         failures == 0
             ? 'Google connected · ${effectiveEndpoints.length} services, $toolTotal tools'
             : 'Google connected with errors · $failures service(s) failed — see list',
-        tone: failures == 0 ? AppSnackTone.success : AppSnackTone.error,
+        tone: failures == 0 ? AppNoticeTone.success : AppNoticeTone.error,
       );
     } finally {
       if (mounted) {
@@ -868,10 +868,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: () {
               final value = controller.text.trim();
               if (value.isEmpty) {
-                showAppSnackBar(
+                showAppNotice(
                   dialog,
                   'Paste the Client ID first',
-                  tone: AppSnackTone.error,
+                  tone: AppNoticeTone.error,
                 );
                 return;
               }
@@ -957,12 +957,12 @@ class _SettingsScreenState extends State<SettingsScreen>
       await _storeMcp(cfg);
       signedIn = true;
       if (!mounted) return;
-      _snack('${cfg.name} signed in', tone: AppSnackTone.success);
+      _snack('${cfg.name} signed in', tone: AppNoticeTone.success);
     } catch (e) {
       if (!mounted) return;
       _snack(
         '${cfg.name}: ${e is McpException ? e.message : e}',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _mcpBusy.remove(cfg.id));
@@ -1060,10 +1060,10 @@ class _SettingsScreenState extends State<SettingsScreen>
             onPressed: () {
               final endpoint = urlC.text.trim();
               if (!_mcpEndpointOk(endpoint)) {
-                showAppSnackBar(
+                showAppNotice(
                   dialog,
                   'Use an https endpoint (http only for loopback/LAN)',
-                  tone: AppSnackTone.error,
+                  tone: AppNoticeTone.error,
                 );
                 return;
               }
@@ -1115,7 +1115,7 @@ class _SettingsScreenState extends State<SettingsScreen>
     if (!_mcpEndpointOk(saved.endpoint)) {
       _snack(
         'Use an https endpoint (http only for loopback/LAN)',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
       return;
     }
@@ -1187,7 +1187,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                       if (!mounted) return;
                       _snack(
                         'Could not open Termux: $e',
-                        tone: AppSnackTone.error,
+                        tone: AppNoticeTone.error,
                       );
                     }
                   },
@@ -1775,7 +1775,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                 await app.setMemory(_memory.text);
                 if (!mounted) return;
                 setState(() => _memoryDirty = false);
-                _snack('Memory saved', tone: AppSnackTone.success);
+                _snack('Memory saved', tone: AppNoticeTone.success);
               },
               style: TextButton.styleFrom(
                 foregroundColor: kAccent,
@@ -1862,7 +1862,7 @@ class _SettingsScreenState extends State<SettingsScreen>
                     onPressed: () async {
                       await app.clearRuntimeOverrides();
                       if (!context.mounted) return;
-                      showAppSnackBar(context, 'Runtime overrides cleared');
+                      showAppNotice(context, 'Runtime overrides cleared');
                     },
                     style: TextButton.styleFrom(
                       foregroundColor: kDanger,

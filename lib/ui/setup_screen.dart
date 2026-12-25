@@ -72,10 +72,10 @@ class SetupScreen extends StatelessWidget {
                         await Device.requestAllFiles();
                       } catch (e) {
                         if (!context.mounted) return;
-                        showAppSnackBar(
+                        showAppNotice(
                           context,
                           'Grant failed: $e',
-                          tone: AppSnackTone.error,
+                          tone: AppNoticeTone.error,
                         );
                       }
                     },
@@ -94,10 +94,10 @@ class SetupScreen extends StatelessWidget {
                         await Device.openAccessibilitySettings();
                       } catch (e) {
                         if (!context.mounted) return;
-                        showAppSnackBar(
+                        showAppNotice(
                           context,
                           'Grant failed: $e',
-                          tone: AppSnackTone.error,
+                          tone: AppNoticeTone.error,
                         );
                       }
                     },
@@ -117,10 +117,10 @@ class SetupScreen extends StatelessWidget {
                   await Device.requestNotifications();
                 } catch (e) {
                   if (!context.mounted) return;
-                  showAppSnackBar(
+                  showAppNotice(
                     context,
                     'Grant failed: $e',
-                    tone: AppSnackTone.error,
+                    tone: AppNoticeTone.error,
                   );
                 }
               },

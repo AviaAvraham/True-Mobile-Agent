@@ -185,7 +185,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                 onPressed: () async {
                   await Clipboard.setData(ClipboardData(text: _current));
                   if (!context.mounted) return;
-                  showAppSnackBar(
+                  showAppNotice(
                     context,
                     'Link copied',
                     duration: const Duration(milliseconds: 900),

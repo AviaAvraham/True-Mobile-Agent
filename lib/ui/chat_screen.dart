@@ -122,10 +122,10 @@ class _ChatScreenState extends State<ChatScreen> {
           () => _pending.add(Attachment(base64: base64, label: picked.name)));
     } catch (e) {
       if (!mounted) return;
-      showAppSnackBar(
+      showAppNotice(
         context,
         'Could not attach image: $e',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -160,10 +160,10 @@ class _ChatScreenState extends State<ChatScreen> {
       }
     } catch (e) {
       if (!mounted) return;
-      showAppSnackBar(
+      showAppNotice(
         context,
         'Could not attach file: $e',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _picking = false);
@@ -257,10 +257,10 @@ class _ChatScreenState extends State<ChatScreen> {
       _insertText(formatLocationSnippet(lat, lon));
     } catch (e) {
       if (!mounted) return;
-      showAppSnackBar(
+      showAppNotice(
         context,
         'Could not get the location: $e',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     }
   }
@@ -300,10 +300,10 @@ class _ChatScreenState extends State<ChatScreen> {
       _insertAtCursor(transcript);
     } catch (e) {
       if (!mounted) return;
-      showAppSnackBar(
+      showAppNotice(
         context,
         'Could not dictate: $e',
-        tone: AppSnackTone.error,
+        tone: AppNoticeTone.error,
       );
     } finally {
       if (mounted) setState(() => _dictating = false);

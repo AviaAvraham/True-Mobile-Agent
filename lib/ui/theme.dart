@@ -83,15 +83,6 @@ ThemeData buildAppTheme() {
     ),
     textTheme: base.textTheme.apply(bodyColor: kText, displayColor: kText),
     iconTheme: const IconThemeData(color: kDim, size: 20),
-    snackBarTheme: SnackBarThemeData(
-      backgroundColor: kPanelHi,
-      contentTextStyle: const TextStyle(color: kText),
-      behavior: SnackBarBehavior.floating,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(12),
-        side: const BorderSide(color: kLine),
-      ),
-    ),
     chipTheme: ChipThemeData(
       backgroundColor: kPanelHi,
       selectedColor: kAccentSoft,
