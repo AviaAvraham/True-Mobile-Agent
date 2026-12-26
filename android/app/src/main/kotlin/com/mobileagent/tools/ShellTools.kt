@@ -286,7 +286,9 @@ internal fun selfTestTool(): ToolDef = ToolDef(
             if (!wasStarted) {
                 ctx.screenSession = false
                 try {
-                    ctx.platform?.stopControlSession()
+                    ctx.platform?.stopControlSession(
+                        bringToFront = ctx.settings.returnToChatMode.shouldBringToFront(),
+                    )
                 } catch (_: Exception) {
                 }
             }

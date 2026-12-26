@@ -15,6 +15,7 @@ import com.mobileagent.llm.LlmClient
 import com.mobileagent.model.Attachment
 import com.mobileagent.model.ChatMessage
 import com.mobileagent.model.ChatThread
+import com.mobileagent.model.ReturnToChatMode
 import com.mobileagent.model.Role
 import com.mobileagent.model.Settings
 import com.mobileagent.model.ThreadMeta
@@ -365,7 +366,14 @@ class RunController(
     /** Starts a run for the current thread, or queues the message while one is
      * already live. Claims the run synchronously so a double tap cannot start
      * two engines. */
-    fun send(text: String, images: List<Attachment> = emptyList()): Boolean {
+    fun send(text: String, images: List<Attachment> = emptyList()): Boolean =
+        sendInternal(text, images, inheritedStayInApp = false)
+
+    private fun sendInternal(
+        text: String,
+        images: List<Attachment>,
+        inheritedStayInApp: Boolean,
+    ): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty() && images.isEmpty()) return false
         val claim: Pair<ChatThread, Int>? = synchronized(lock) {
@@ -392,7 +400,7 @@ class RunController(
             }
         }
         if (claim == null) return true
-        launchRun(claim.second, claim.first)
+        launchRun(claim.second, claim.first, inheritedStayInApp = inheritedStayInApp)
         return true
     }
 
@@ -473,6 +481,7 @@ class RunController(
             }
             try {
                 facade.stopControlSession(bringToFront = true)
+                facade.bringToFront()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -488,7 +497,11 @@ class RunController(
         }
     }
 
-    private fun launchRun(token: Int, runThread: ChatThread) {
+    private fun launchRun(
+        token: Int,
+        runThread: ChatThread,
+        inheritedStayInApp: Boolean = false,
+    ) {
         val job = scope.launch {
             persistThread(runThread)
             if (isStale(token)) return@launch
@@ -517,11 +530,19 @@ class RunController(
             }
             var outcome: AgentRunOutcome? = null
             val hooks = buildHooks(token, runThread, caps, onOutcome = { outcome = it })
-            val history = synchronized(lock) { runThread.messages.toList() }
+            val (history, runStartIndex) = synchronized(lock) {
+                runThread.messages.toList() to runThread.messages.size
+            }
             try {
                 engineImpl.run(hooks, history)
             } finally {
-                cleanupRun(token, runThread, outcome)
+                cleanupRun(
+                    token = token,
+                    runThread = runThread,
+                    outcome = outcome,
+                    runStartIndex = runStartIndex,
+                    inheritedStayInApp = inheritedStayInApp,
+                )
             }
         }
         synchronized(lock) {
@@ -533,6 +554,8 @@ class RunController(
         token: Int,
         runThread: ChatThread,
         outcome: AgentRunOutcome? = null,
+        runStartIndex: Int = 0,
+        inheritedStayInApp: Boolean = false,
     ) {
         if (isStale(token)) return
         synchronized(lock) {
@@ -551,16 +574,17 @@ class RunController(
             throw e
         } catch (_: Exception) {
         }
+        val hadScreenContext = (outcome?.hadScreenSession == true) || inheritedStayInApp
         val mode = effectiveSettings().returnToChatMode
         val bringToFront = when {
             outcome == null -> mode.shouldBringToFront()
             outcome.failed -> true
-            outcome.stayedInApp -> false
+            outcome.stayedInApp -> mode == ReturnToChatMode.ALWAYS
             else -> mode.shouldBringToFront()
         }
         try {
             facade.stopControlSession(bringToFront = bringToFront)
-            if (outcome?.failed == true && outcome.stayedInApp) {
+            if (bringToFront && hadScreenContext) {
                 facade.bringToFront()
             }
         } catch (e: CancellationException) {
@@ -569,9 +593,10 @@ class RunController(
         }
         val stayedAfterScreenWork = outcome != null &&
             !outcome.failed &&
-            (outcome.stayedInApp || (outcome.hadScreenSession && !bringToFront))
+            !bringToFront &&
+            (outcome.stayedInApp || hadScreenContext)
         if (stayedAfterScreenWork && !isStale(token)) {
-            val summary = lastAssistantToast(runThread)
+            val summary = lastAssistantToast(runThread, fromIndex = runStartIndex)
             if (summary != null) {
                 try {
                     facade.toast(summary, long = true, onlyIfBackground = true)
@@ -594,26 +619,28 @@ class RunController(
                 released = true
             }
         }
-        if (released) drainQueue()
+        if (released) drainQueue(afterStayInApp = stayedAfterScreenWork)
     }
 
-    private fun lastAssistantToast(runThread: ChatThread): String? {
+    private fun lastAssistantToast(runThread: ChatThread, fromIndex: Int): String? {
         val raw = synchronized(lock) {
+            val start = fromIndex.coerceIn(0, runThread.messages.size)
             runThread.messages
+                .subList(start, runThread.messages.size)
                 .lastOrNull { it.role == Role.ASSISTANT && !it.isError && it.text.isNotBlank() }
                 ?.text
         } ?: return null
         return formatBackgroundToast(raw).takeIf { it.isNotEmpty() }
     }
 
-    private fun drainQueue() {
+    private fun drainQueue(afterStayInApp: Boolean = false) {
         val next: QueuedMessage = synchronized(lock) {
             if (isRunning || queuedList.isEmpty()) return
             val index = queuedList.indexOfFirst { it.threadId.isEmpty() || it.threadId == thread.id }
             if (index < 0) return
             queuedList.removeAt(index)
         }
-        send(next.text, next.images)
+        sendInternal(next.text, next.images, inheritedStayInApp = afterStayInApp)
     }
 
     private fun isStale(token: Int): Boolean = synchronized(lock) { token != runToken }
@@ -959,6 +986,7 @@ class RunController(
             }
             try {
                 facade.stopControlSession(bringToFront = true)
+                facade.bringToFront()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1264,13 +1292,21 @@ private val WHITESPACE_RE = Regex("\\s+")
 /** Strips common Markdown chrome and caps length for a one-line Android toast. */
 internal fun formatBackgroundToast(raw: String, maxChars: Int = 140): String {
     var s = raw.replace(FENCED_CODE_RE, " ")
-    s = s.replace(INLINE_CODE_RE, "$1")
+    val codeSpans = mutableListOf<String>()
+    s = INLINE_CODE_RE.replace(s) { match ->
+        val idx = codeSpans.size
+        codeSpans.add(match.groupValues[1])
+        "\u0000$idx\u0000"
+    }
     s = s.replace(MARKDOWN_LINK_RE, "$1")
     s = s.replace(HEADING_PREFIX_RE, "")
     s = s.replace(LIST_PREFIX_RE, "")
     // Run twice to unwrap nested bold+italic (e.g. ***done*** or **_done_**).
     s = s.replace(EMPHASIS_RE, "$2")
     s = s.replace(EMPHASIS_RE, "$2")
+    for (i in codeSpans.indices) {
+        s = s.replace("\u0000$i\u0000", codeSpans[i])
+    }
     s = s.replace(WHITESPACE_RE, " ").trim()
     if (s.length <= maxChars) return s
     return "${s.substring(0, (maxChars - 1).coerceAtLeast(1)).trimEnd()}…"

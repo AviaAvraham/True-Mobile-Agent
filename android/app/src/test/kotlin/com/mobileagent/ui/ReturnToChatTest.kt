@@ -123,8 +123,8 @@ class ReturnToChatTest {
 
     @Test
     fun formatBackgroundToastStripsMarkdownAndCapsLength() {
-        val raw = "## Done\n- **Sent** message to [Alice](https://example.com) with `ok`!\n```\nignored\n```"
-        assertEquals("Done Sent message to Alice with ok!", formatBackgroundToast(raw))
+        val raw = "## Done\n- **Sent** message to [Alice](https://example.com) with `__init__` and `a * b`!\n```\nignored\n```"
+        assertEquals("Done Sent message to Alice with __init__ and a * b!", formatBackgroundToast(raw))
 
         val capped = formatBackgroundToast("a".repeat(200), maxChars = 40)
         assertEquals(40, capped.length)
@@ -257,6 +257,47 @@ class ReturnToChatTest {
         stoppable.events.emit(AppEvent.ControlStopped)
         awaitIdle(stoppable.controller)
         assertTrue(stoppable.ui.stopBringToFrontCalls.contains(true))
+        assertTrue(stoppable.ui.calls.contains("bringToFront"))
+    }
+
+    @Test
+    fun emptyFinalReplyDoesNotToastStalePriorMessageAndQueuedFollowUpIsSurfaced() = runBlocking {
+        val h = harness(inForeground = false)
+        // Earlier conversation turn with a non-empty reply.
+        server.queue.add(ScriptedTurn(text = "Old reply from five minutes ago."))
+        assertTrue(h.controller.send("Hi"))
+        awaitIdle(h.controller)
+        ShadowToast.reset()
+
+        // Screen run ends with an empty final message: must NOT toast the old reply.
+        enqueueCall("start_screen_control")
+        enqueueCall("stop_screen_control", """{"return_to_chat":false}""")
+        server.queue.add(ScriptedTurn(text = ""))
+        assertTrue(h.controller.send("Toggle Wi-Fi"))
+        awaitIdle(h.controller)
+        assertNull(ShadowToast.getLatestToast())
+
+        // Queued chat-only follow-up drained right after staying in target app surfaces its reply:
+        // in NEVER mode via background toast, in AUTO mode by bringing chat forward.
+        h.controller.updateSettings(Settings(returnToChatMode = ReturnToChatMode.NEVER))
+        val before = server.requests.size
+        val holdFinal = java.util.concurrent.CountDownLatch(1)
+        enqueueCall("start_screen_control")
+        enqueueCall("stop_screen_control", """{"return_to_chat":false}""")
+        server.queue.add(ScriptedTurn(text = "Action done.", holdBeforeHeaders = holdFinal))
+        server.queue.add(ScriptedTurn(text = "Queued answer."))
+        assertTrue(h.controller.send("First"))
+        // Queue a follow-up once the final turn starts (after the tool batch) so drainQueue runs it next.
+        withTimeout(5_000) {
+            while (server.requests.size < before + 3) {
+                shadowOf(Looper.getMainLooper()).idle()
+                delay(5)
+            }
+        }
+        h.controller.queue("Second")
+        holdFinal.countDown()
+        awaitIdle(h.controller)
+        assertEquals("Queued answer.", ShadowToast.getTextOfLatestToast())
     }
 
     @Test
