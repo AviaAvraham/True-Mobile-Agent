@@ -1,0 +1,16 @@
+{
+  "id": "calendar",
+  "name": "Calendar",
+  "endpoint": "https://calendarmcp.googleapis.com/mcp/v1self",
+  "token": "ya29.a",
+  "enabled": true,
+  "tools": [],
+  "lastError": "",
+  "refreshToken": "rt-1",
+  "clientId": "cid.apps.googleusercontent.com",
+  "clientSecret": "",
+  "accessExpiryMs": 123456789,
+  "scopes": [
+    "https://www.googleapis.com/auth/calendar"
+  ]
+}
