@@ -8,8 +8,8 @@ Closes #
 
 ## How verified
 
-- [ ] `flutter analyze` clean
-- [ ] `flutter test` passes
+- [ ] `cd android && ./gradlew testDebugUnitTest lintDebug` clean (Windows: `.\gradlew.bat ...`; two known `MissingPermission` lint errors in `PlatformFacade.kt` are expected)
+- [ ] Instrumentation suite: `docs/testing.md` (device/emulator run, or CI emulator lanes)
 - [ ] Device smoke: APK built, installed, feature exercised on a phone (say which provider/model and what you saw)
 
 ## Notes

@@ -6,16 +6,20 @@ here are expensive.
 
 ## 1. Secrets
 
-- [ ] `lib/core/secrets.dart` is **gitignored** and never committed. `git status --short` shows
-      nothing for it. If it ever got committed, rotate the key — deleting the commit is not enough.
+- [ ] `android/secrets.properties` (and any `MOBILEAGENT_*` environment values) is **gitignored**
+      and never committed. `git status --short` shows nothing for it. If it ever got committed,
+      rotate the key - deleting the commit is not enough.
+- [ ] Keys typed into Settings are stored encrypted at rest: DataStore
+      `mobile_agent_kotlin_settings` holds the `enc1:<base64>` blob encrypted with an Android
+      Keystore AES-GCM key (alias `mobileagent_prefs_v1`); MCP server configs live in
+      `mobile_agent_kotlin_mcp`, same cipher. On a rooted/debug device they can still be read at
+      runtime, so treat a device with a key as a device with the key.
 - [ ] `git log -p | Select-String "sk-|gsk_|AIza|api_key"` returns nothing.
-- [ ] `flutter build apk --release` does **not** include your key. Build with an empty
-      `secrets.dart`, or have Settings point at a proxy instead.
-- [ ] `android/key.properties` and `*.keystore` are gitignored.
-- [ ] Check the compiled artifact, not just the source:
-      `Select-String -Path build\app\outputs\flutter-apk\app-release.apk -Pattern "gsk_" -Encoding Byte`
-      is not conclusive for binary, so prefer: unpack with `apkanalyzer` / `unzip` and grep
-      `lib/arm64-v8a/libapp.so` for the key prefix.
+- [ ] `assembleRelease` does **not** bake your key in: build with no `android/secrets.properties`
+      (and no `MOBILEAGENT_*` env vars), or have Settings point at a proxy instead. BuildConfig
+      fields are compiled into DEX and R8 may inline/obfuscate them, so a string grep of the APK
+      is not proof - check the build inputs and use `apkanalyzer`/decompile when in doubt.
+- [ ] `android/key.properties` and `*.keystore` / `*.jks` are gitignored.
 
 ## 2. Store policy reality check
 
@@ -27,20 +31,24 @@ here are expensive.
       the user's own device is allowed, but the policy text is strict about "not for covert
       control" and requires an in-app disclosure of what is captured.
 - [ ] **`QUERY_ALL_PACKAGES`** is also restricted. If you only need launchable apps, the
-      `<queries>` block is enough — drop the permission before publishing.
+      `<queries>` block is enough - drop the permission before publishing.
 - [ ] Privacy policy must say: prompts, file contents, images and UI dumps go to the model
       provider the user configures; nothing goes anywhere else.
 
 ## 3. Release build
 
-- [ ] Real signing config in `android/app/build.gradle` (currently the debug key, so `--release`
-      works out of the box but is not distributable).
-- [ ] `versionCode` / `versionName` bumped.
-- [ ] `flutter build appbundle --release` and `flutter build apk --release --split-per-abi`.
-- [ ] Test the release APK on a clean device: R8 keeps the channel and service classes
-      (`android/app/proguard-rules.pro`), verify the bridge still answers and the accessibility
-      service still binds.
-- [ ] `flutter analyze` clean, `flutter test` green.
+- [ ] Real signing config in `android/app/build.gradle.kts` (release currently uses the debug
+      key, so `assembleRelease` works out of the box but is not distributable).
+- [ ] `versionCode` / `versionName` bumped in `android/app/build.gradle.kts`.
+- [ ] Build the release APK with `cd android; ./gradlew assembleRelease` (output:
+      `android/app/build/outputs/apk/release/app-release.apk`) or an AAB with `bundleRelease`.
+- [ ] Test the release APK on a clean device: R8 keeps the app classes, manifest components
+      (accessibility service, receivers) and kotlinx.serialization generated serializers per
+      `android/app/proguard-rules.pro`; verify the accessibility service still binds and the agent
+      runs a tool call.
+- [ ] `./gradlew testDebugUnitTest lintDebug` green (lint reports the two pre-existing
+      `MissingPermission` errors in `PlatformFacade.kt` under `abortOnError = false`), and the
+      instrumentation suite from `docs/testing.md` passes on a phone/emulator.
 
 ## 4. Product defaults
 
@@ -52,7 +60,7 @@ here are expensive.
 
 ## 5. Licensing
 
-- [ ] Pick a licence and add `LICENSE`. Flutter, OkHttp-free Dart stack and the Material icons are
-      permissive; the app itself has no copyleft dependency.
-- [ ] The accessibility service description string is user-facing — keep it honest about what is
+- [ ] Pick a licence and add `LICENSE`. Kotlin, Jetpack Compose/Material, OkHttp and the Material
+      icons are permissive; the app itself has no copyleft dependency.
+- [ ] The accessibility service description string is user-facing - keep it honest about what is
       captured.

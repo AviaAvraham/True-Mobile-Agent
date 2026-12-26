@@ -20,4 +20,4 @@ labels: bug
 
 ## Logs
 
-<!-- logcat lines with tag `flutter`, or the error text shown in the app. -->
+<!-- logcat lines (e.g. tags `MobileAgent` / `TestRunner`), or the error text shown in the app. -->

@@ -1,0 +1,56 @@
+{
+  "servers": [
+    {
+      "id": "My Server",
+      "name": "My Server",
+      "endpoint": "https://example.com/mcp",
+      "token": "",
+      "enabled": true,
+      "tools": [
+        {
+          "name": "x",
+          "description": "",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          },
+          "annotations": {}
+        }
+      ],
+      "lastError": "",
+      "refreshToken": "",
+      "clientId": "",
+      "clientSecret": "",
+      "accessExpiryMs": 0,
+      "scopes": []
+    },
+    {
+      "id": "my-server",
+      "name": "my-server",
+      "endpoint": "https://example.com/mcp",
+      "token": "",
+      "enabled": true,
+      "tools": [
+        {
+          "name": "x",
+          "description": "",
+          "inputSchema": {
+            "type": "object",
+            "properties": {}
+          },
+          "annotations": {}
+        }
+      ],
+      "lastError": "",
+      "refreshToken": "",
+      "clientId": "",
+      "clientSecret": "",
+      "accessExpiryMs": 0,
+      "scopes": []
+    }
+  ],
+  "expected": [
+    "mcp_my_server_x",
+    "mcp_my_server_x_2"
+  ]
+}

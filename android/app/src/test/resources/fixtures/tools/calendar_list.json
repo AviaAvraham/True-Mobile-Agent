@@ -1,0 +1,30 @@
+{
+  "calendars": [
+    {
+      "id": "1",
+      "name": "Personal",
+      "account": "a@gmail.com",
+      "primary": true,
+      "writable": true
+    },
+    {
+      "id": "2",
+      "name": "Work",
+      "account": "w@corp.example",
+      "primary": false,
+      "writable": false
+    }
+  ],
+  "events": [
+    {
+      "title": "Dentist",
+      "start": "2026-12-12 09:00",
+      "end": "2026-12-12 10:00",
+      "allDay": false,
+      "location": "Clinic",
+      "calendar": "Personal",
+      "description": "",
+      "eventId": "77"
+    }
+  ]
+}

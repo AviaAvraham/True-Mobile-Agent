@@ -1,0 +1,14 @@
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"because "}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"of the rules","content":"answer"}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning":"openrouter style "}}]}
+
+data: {"choices":[{"index":0,"delta":{"thinking":"thinking key "}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_details":[{"type":"reasoning.text","text":"details text"},{"type":"reasoning.summary","summary":" + summary"}]}}]}
+
+data: {"choices":[{"index":0,"delta":{"reasoning_content":"counted once","reasoning_details":[{"text":"counted once"}]}}]}
+
+data: [DONE]
+

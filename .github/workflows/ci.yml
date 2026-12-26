@@ -1,4 +1,8 @@
-# YAML - .github/workflows/ci.yml - analyze + test + Android build on every PR
+# YAML - .github/workflows/ci.yml - unit tests, lint, APKs and emulator E2E
+#
+# Standalone Kotlin/Compose CI for the `master` branch: unit tests + lint,
+# debug/release/androidTest APKs, and the emulator matrix (API 28 smoke,
+# API 33/34 full instrumentation suite, strict by default).
 name: CI
 
 on:
@@ -6,6 +10,12 @@ on:
     branches: [master]
   push:
     branches: [master]
+  workflow_dispatch:
+    inputs:
+      live:
+        description: 'Run the live provider smoke test (requires LIVE_LLM_API_KEY)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,39 +25,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  analyze-and-test:
-    name: analyze-and-test
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: subosito/flutter-action@v2
-        with:
-          flutter-version: '3.27.2'
-          channel: stable
-          cache: true
-
-      # secrets.dart is gitignored; CI compiles against the committed template.
-      - name: Stub local secrets
-        run: cp lib/core/secrets.example.dart lib/core/secrets.dart
-
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Analyze
-        run: flutter analyze
-
-      - name: Test
-        run: flutter test
-
-  # `flutter test` never compiles the Android side: the Kotlin bridge
-  # (android/app/src/main/kotlin/...), plugins and gradle files only break when
-  # an APK is built. Debug build, arm64, same target the phone tests install.
-  android-build:
-    name: android-build
+  # JVM unit tests + Android lint. Lint runs with abortOnError=false: the two
+  # pre-existing MissingPermission errors in PlatformFacade do not block.
+  unit:
+    name: unit
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
     steps:
       - uses: actions/checkout@v4
 
@@ -55,19 +41,164 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
-      - uses: subosito/flutter-action@v2
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          flutter-version: '3.27.2'
-          channel: stable
-          cache: true
+          gradle-version: wrapper
 
-      - name: Stub local secrets
-        run: cp lib/core/secrets.example.dart lib/core/secrets.dart
+      - name: Unit tests and lint
+        run: ./gradlew testDebugUnitTest lintDebug
 
-      - name: Install dependencies
-        run: flutter pub get
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-results
+          path: |
+            android/app/build/test-results/testDebugUnitTest/**
+            android/app/build/reports/tests/testDebugUnitTest/**
+            android/app/build/reports/lint-results-debug.*
+          if-no-files-found: ignore
 
-      - name: Build debug APK
-        run: flutter build apk --debug --target-platform android-arm64
+  # Debug, release and instrumentation-test APKs. The `outputs/apk/**` glob
+  # covers debug, release and androidTest/debug/app-debug-androidTest.apk.
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Build APKs
+        run: ./gradlew assembleDebug assembleRelease assembleDebugAndroidTest
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: apks
+          path: |
+            android/app/build/outputs/apk/**
+            android/app/build/outputs/apk/androidTest/**
+          if-no-files-found: error
+
+  # Instrumentation E2E on emulators. Each matrix entry runs
+  # tools/ci/run-emulator-tests.sh; the `smoke` lane is API 28 compatibility
+  # (core smoke classes only) and `primary` runs smoke then the full suite
+  # (failures are blocking; E2E_STRICT defaults to true in the job env).
+  ui-emulator:
+    name: ui-emulator (API ${{ matrix.api-level }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - api-level: 28
+            target: google_apis
+            arch: x86_64
+            lane: smoke
+          - api-level: 33
+            target: google_apis
+            arch: x86_64
+            lane: primary
+          - api-level: 34
+            target: google_apis
+            arch: x86_64
+            lane: primary
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      # GitHub-hosted Ubuntu runners expose /dev/kvm only after this udev rule
+      # (per reactivecircus/android-emulator-runner README).
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Instrumentation tests (API ${{ matrix.api-level }}, ${{ matrix.lane }})
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api-level }}
+          target: ${{ matrix.target }}
+          arch: ${{ matrix.arch }}
+          disable-animations: true
+          emulator-boot-timeout: 600
+          # Headless swiftshader stalls for 10-40 s inside the IME insets
+          # animation; a hardware keyboard keeps the soft IME from opening in
+          # tests (text input goes through Compose semantics, not the IME).
+          enable-hw-keyboard: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-snapshot
+          avd-name: test-api${{ matrix.api-level }}
+          script: bash tools/ci/run-emulator-tests.sh "${{ matrix.lane }}"
+        env:
+          # Strict by default: a full-suite failure fails the job. Set the
+          # repo variable E2E_STRICT=false only to downgrade temporarily.
+          E2E_STRICT: ${{ vars.E2E_STRICT || 'true' }}
+
+      - name: Upload instrumentation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-emulator-${{ matrix.api-level }}
+          path: |
+            artifacts/**
+            android/app/build/outputs/androidTest-results/**
+            android/app/build/reports/androidTests/**
+          if-no-files-found: ignore
+
+  # Optional manual live-provider check. Never runs on push/PR; dispatch with
+  # `live=true` and secret LIVE_LLM_API_KEY (optional vars LIVE_LLM_BASE_URL,
+  # LIVE_LLM_MODEL). Without the env var the test itself is skipped.
+  live-provider:
+    name: live-provider
+    if: github.event_name == 'workflow_dispatch' && inputs.live == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: wrapper
+
+      - name: Live provider smoke test
+        env:
+          LIVE_LLM_API_KEY: ${{ secrets.LIVE_LLM_API_KEY }}
+          LIVE_LLM_BASE_URL: ${{ vars.LIVE_LLM_BASE_URL }}
+          LIVE_LLM_MODEL: ${{ vars.LIVE_LLM_MODEL }}
+        run: |
+          if [ -z "${LIVE_LLM_API_KEY:-}" ]; then
+            echo "missing LIVE_LLM_API_KEY secret"
+            exit 1
+          fi
+          ./gradlew testDebugUnitTest --tests "com.mobileagent.llm.LiveProviderSmokeTest" --info

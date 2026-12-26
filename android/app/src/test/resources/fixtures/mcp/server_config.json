@@ -1,0 +1,26 @@
+{
+  "id": "gh",
+  "name": "GitHub",
+  "endpoint": "https://api.example.com/mcp",
+  "token": "sekrit",
+  "enabled": false,
+  "tools": [
+    {
+      "name": "search",
+      "description": "Search",
+      "inputSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  ],
+  "lastError": "",
+  "refreshToken": "",
+  "clientId": "",
+  "clientSecret": "",
+  "accessExpiryMs": 0,
+  "scopes": []
+}

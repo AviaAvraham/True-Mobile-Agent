@@ -70,8 +70,8 @@ object TermuxBridge {
     private val ids = AtomicInteger(1000)
 
     /**
-     * Dart push for job events, armed by MainActivity and invoked from the
-     * poller and broadcast threads; the host hops to the UI thread itself.
+     * Native push for job events, armed by AppContainer and invoked from the
+     * poller and broadcast threads; the event bus is thread-safe.
      */
     @Volatile
     var onJobEvent: ((method: String, args: Map<String, Any?>) -> Unit)? = null

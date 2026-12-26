@@ -20,8 +20,9 @@ it goes to GitHub. Chat is only for "are you free to look at X".
 - Friend is a collaborator with **Write** access, not a fork. Both push
   branches to this repo; PRs are `owner:branch -> master`.
 - `master` is protected: CI green + 1 approving review required.
-- CI (`.github/workflows/ci.yml`) runs `flutter analyze` and `flutter test`
-  on every PR and on `master`.
+- CI (`.github/workflows/ci.yml`) runs unit tests + lint, builds the APKs and
+  runs the emulator instrumentation matrix (API 28 smoke, API 33/34 full suite,
+  strict) on every PR and on `master`.
 
 Commands (run once, from a checkout):
 
@@ -30,7 +31,11 @@ gh api -X PUT repos/AviaAvraham/True-Mobile-Agent/collaborators/<friend> -f perm
 gh api -X PUT repos/AviaAvraham/True-Mobile-Agent/branches/master/protection \
   -H "Accept: application/vnd.github+json" \
   -F required_status_checks[strict]=true \
-  -f required_status_checks[contexts][]=analyze-and-test \
+  -f 'required_status_checks[contexts][]=unit' \
+  -f 'required_status_checks[contexts][]=build' \
+  -f 'required_status_checks[contexts][]=ui-emulator (API 28)' \
+  -f 'required_status_checks[contexts][]=ui-emulator (API 33)' \
+  -f 'required_status_checks[contexts][]=ui-emulator (API 34)' \
   -F enforce_admins=false \
   -F required_pull_request_reviews[required_approving_review_count]=1 \
   -F required_pull_request_reviews[dismiss_stale_reviews]=true
@@ -56,7 +61,8 @@ number. The worklog is the project's memory; chat history is not.
 ## Phone testing
 
 Debug builds are enough for review. Build arm64, install, then re-run
-`tools/grant-permissions.ps1` (reinstalls drop the accessibility binding).
+`tools/grant-permissions.ps1 -Serial <serial>` (reinstalls drop the accessibility
+binding). Test commands: `docs/testing.md` (JVM suite + instrumentation suite).
 Record what you saw in the PR's "How verified" section: provider, model,
 and the one behaviour you exercised.
 

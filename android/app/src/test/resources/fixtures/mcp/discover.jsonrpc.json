@@ -1,0 +1,41 @@
+{
+  "initialize": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "protocolVersion": "2025-03-26"
+    }
+  },
+  "toolsListPage1": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "tools": [
+        {
+          "name": "alpha",
+          "description": "A"
+        }
+      ],
+      "nextCursor": "page2"
+    }
+  },
+  "toolsListPage2": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {
+      "tools": [
+        {
+          "name": "beta",
+          "annotations": {
+            "readOnlyHint": true
+          }
+        }
+      ]
+    }
+  },
+  "empty": {
+    "jsonrpc": "2.0",
+    "id": 0,
+    "result": {}
+  }
+}

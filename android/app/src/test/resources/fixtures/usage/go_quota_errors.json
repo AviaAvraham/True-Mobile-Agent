@@ -1,0 +1,27 @@
+{
+  "not_json": "not json at all",
+  "unrelated": {
+    "unrelated": true
+  },
+  "scalar": "just a string",
+  "usage_scalar_rolling": {
+    "usage": {
+      "rolling": 3
+    }
+  },
+  "clamped": {
+    "usage": {
+      "rolling": {
+        "status": "ok",
+        "percent": 131
+      },
+      "weekly": {
+        "percent": -4
+      },
+      "monthly": {
+        "percent": 38,
+        "resetsAt": "2026-12-22T17:25:09.000Z"
+      }
+    }
+  }
+}
