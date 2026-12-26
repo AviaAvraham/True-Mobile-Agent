@@ -1,0 +1,4 @@
+*.sh text eol=lf
+gradlew text eol=lf
+# Golden fixtures are compared byte-for-byte (LF) on every platform.
+android/app/src/test/resources/fixtures/** text eol=lf
