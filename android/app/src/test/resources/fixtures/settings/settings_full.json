@@ -11,6 +11,7 @@
   "confirmDestructive": false,
   "permissionMode": "auto",
   "autoApproveShell": false,
+  "returnToChatMode": "never",
   "classifierModel": "classifier/model",
   "showToolDetails": true,
   "vision": false,

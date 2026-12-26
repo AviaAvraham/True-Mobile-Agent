@@ -1181,8 +1181,12 @@ class PlatformFacade(
     suspend fun startControlSession(): Boolean =
         withContext(main) { ui.startControlSession() }
 
-    suspend fun stopControlSession() {
-        withContext(main) { ui.stopControlSession() }
+    suspend fun stopControlSession(bringToFront: Boolean = true) {
+        withContext(main) { ui.stopControlSession(bringToFront = bringToFront) }
+    }
+
+    suspend fun bringToFront() {
+        withContext(main) { ui.bringToFront() }
     }
 
     // ---- at-rest encryption ------------------------------------------------
@@ -1304,9 +1308,15 @@ class PlatformFacade(
         }
     }
 
-    suspend fun toast(text: String) {
+    suspend fun toast(
+        text: String,
+        long: Boolean = false,
+        onlyIfBackground: Boolean = false,
+    ) {
+        if (onlyIfBackground && events.isInForeground) return
+        val length = if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
         withContext(main) {
-            Toast.makeText(appContext, text, Toast.LENGTH_SHORT).show()
+            Toast.makeText(appContext, text, length).show()
         }
     }
 

@@ -99,6 +99,8 @@ import com.mobileagent.mcp.reusableGoogleConfig
 import com.mobileagent.model.ModelInfo
 import com.mobileagent.model.PermissionMode
 import com.mobileagent.model.ProviderPreset
+import com.mobileagent.model.ReturnToChatMode
+import com.mobileagent.model.SettingChoice
 import com.mobileagent.model.Settings
 import com.mobileagent.model.modelDisplayName
 import com.mobileagent.tools.McpException
@@ -128,6 +130,7 @@ internal class SettingsFormState(initial: Settings, initialMemory: String) {
     var allowWrites by mutableStateOf(initial.allowWrites)
     var confirmDestructive by mutableStateOf(initial.confirmDestructive)
     var permissionMode by mutableStateOf(initial.permissionMode)
+    var returnToChatMode by mutableStateOf(initial.returnToChatMode)
     var showUsage by mutableStateOf(initial.showToolDetails)
     var memory by mutableStateOf(initialMemory)
     var memoryDirty by mutableStateOf(false)
@@ -154,6 +157,7 @@ internal fun seedForm(form: SettingsFormState, s: Settings) {
     form.allowWrites = s.allowWrites
     form.confirmDestructive = s.confirmDestructive
     form.permissionMode = s.permissionMode
+    form.returnToChatMode = s.returnToChatMode
     form.showUsage = s.showToolDetails
 }
 
@@ -177,6 +181,7 @@ internal fun collectFormSettings(base: Settings, form: SettingsFormState): Setti
         allowWrites = form.allowWrites,
         confirmDestructive = form.confirmDestructive,
         permissionMode = form.permissionMode,
+        returnToChatMode = form.returnToChatMode,
         classifierModel = form.classifierModel.trim(),
         showToolDetails = form.showUsage,
         systemPrompt = form.systemPrompt.trim(),
@@ -1087,35 +1092,29 @@ fun SettingsScreen(
                                     },
                                 )
                                 Spacer(Modifier.height(4.dp))
-                                Text(
-                                    text = "Permission mode",
-                                    style = TextStyle(fontSize = 13.5.sp, color = AppPalette.text),
+                                SettingChoiceGroup(
+                                    title = "Permission mode",
+                                    options = PermissionMode.entries,
+                                    selected = form.permissionMode,
+                                    tagPrefix = "mode_chip",
+                                    onSelect = { mode ->
+                                        form.permissionMode = mode
+                                        val next = appState.settings.value.copyWith(permissionMode = mode)
+                                        appState.updateSettingsAsync(next)
+                                    },
                                 )
-                                Spacer(Modifier.height(6.dp))
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    for (mode in PermissionMode.entries) {
-                                        ModeChip(
-                                            mode = mode,
-                                            selected = form.permissionMode == mode,
-                                            onClick = {
-                                                form.permissionMode = mode
-                                                val next = appState.settings.value.copyWith(permissionMode = mode)
-                                                appState.updateSettingsAsync(next)
-                                            },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    text = form.permissionMode.detail,
-                                    style = TextStyle(
-                                        fontSize = 11.5.sp,
-                                        color = AppPalette.dim,
-                                        lineHeight = (11.5 * 1.4f).sp,
-                                    ),
+                                Spacer(Modifier.height(10.dp))
+                                SettingChoiceGroup(
+                                    title = "Return to chat",
+                                    options = ReturnToChatMode.entries,
+                                    selected = form.returnToChatMode,
+                                    tagPrefix = "return_chip",
+                                    detailTag = "settings_return_to_chat_detail",
+                                    onSelect = { mode ->
+                                        form.returnToChatMode = mode
+                                        val next = appState.settings.value.copyWith(returnToChatMode = mode)
+                                        appState.updateSettingsAsync(next)
+                                    },
                                 )
                                 SwitchRow(
                                     title = "Show token usage",
@@ -1853,10 +1852,51 @@ private fun ProviderChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ModeChip(
-    mode: PermissionMode,
+private fun <T : SettingChoice> SettingChoiceGroup(
+    title: String,
+    options: List<T>,
+    selected: T,
+    tagPrefix: String,
+    detailTag: String? = null,
+    onSelect: (T) -> Unit,
+) {
+    Text(
+        text = title,
+        style = TextStyle(fontSize = 13.5.sp, color = AppPalette.text),
+    )
+    Spacer(Modifier.height(6.dp))
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        for (option in options) {
+            ChoiceChip(
+                label = option.label,
+                selected = selected == option,
+                tag = "${tagPrefix}_${option.wire}",
+                onClick = { onSelect(option) },
+            )
+        }
+    }
+    Spacer(Modifier.height(6.dp))
+    Text(
+        text = selected.detail,
+        style = TextStyle(
+            fontSize = 11.5.sp,
+            color = AppPalette.dim,
+            lineHeight = (11.5 * 1.4f).sp,
+        ),
+        modifier = if (detailTag != null) Modifier.testTag(detailTag) else Modifier,
+    )
+}
+
+@Composable
+private fun ChoiceChip(
+    label: String,
     selected: Boolean,
+    tag: String,
     onClick: () -> Unit,
 ) {
     Box(
@@ -1867,10 +1907,10 @@ private fun ModeChip(
             .clickable(onClick = onClick)
             .semantics { role = Role.RadioButton }
             .padding(horizontal = 10.dp, vertical = 8.dp)
-            .testTag("mode_chip_${mode.wire}"),
+            .testTag(tag),
     ) {
         Text(
-            text = mode.label,
+            text = label,
             style = TextStyle(
                 fontSize = 12.sp,
                 color = if (selected) AppPalette.accent else AppPalette.text,

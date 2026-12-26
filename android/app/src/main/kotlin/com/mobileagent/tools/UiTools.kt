@@ -13,6 +13,7 @@ import com.mobileagent.agent.formatSnapshot
 import com.mobileagent.agent.resolveRef
 import com.mobileagent.agent.snapshotFromCapture
 import com.mobileagent.model.asArrayOrNull
+import com.mobileagent.model.asBoolOrNull
 import com.mobileagent.model.asDoubleOrNull
 import com.mobileagent.model.asLongOrNull
 import com.mobileagent.model.asObjectOrNull
@@ -709,6 +710,8 @@ internal fun startScreenControlTool(): ToolDef = ToolDef(
             )
         }
         ctx.screenSession = true
+        ctx.hadScreenSession = true
+        ctx.stayedInApp = false
         val status = platform.accessibilityStatus()
         ToolResult.ok(
             "Screen control started (connected: ${status["connected"] == true}). " +
@@ -720,12 +723,33 @@ internal fun startScreenControlTool(): ToolDef = ToolDef(
 internal fun stopScreenControlTool(): ToolDef = ToolDef(
     name = "stop_screen_control",
     description = "End the screen-control session and hide the bottom bar. Call this when " +
-        "the screen task is finished.",
-    parameters = schemaObj(emptyMap()),
-    run = stop@{ _, ctx ->
+        "the screen task is finished. Set return_to_chat=false when the user wants to stay " +
+        "in the app you just acted in (sent a message, navigated to a screen, toggled a setting), " +
+        "or true when they asked a question or need to read your chat reply.",
+    parameters = schemaObj(
+        props = mapOf(
+            "return_to_chat" to schemaBool(
+                "Whether to bring Mobile Agent back to the foreground. Pass false after " +
+                    "in-app actions where the user wants to stay in that app; pass true when " +
+                    "returning an answer, summary, or follow-up question in chat.",
+            ),
+        ),
+    ),
+    run = stop@{ args, ctx ->
+        val hint = args["return_to_chat"].asBoolOrNull()
+        val bringToFront = ctx.settings.returnToChatMode.shouldBringToFront(agentHint = hint)
+        val wasActive = ctx.screenSession
         ctx.screenSession = false
-        ctx.platform?.stopControlSession()
-        ToolResult.ok("Screen control stopped.")
+        ctx.stayedInApp = wasActive && !bringToFront
+        ctx.platform?.stopControlSession(bringToFront = bringToFront)
+        if (!bringToFront && wasActive) {
+            ToolResult.ok(
+                "Screen control stopped (staying in current app). Keep your final " +
+                    "confirmation to one short sentence — it will also show as a brief toast.",
+            )
+        } else {
+            ToolResult.ok("Screen control stopped.")
+        }
     },
 )
 

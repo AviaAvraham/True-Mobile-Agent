@@ -67,7 +67,8 @@ interface UiBackend {
     fun setRunActive(active: Boolean)
     fun showIndicator(text: String): Boolean
     fun startControlSession(): Boolean
-    fun stopControlSession(): Boolean
+    fun stopControlSession(bringToFront: Boolean = true): Boolean
+    fun bringToFront() {}
 }
 
 class AndroidUiBackend(private val ctx: Context) : UiBackend {
@@ -172,11 +173,21 @@ class AndroidUiBackend(private val ctx: Context) : UiBackend {
 
     override fun startControlSession(): Boolean = A11yService.requestControlSession()
 
-    override fun stopControlSession(): Boolean {
-        val hadRequest = A11yService.clearControlSessionRequest()
+    override fun stopControlSession(bringToFront: Boolean): Boolean {
         val svc = A11yService.instance
-        svc?.stopControlSession()
-        return hadRequest || svc != null
+        if (svc != null) {
+            svc.stopControlSession(bringToFront = bringToFront)
+            return true
+        }
+        val hadRequest = A11yService.clearControlSessionRequest()
+        if (hadRequest && bringToFront) {
+            A11yService.bringAppFront(ctx)
+        }
+        return hadRequest
+    }
+
+    override fun bringToFront() {
+        A11yService.bringAppFront(ctx)
     }
 }
 

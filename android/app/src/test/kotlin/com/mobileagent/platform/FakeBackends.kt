@@ -5,6 +5,7 @@ import android.content.Context
 
 class FakeUiBackend : UiBackend {
     val calls = mutableListOf<String>()
+    val stopBringToFrontCalls = mutableListOf<Boolean>()
     var connected = false
     var dumpHandler: (Int) -> String = { "tree" }
     var tapResult = true
@@ -110,9 +111,14 @@ class FakeUiBackend : UiBackend {
         return true
     }
 
-    override fun stopControlSession(): Boolean {
+    override fun stopControlSession(bringToFront: Boolean): Boolean {
         calls.add("stopControlSession")
+        stopBringToFrontCalls.add(bringToFront)
         return true
+    }
+
+    override fun bringToFront() {
+        calls.add("bringToFront")
     }
 }
 

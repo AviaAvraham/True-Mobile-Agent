@@ -87,6 +87,12 @@ class ToolContext(
      * by the run merely existing. */
     var screenSession: Boolean = false
 
+    /** True if start_screen_control succeeded at least once during this run. */
+    var hadScreenSession: Boolean = false
+
+    /** True when the most recent stop_screen_control left the target app on screen. */
+    var stayedInApp: Boolean = false
+
     /** Detach slot for the run_command currently in flight. The agent loop runs
      * one tool call at a time, so a single slot is safe; completing it with a
      * native job id ends the tool call early while the command keeps running. */

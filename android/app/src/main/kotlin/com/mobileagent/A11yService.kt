@@ -195,32 +195,13 @@ class A11yService : AccessibilityService() {
         showIndicator("Screen control on")
     }
 
-    fun stopControlSession() {
+    fun stopControlSession(bringToFront: Boolean = true) {
         val wasActive = controlSession
+        val wasRequested = clearControlSessionRequest()
         controlSession = false
-        sessionWanted = false
+        overlayVisible = false
         hideIndicator()
-        // Stopping (by button, tool, or run end) always brings the app
-        // forward so the user sees what the agent wrote / is writing.
-        if (wasActive) bringAppFront()
-    }
-
-    private fun bringAppFront() {
-        // Already visible: launching again would spawn a duplicate activity
-        // instance (and disturb ActivityScenario-driven tests).
-        if (isAppInForeground()) return
-        try {
-            val launch = packageManager.getLaunchIntentForPackage(packageName)
-            val intent = (launch ?: android.content.Intent(this, MainActivity::class.java)).apply {
-                addFlags(
-                    android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
-                        android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
-                )
-            }
-            startActivity(intent)
-        } catch (_: Throwable) {
-        }
+        if ((wasActive || wasRequested) && bringToFront) bringAppFront(this)
     }
 
     private fun recordRecent(label: String) {
@@ -1814,7 +1795,26 @@ class A11yService : AccessibilityService() {
         internal fun clearControlSessionRequest(): Boolean {
             val had = sessionWanted
             sessionWanted = false
+            if (had) overlayVisible = false
             return had
+        }
+
+        internal fun bringAppFront(ctx: android.content.Context) {
+            // Already visible: launching again would spawn a duplicate activity
+            // instance (and disturb ActivityScenario-driven tests).
+            if (isAppInForeground()) return
+            try {
+                val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                val intent = (launch ?: android.content.Intent(ctx, MainActivity::class.java)).apply {
+                    addFlags(
+                        android.content.Intent.FLAG_ACTIVITY_NEW_TASK or
+                            android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                            android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP,
+                    )
+                }
+                ctx.startActivity(intent)
+            } catch (_: Throwable) {
+            }
         }
 
         /** Replay the overlay after a rebind, without a new gesture. */

@@ -8,6 +8,7 @@ import com.mobileagent.model.Macro
 import com.mobileagent.model.MacroStep
 import com.mobileagent.model.MemoryNotes
 import com.mobileagent.model.PermissionMode
+import com.mobileagent.model.ReturnToChatMode
 import com.mobileagent.model.Role
 import com.mobileagent.model.Routine
 import com.mobileagent.model.RuntimeConfig
@@ -91,6 +92,7 @@ class PersistenceTest {
             allowWrites = false,
             confirmDestructive = false,
             permissionMode = PermissionMode.AUTO,
+            returnToChatMode = ReturnToChatMode.NEVER,
             classifierModel = "classifier/model",
             showToolDetails = true,
             vision = false,
@@ -118,6 +120,7 @@ class PersistenceTest {
         assertFalse(restored.allowWrites)
         assertFalse(restored.confirmDestructive)
         assertEquals(PermissionMode.AUTO, restored.permissionMode)
+        assertEquals(ReturnToChatMode.NEVER, restored.returnToChatMode)
         assertEquals("classifier/model", restored.classifierModel)
         assertTrue(restored.showToolDetails)
         assertFalse(restored.vision)
@@ -140,6 +143,7 @@ class PersistenceTest {
         assertEquals("openrouter", fromFixture.provider)
         assertEquals(2048, fromFixture.maxTokens)
         assertEquals(PermissionMode.AUTO, fromFixture.permissionMode)
+        assertEquals(ReturnToChatMode.NEVER, fromFixture.returnToChatMode)
         assertEquals("classifier/model", fromFixture.classifierModel)
         assertEquals(mapOf("vendor/model-a" to "high"), fromFixture.effortByModel)
     }

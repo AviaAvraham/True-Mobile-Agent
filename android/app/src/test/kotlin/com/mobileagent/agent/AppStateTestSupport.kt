@@ -26,8 +26,10 @@ import com.mobileagent.storage.SettingsStore
 import com.mobileagent.storage.ThreadStore
 import com.mobileagent.tools.McpServerConfig
 import com.mobileagent.tools.McpToolSchema
+import com.mobileagent.tools.ToolProvider
 import com.mobileagent.tools.ToolRegistry
 import com.mobileagent.tools.minimalTools
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import java.io.File
@@ -140,6 +142,7 @@ class AppHarness(
     val events: AppEvents,
     val gateway: ActivityGateway,
     val ui: FakeUiBackend,
+    val facade: PlatformFacade,
     val runService: FakeRunServiceBackend,
     val commands: FakeCommandBackend,
     val threads: ThreadStore,
@@ -166,6 +169,8 @@ fun buildAppHarness(
     modelsLoader: (suspend (Settings) -> List<ModelInfo>)? = null,
     permissionGate: PermissionGate = PermissionGate.shared,
     platform: FakeAppStatePlatform = FakeAppStatePlatform(),
+    tools: ToolProvider? = null,
+    mainDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     nowMs: () -> Long = { System.currentTimeMillis() },
     mcpDiscover: (suspend (McpServerConfig) -> List<McpToolSchema>)? = null,
     mcpSignIn: (suspend (String, String, List<String>, Boolean) -> McpOAuthTokens)? = null,
@@ -191,7 +196,7 @@ fun buildAppHarness(
         clipboard = FakeClipboardBackend(),
         pickedFiles = FakePickedFileStore(),
         ioDispatcher = Dispatchers.Unconfined,
-        mainDispatcher = Dispatchers.Unconfined,
+        mainDispatcher = mainDispatcher,
     )
     val threads = ThreadStore.open(files)
     val memory = MemoryStore(files)
@@ -204,7 +209,7 @@ fun buildAppHarness(
         settingsStore = settingsStore,
         runtimeConfig = runtimeConfig,
         memoryStore = memory,
-        tools = ToolRegistry(minimalTools(memory)),
+        tools = tools ?: ToolRegistry(minimalTools(memory)),
         capabilities = { mapOf("screenControl" to true) },
         deviceInfo = { mapOf("storageRoot" to root.absolutePath) },
         permissionGate = permissionGate,
@@ -234,6 +239,7 @@ fun buildAppHarness(
         events = events,
         gateway = gateway,
         ui = ui,
+        facade = facade,
         runService = runService,
         commands = commands,
         threads = threads,

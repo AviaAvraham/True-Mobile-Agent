@@ -30,7 +30,7 @@ interface ToolPlatform {
     ): Map<String, Any?>
     suspend fun detachCommand(jobId: Int): Boolean
     suspend fun startControlSession(): Boolean
-    suspend fun stopControlSession()
+    suspend fun stopControlSession(bringToFront: Boolean = true)
 
     // ---- phase 5b: screen & app control ------------------------------------
     suspend fun accessibilityStatus(): Map<String, Boolean>
@@ -134,8 +134,8 @@ class PlatformFacadeToolPlatform(private val facade: PlatformFacade) : ToolPlatf
 
     override suspend fun startControlSession(): Boolean = facade.startControlSession()
 
-    override suspend fun stopControlSession() {
-        facade.stopControlSession()
+    override suspend fun stopControlSession(bringToFront: Boolean) {
+        facade.stopControlSession(bringToFront = bringToFront)
     }
 
     override suspend fun accessibilityStatus(): Map<String, Boolean> =

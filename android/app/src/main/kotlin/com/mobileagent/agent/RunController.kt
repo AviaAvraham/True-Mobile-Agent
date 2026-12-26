@@ -472,6 +472,12 @@ class RunController(
             } catch (_: Exception) {
             }
             try {
+                facade.stopControlSession(bringToFront = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            try {
                 facade.hideControlIndicator()
             } catch (e: CancellationException) {
                 throw e
@@ -509,12 +515,13 @@ class RunController(
             } catch (_: Exception) {
                 mapOf("screenControl" to true)
             }
-            val hooks = buildHooks(token, runThread, caps)
+            var outcome: AgentRunOutcome? = null
+            val hooks = buildHooks(token, runThread, caps, onOutcome = { outcome = it })
             val history = synchronized(lock) { runThread.messages.toList() }
             try {
                 engineImpl.run(hooks, history)
             } finally {
-                cleanupRun(token, runThread)
+                cleanupRun(token, runThread, outcome)
             }
         }
         synchronized(lock) {
@@ -522,7 +529,11 @@ class RunController(
         }
     }
 
-    private suspend fun cleanupRun(token: Int, runThread: ChatThread) {
+    private suspend fun cleanupRun(
+        token: Int,
+        runThread: ChatThread,
+        outcome: AgentRunOutcome? = null,
+    ) {
         if (isStale(token)) return
         synchronized(lock) {
             if (token != runToken) return
@@ -540,11 +551,35 @@ class RunController(
             throw e
         } catch (_: Exception) {
         }
+        val mode = effectiveSettings().returnToChatMode
+        val bringToFront = when {
+            outcome == null -> mode.shouldBringToFront()
+            outcome.failed -> true
+            outcome.stayedInApp -> false
+            else -> mode.shouldBringToFront()
+        }
         try {
-            facade.stopControlSession()
+            facade.stopControlSession(bringToFront = bringToFront)
+            if (outcome?.failed == true && outcome.stayedInApp) {
+                facade.bringToFront()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+        }
+        val stayedAfterScreenWork = outcome != null &&
+            !outcome.failed &&
+            (outcome.stayedInApp || (outcome.hadScreenSession && !bringToFront))
+        if (stayedAfterScreenWork && !isStale(token)) {
+            val summary = lastAssistantToast(runThread)
+            if (summary != null) {
+                try {
+                    facade.toast(summary, long = true, onlyIfBackground = true)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                }
+            }
         }
         refreshMemory()
         persistThread(runThread)
@@ -560,6 +595,15 @@ class RunController(
             }
         }
         if (released) drainQueue()
+    }
+
+    private fun lastAssistantToast(runThread: ChatThread): String? {
+        val raw = synchronized(lock) {
+            runThread.messages
+                .lastOrNull { it.role == Role.ASSISTANT && !it.isError && it.text.isNotBlank() }
+                ?.text
+        } ?: return null
+        return formatBackgroundToast(raw).takeIf { it.isNotEmpty() }
     }
 
     private fun drainQueue() {
@@ -578,6 +622,7 @@ class RunController(
         token: Int,
         runThread: ChatThread,
         caps: Map<String, Any?>,
+        onOutcome: (AgentRunOutcome) -> Unit = {},
     ): AgentHooks = AgentHooks(
         settings = { effectiveSettings() },
         append = { message ->
@@ -630,6 +675,11 @@ class RunController(
         capabilities = caps.mapValues { it.value == true },
         takeQueued = { takeQueuedForRun() },
         beginCommand = { rowId -> beginCommand(rowId) },
+        onOutcome = { outcome ->
+            synchronized(lock) {
+                if (token == runToken) onOutcome(outcome)
+            }
+        },
     )
 
     // ---- confirmation routing ------------------------------------------------
@@ -903,6 +953,12 @@ class RunController(
             job?.cancel()
             try {
                 facade.stopRun()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+            }
+            try {
+                facade.stopControlSession(bringToFront = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -1195,4 +1251,27 @@ class RunController(
             ""
         }
     }
+}
+
+private val FENCED_CODE_RE = Regex("```[\\s\\S]*?```")
+private val INLINE_CODE_RE = Regex("`([^`]+)`")
+private val MARKDOWN_LINK_RE = Regex("\\[([^\\]]+)]\\([^)]+\\)")
+private val HEADING_PREFIX_RE = Regex("^#{1,6}\\s+", setOf(RegexOption.MULTILINE))
+private val LIST_PREFIX_RE = Regex("^\\s*[-*•]\\s+", setOf(RegexOption.MULTILINE))
+private val EMPHASIS_RE = Regex("(\\*\\*|__|\\*|~~)(.*?)\\1")
+private val WHITESPACE_RE = Regex("\\s+")
+
+/** Strips common Markdown chrome and caps length for a one-line Android toast. */
+internal fun formatBackgroundToast(raw: String, maxChars: Int = 140): String {
+    var s = raw.replace(FENCED_CODE_RE, " ")
+    s = s.replace(INLINE_CODE_RE, "$1")
+    s = s.replace(MARKDOWN_LINK_RE, "$1")
+    s = s.replace(HEADING_PREFIX_RE, "")
+    s = s.replace(LIST_PREFIX_RE, "")
+    // Run twice to unwrap nested bold+italic (e.g. ***done*** or **_done_**).
+    s = s.replace(EMPHASIS_RE, "$2")
+    s = s.replace(EMPHASIS_RE, "$2")
+    s = s.replace(WHITESPACE_RE, " ").trim()
+    if (s.length <= maxChars) return s
+    return "${s.substring(0, (maxChars - 1).coerceAtLeast(1)).trimEnd()}…"
 }
