@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -66,8 +67,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -92,7 +95,10 @@ import com.mobileagent.model.commandTitleFromArgs
 import com.mobileagent.model.formatElapsed
 import com.mobileagent.model.isRunningText
 import com.mobileagent.ui.theme.AppPalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.time.Instant
 
 /** Expanded/collapsed choice the user made by tapping an inline activity or
@@ -1198,9 +1204,9 @@ fun rememberAppNoticeState(): AppNoticeState = remember { AppNoticeState() }
 
 /**
  * Provides a shared [AppNoticeState] and renders the floating bottom notice
- * banner above [content] (including in-tree sheets and dialogs). Idempotent
- * when nested so screens work standalone in tests while sharing a single root
- * host under [RootView].
+ * banner above [content] (including in-tree sheets and overlays within the
+ * activity window). Idempotent when nested so screens work standalone in tests
+ * while sharing a single root host under [RootView].
  */
 @Composable
 fun ProvideAppNotice(
@@ -1252,10 +1258,18 @@ fun AppNoticeHost(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
+                .defaultMinSize(minHeight = 48.dp)
                 .shadow(elevation = 8.dp, shape = shape)
                 .clip(shape)
                 .background(AppPalette.panelHi, shape)
                 .border(1.dp, active.tone.borderColor, shape)
+                .semantics {
+                    liveRegion = if (active.tone == AppNoticeTone.ERROR) {
+                        LiveRegionMode.Assertive
+                    } else {
+                        LiveRegionMode.Polite
+                    }
+                }
                 .pointerInput(active.id) {
                     var dragY = 0f
                     detectVerticalDragGestures(
@@ -1306,6 +1320,26 @@ fun AppNoticeHost(
                 size = 16.dp,
                 tint = AppPalette.dim,
             )
+        }
+    }
+}
+
+internal fun openLinkErrorNotice(error: Throwable): String =
+    error.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not open that link"
+
+internal fun launchOpenExternalUrl(
+    scope: CoroutineScope,
+    notices: AppNoticeState,
+    url: String,
+    opener: suspend (String) -> Unit,
+) {
+    scope.launch {
+        try {
+            opener(url)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            notices.show(openLinkErrorNotice(e), tone = AppNoticeTone.ERROR)
         }
     }
 }

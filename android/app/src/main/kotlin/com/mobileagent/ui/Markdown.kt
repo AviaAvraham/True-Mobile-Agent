@@ -456,8 +456,8 @@ fun MarkdownView(
         if (isOpenableLink(url)) {
             try {
                 linkOpener(url.trim())
-            } catch (_: Throwable) {
-                notices?.show("Could not open that link", tone = AppNoticeTone.ERROR)
+            } catch (e: Throwable) {
+                notices?.show(openLinkErrorNotice(e), tone = AppNoticeTone.ERROR)
             }
         }
     }

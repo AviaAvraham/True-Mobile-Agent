@@ -152,7 +152,7 @@ class SetupScreenTest {
     }
 
     @Test
-    fun grantActionsCallPlatformAndShowFailureSnackbar() {
+    fun grantActionsCallPlatformAndShowFailureNotice() {
         val harness = harness(
             settings = Settings(onboarded = false),
             load = false,

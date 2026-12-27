@@ -211,7 +211,7 @@ class ComposerChatTest {
     }
 
     @Test
-    fun locationFailureShowsExactSnackbar() {
+    fun locationFailureShowsExactNotice() {
         val bridge = UiBridge(
             currentLocation = { throw SecurityException("Location permission was not granted.") },
         )
@@ -229,7 +229,7 @@ class ComposerChatTest {
     }
 
     @Test
-    fun imageErrorUsesExactSnackbarCopy() {
+    fun imageErrorUsesExactNoticeCopy() {
         val bridge = UiBridge(
             pickImage = { throw IllegalStateException("picker exploded") },
         )
@@ -246,7 +246,7 @@ class ComposerChatTest {
     }
 
     @Test
-    fun fileErrorUsesExactSnackbarCopy() {
+    fun fileErrorUsesExactNoticeCopy() {
         val bridge = UiBridge(
             pickFile = { throw IllegalStateException("file boom") },
         )
@@ -293,7 +293,7 @@ class ComposerChatTest {
     }
 
     @Test
-    fun dictationFailureShowsExactSnackbar() {
+    fun dictationFailureShowsExactNotice() {
         val bridge = UiBridge(speech = { throw IllegalStateException("no mic") })
         chatContent(ChatState(threadId = "t1"), bridge = bridge)
 
