@@ -1,13 +1,11 @@
 // Kotlin - ui/RootViewTest.kt - root shell: setup gate, confirmation host,
-// routes (Settings/Usage/Browser), back navigation, deep-link initial route,
-// notification request, resume refresh and browser -> chat composer return.
+// routes (Settings/Usage), back navigation, deep-link initial route,
+// notification request and resume refresh.
 package com.mobileagent.ui
 
-import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -48,35 +46,6 @@ import org.robolectric.annotation.Config
 import java.time.Duration
 import java.time.Instant
 
-private class FakeRootBrowserEngine(private val callbacks: BrowserCallbacks) : BrowserEngine {
-    val loaded = mutableListOf<String>()
-    var flushes = 0
-
-    override val view: View? = null
-
-    override fun loadUrl(url: String) {
-        loaded.add(url)
-    }
-
-    override fun reload() {}
-
-    override fun goBack() {}
-
-    override fun goForward() {}
-
-    override fun canGoBack(): Boolean = false
-
-    override fun canGoForward(): Boolean = false
-
-    override fun flushCookies() {
-        flushes++
-    }
-
-    override fun destroy() {}
-
-    fun pageFinished(url: String) = callbacks.onPageFinished(url)
-}
-
 private class RootTestLifecycleOwner : LifecycleOwner {
     val registry = LifecycleRegistry(this)
     override val lifecycle: Lifecycle get() = registry
@@ -90,24 +59,16 @@ class RootViewTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     private lateinit var scope: CoroutineScope
-    private var browser: FakeRootBrowserEngine? = null
-    private val browserFactory = BrowserEngineFactory { _, callbacks ->
-        FakeRootBrowserEngine(callbacks).also { browser = it }
-    }
 
     @Before
     fun setUp() {
         AppRouteObserver.resetForTests()
-        appOrientation.setter = {}
-        browser = null
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     }
 
     @After
     fun tearDown() {
         scope.cancel()
-        appOrientation.setter = null
-        appOrientation.reset()
         AppRouteObserver.resetForTests()
     }
 
@@ -236,7 +197,6 @@ class RootViewTest {
                             appState = harness.app,
                             usageFetcher = usageFetcher,
                             deviceUsage = emptyDeviceUsage,
-                            browserEngineFactory = browserFactory,
                         )
                     }
                 }
@@ -251,37 +211,6 @@ class RootViewTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("settings_screen").assertExists()
             composeRule.onNodeWithContentDescription("Back").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("chat_root").assertExists()
-        } finally {
-            harness.cleanup()
-        }
-    }
-
-    @Test
-    fun browserRouteSystemBackReturnsToChatWhenPageCannotGoBack() {
-        val harness = buildAppHarness(
-            scope = scope,
-            settingsStorage = onboardedStorage(),
-            modelsLoader = { emptyList() },
-        )
-        try {
-            runBlocking { harness.app.load() }
-            composeRule.setContent {
-                CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
-                    TestHarness {
-                        RootView(
-                            appState = harness.app,
-                            initialBackStack = listOf(AppRoute.CHAT, AppRoute.BROWSER),
-                            browserEngineFactory = browserFactory,
-                        )
-                    }
-                }
-            }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("browser_screen").assertExists()
-            assertEquals(listOf("https://www.google.com"), browser?.loaded)
-            composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("chat_root").assertExists()
         } finally {
@@ -414,46 +343,6 @@ class RootViewTest {
             composeRule.waitForIdle()
             val after = harness.platform.calls.count { it == "capabilities" }
             assertTrue("expected a refresh on resume ($base -> $after)", after > base)
-        } finally {
-            harness.cleanup()
-        }
-    }
-
-    @Test
-    fun browserReturnedUrlPrefillsChatComposer() {
-        val harness = buildAppHarness(
-            scope = scope,
-            settingsStorage = onboardedStorage(),
-            modelsLoader = { emptyList() },
-        )
-        try {
-            runBlocking { harness.app.load() }
-            composeRule.setContent {
-                CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
-                    TestHarness {
-                        RootView(
-                            appState = harness.app,
-                            initialBackStack = listOf(AppRoute.CHAT, AppRoute.BROWSER),
-                            browserEngineFactory = browserFactory,
-                        )
-                    }
-                }
-            }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("browser_screen").assertExists()
-
-            browser!!.pageFinished("https://news.example/story")
-            composeRule.waitForIdle()
-            composeRule.onNodeWithTag("browser_hand_to_agent").performClick()
-            composeRule.waitForIdle()
-
-            composeRule.onNodeWithTag("chat_root").assertExists()
-            val text = composeRule.onNodeWithTag("chat_input")
-                .fetchSemanticsNode().config[SemanticsProperties.EditableText].text
-            assertEquals(
-                "Using your own browser, open https://news.example/story and tell me what matters on it.",
-                text,
-            )
         } finally {
             harness.cleanup()
         }

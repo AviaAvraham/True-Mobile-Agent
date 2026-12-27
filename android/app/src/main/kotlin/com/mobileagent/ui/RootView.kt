@@ -1,5 +1,5 @@
 // Kotlin - ui/RootView.kt - app root: setup-vs-chat gate, route shell,
-// confirmation host, orientation/accent application, notification request
+// confirmation host, accent application, notification request
 // and resume refresh (Dart lib/main.dart + route_observer).
 package com.mobileagent.ui
 
@@ -58,10 +58,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-enum class AppRoute { CHAT, SETTINGS, USAGE, BROWSER }
+enum class AppRoute { CHAT, SETTINGS, USAGE }
 
 /** Compose replacement for Dart's global routeObserver: reports the active
- * route so browser/refresh hooks can subscribe. */
+ * route so refresh hooks can subscribe. */
 object AppRouteObserver {
     private val _route = MutableStateFlow(AppRoute.CHAT)
     val route: StateFlow<AppRoute> = _route.asStateFlow()
@@ -80,21 +80,16 @@ fun RootView(
     appState: AppState,
     modifier: Modifier = Modifier,
     initialRoute: AppRoute = AppRoute.CHAT,
-    initialBackStack: List<AppRoute> = listOf(initialRoute),
     bridge: UiBridge? = null,
     /** Test seam for the Usage screen; production uses the shared cached client. */
     usageFetcher: UsageFetcher? = null,
     /** Test seam for the Usage device card. */
     deviceUsage: DeviceUsageSource? = null,
-    /** Test seam for the Browser engine; production hosts a real WebView. */
-    browserEngineFactory: BrowserEngineFactory = WebViewEngineFactory,
 ) = ProvideAppNotice {
     val settings by appState.settings.collectAsState()
     val pending by appState.pendingConfirm.collectAsState()
     val overrides by appState.runtimeOverrides.collectAsState()
-    val backStack = remember {
-        mutableStateListOf(*initialBackStack.ifEmpty { listOf(initialRoute) }.toTypedArray())
-    }
+    val backStack = remember { mutableStateListOf(initialRoute) }
     val route = backStack.last()
 
     if (bridge != null) {
@@ -109,7 +104,6 @@ fun RootView(
                 modifier = modifier,
                 usageFetcher = usageFetcher,
                 deviceUsage = deviceUsage,
-                browserEngineFactory = browserEngineFactory,
             )
         }
     } else {
@@ -123,7 +117,6 @@ fun RootView(
             modifier = modifier,
             usageFetcher = usageFetcher,
             deviceUsage = deviceUsage,
-            browserEngineFactory = browserEngineFactory,
         )
     }
 }
@@ -139,7 +132,6 @@ private fun RootScaffold(
     modifier: Modifier,
     usageFetcher: UsageFetcher?,
     deviceUsage: DeviceUsageSource?,
-    browserEngineFactory: BrowserEngineFactory,
 ) {
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -151,17 +143,14 @@ private fun RootScaffold(
         if (accent != null) AppPalette.setAccentColor(accent) else AppPalette.resetAccent()
     }
 
-    // Portrait lock at mount and re-asserted on every resume; a genuine
-    // background -> foreground transition also refreshes app state (Dart
+    // A genuine background -> foreground transition refreshes app state (Dart
     // didChangeAppLifecycleState).
-    LaunchedEffect(Unit) { appOrientation.apply() }
     DisposableEffect(lifecycleOwner) {
         var backgrounded = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> backgrounded = true
                 Lifecycle.Event.ON_RESUME -> {
-                    appOrientation.apply()
                     if (backgrounded) {
                         backgrounded = false
                         if (appState.loaded.value) {
@@ -199,14 +188,10 @@ private fun RootScaffold(
         withContext(Dispatchers.IO) { usageClient!!.fetchCached(s, force) }
     }
 
-    var chatComposerText by remember { mutableStateOf<String?>(null) }
-
     val popRoute: () -> Unit = {
         if (backStack.size > 1) backStack.removeAt(backStack.size - 1)
     }
 
-    // BrowserScreen composes its own BackHandler later (higher priority while
-    // the WebView can go back); once it cannot, this one pops the route.
     BackHandler(enabled = backStack.size > 1) {
         popRoute()
     }
@@ -220,13 +205,11 @@ private fun RootScaffold(
             )
         } else {
             // Keep the chat mounted underneath pushed routes so composer
-            // drafts/attachments survive Settings/Usage/Browser round trips.
+            // drafts/attachments survive Settings/Usage round trips.
             ChatScreen(
                 appState = appState,
                 active = route == AppRoute.CHAT,
                 onOpenSettings = { backStack.add(AppRoute.SETTINGS) },
-                incomingText = chatComposerText,
-                onIncomingTextConsumed = { chatComposerText = null },
             )
             if (route != AppRoute.CHAT) {
                 Box(
@@ -245,16 +228,6 @@ private fun RootScaffold(
                             fetcher = effectiveFetcher,
                             deviceUsage = deviceUsage,
                             onBack = popRoute,
-                        )
-                        AppRoute.BROWSER -> BrowserScreen(
-                            engineFactory = browserEngineFactory,
-                            onClose = { url ->
-                                popRoute()
-                                if (url.isNotEmpty()) {
-                                    chatComposerText =
-                                        "Using your own browser, open $url and tell me what matters on it."
-                                }
-                            },
                         )
                         AppRoute.CHAT -> Unit
                     }

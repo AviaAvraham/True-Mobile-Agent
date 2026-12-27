@@ -57,15 +57,12 @@ class SettingsPermRowsTest {
 
     @Before
     fun setUp() {
-        appOrientation.setter = {}
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
     }
 
     @After
     fun tearDown() {
         scope.cancel()
-        appOrientation.setter = null
-        appOrientation.reset()
         AppRouteObserver.resetForTests()
     }
 

@@ -48,7 +48,6 @@ class SetupScreenTest {
     @Before
     fun setUp() {
         AppRouteObserver.resetForTests()
-        appOrientation.setter = {}
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         // Tests must not depend on a local android/secrets.properties build.
         originalSecrets = Settings.secrets
@@ -59,8 +58,6 @@ class SetupScreenTest {
     fun tearDown() {
         Settings.secrets = originalSecrets
         scope.cancel()
-        appOrientation.setter = null
-        appOrientation.reset()
         AppRouteObserver.resetForTests()
     }
 

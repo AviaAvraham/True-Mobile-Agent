@@ -70,7 +70,6 @@ class ReturnToChatTest {
     fun setUp() {
         Settings.secrets = Secrets()
         ShadowToast.reset()
-        appOrientation.setter = {}
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
         server = FakeLlmServer().also { it.start() }
     }
@@ -81,8 +80,6 @@ class ReturnToChatTest {
         scope.cancel()
         Settings.secrets = originalSecrets
         ShadowToast.reset()
-        appOrientation.setter = null
-        appOrientation.reset()
         AppRouteObserver.resetForTests()
         harnesses.forEach { it.cleanup() }
         harnesses.clear()

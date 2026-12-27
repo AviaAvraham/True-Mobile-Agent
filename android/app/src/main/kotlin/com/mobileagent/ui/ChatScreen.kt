@@ -93,9 +93,6 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     onOpenSettings: () -> Unit = {},
-    /** One-shot composer text (e.g. the URL returned by the browser screen). */
-    incomingText: String? = null,
-    onIncomingTextConsumed: () -> Unit = {},
 ) {
     val state by appState.state.collectAsState()
     val settings by appState.settings.collectAsState()
@@ -136,8 +133,6 @@ fun ChatScreen(
         onCancelQueued = { index -> appState.cancelQueued(index) },
         onBackgroundCommand = { jobId -> appState.backgroundCommand(jobId) },
         onOpenSettings = onOpenSettings,
-        incomingText = incomingText,
-        onIncomingTextConsumed = onIncomingTextConsumed,
         onDismissExternalPrompt = { appState.dismissExternalPrompt() },
         onRunExternalPrompt = { appState.runExternalPrompt() },
         onGrantAllFiles = { bridge.requestAllFiles() },
@@ -175,8 +170,6 @@ fun ChatContent(
     onCancelQueued: (Int) -> Unit = {},
     onBackgroundCommand: (Int) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    incomingText: String? = null,
-    onIncomingTextConsumed: () -> Unit = {},
     onDismissExternalPrompt: () -> Unit = {},
     onRunExternalPrompt: () -> Unit = {},
     onGrantAllFiles: () -> Unit = {},
@@ -215,15 +208,6 @@ fun ChatContent(
     val contentSize = transcriptContentSize(state.messages) + if (showRunStatus) 28 else 0
     val showJump by remember(listState) {
         derivedStateOf { shouldShowJumpPill(listState, thresholdPx, minRangePx) }
-    }
-
-    // Browser "Hand to agent": replace the composer text with the returned
-    // URL prompt, cursor at the end (Dart `_openBrowser`).
-    LaunchedEffect(incomingText) {
-        if (incomingText != null) {
-            input = TextFieldValue(incomingText, selection = TextRange(incomingText.length))
-            onIncomingTextConsumed()
-        }
     }
 
     // Stash/restore composer drafts when the thread switches under the screen.
