@@ -35,8 +35,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -83,6 +81,7 @@ import com.mobileagent.model.ThreadMeta
 import com.mobileagent.model.formatLocationSnippet
 import com.mobileagent.model.modelDisplayName
 import com.mobileagent.ui.theme.AppPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 private const val RUN_COMMAND_STATUS = "run command"
@@ -192,12 +191,12 @@ fun ChatContent(
     onRefreshPermissions: () -> Unit = {},
     appState: AppState? = null,
     drawerState: AppDrawerState = rememberAppDrawerState(),
-) {
+) = ProvideAppNotice {
     val bridge = LocalUiBridge.current
     val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val notices = LocalAppNotice.current!!
     val listState = rememberLazyListState()
     val density = LocalDensity.current
     val thresholdPx = with(density) { 32.dp.toPx() }
@@ -254,11 +253,8 @@ fun ChatContent(
         if (showPermissions) showPermissions = false else showModelSheet = false
     }
 
-    fun snack(message: String) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
+    fun notice(message: String, tone: AppNoticeTone = AppNoticeTone.ERROR) {
+        notices.show(message, tone = tone)
     }
 
     fun runBridge(block: suspend () -> Unit) {
@@ -266,18 +262,17 @@ fun ChatContent(
             try {
                 block()
                 onRefreshPermissions()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                snack("Grant failed: ${e.message ?: e}")
+                notice("Grant failed: ${e.message ?: e}")
             }
         }
     }
 
     val copyText: (String) -> Unit = { text ->
         clipboard.setText(AnnotatedString(text))
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar("Copied")
-        }
+        notices.show("Copied", durationMs = APP_NOTICE_COPY_DURATION_MS)
     }
 
     val startEdit: (ChatMessage) -> Unit = { message ->
@@ -328,8 +323,10 @@ fun ChatContent(
                     mime = (picked["mime"] as? String) ?: "image/jpeg",
                     label = picked["name"] as? String,
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                snack("Could not attach image: ${e.message ?: e}")
+                notice("Could not attach image: ${e.message ?: e}")
             } finally {
                 picking = false
             }
@@ -360,8 +357,10 @@ fun ChatContent(
                     val next = "$current${if (needsSpace) " " else ""}$path "
                     input = TextFieldValue(next, selection = TextRange(next.length))
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                snack("Could not attach file: ${e.message ?: e}")
+                notice("Could not attach file: ${e.message ?: e}")
             } finally {
                 picking = false
             }
@@ -378,8 +377,10 @@ fun ChatContent(
                     throw IllegalStateException("The bridge returned no coordinates.")
                 }
                 appendLocation(formatLocationSnippet(lat, lon))
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                snack("Could not get the location: ${e.message ?: e}")
+                notice("Could not get the location: ${e.message ?: e}")
             }
         }
     }
@@ -391,8 +392,10 @@ fun ChatContent(
             try {
                 val transcript = bridge.speech()
                 insertAtCursor(transcript)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
-                snack("Could not dictate: ${e.message ?: e}")
+                notice("Could not dictate: ${e.message ?: e}")
             } finally {
                 dictating = false
             }
@@ -454,7 +457,6 @@ fun ChatContent(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = AppPalette.ink,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 ChatTopBar(
                     state = state,

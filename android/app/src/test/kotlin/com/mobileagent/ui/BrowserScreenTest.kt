@@ -297,7 +297,7 @@ class BrowserScreenTest {
     }
 
     @Test
-    fun copyLinkWritesCurrentUrlAndShowsSnackbar() {
+    fun copyLinkWritesCurrentUrlAndShowsNotice() {
         val clipboard = FakeClipboard()
         render(initialUrl = "https://example.com", clipboard = clipboard)
         composeRule.waitForIdle()

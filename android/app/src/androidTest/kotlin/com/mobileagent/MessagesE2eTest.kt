@@ -1,5 +1,5 @@
 // Kotlin - MessagesE2eTest.kt - instrumentation E2E: MessageActions (user
-// pencil+copy, copy to clipboard + Copied snackbar, edit prefill + hint,
+// pencil+copy, copy to clipboard + Copied notice, edit prefill + hint,
 // assistant has no pencil) and markdown/tool-row rendering.
 package com.mobileagent
 
@@ -70,7 +70,7 @@ class MessagesE2eTest {
         assertTrue("user message should carry a copy action", harness.exists(userCopy))
         assertFalse("assistant reply must not carry an edit action", harness.exists(assistantEdit))
 
-        // Copy puts the prompt on the clipboard and shows the Copied snackbar.
+        // Copy puts the prompt on the clipboard and shows the Copied notice.
         composeRule.onNode(userCopy).performClick()
         harness.waitForText("Copied")
         assertEquals(prompt, harness.readClipboardText())

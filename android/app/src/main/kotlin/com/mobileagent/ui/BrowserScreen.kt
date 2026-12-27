@@ -36,8 +36,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -45,7 +43,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -233,13 +230,12 @@ fun BrowserScreen(
     initialUrl: String = "https://www.google.com",
     onClose: (String) -> Unit = {},
     engineFactory: BrowserEngineFactory = WebViewEngineFactory,
-) {
+) = ProvideAppNotice {
     AllowRotation {
         val context = LocalContext.current
         val clipboard = LocalClipboardManager.current
         val focusManager = LocalFocusManager.current
-        val scope = rememberCoroutineScope()
-        val snackbarHostState = remember { SnackbarHostState() }
+        val notices = LocalAppNotice.current!!
 
         var current by remember { mutableStateOf(initialUrl) }
         var urlText by remember { mutableStateOf(initialUrl) }
@@ -308,7 +304,6 @@ fun BrowserScreen(
                 .testTag("browser_screen"),
             containerColor = AppPalette.ink,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
@@ -455,10 +450,7 @@ fun BrowserScreen(
                             tooltip = "Copy link",
                             onClick = {
                                 clipboard.setText(AnnotatedString(current))
-                                scope.launch {
-                                    snackbarHostState.currentSnackbarData?.dismiss()
-                                    snackbarHostState.showSnackbar("Link copied")
-                                }
+                                notices.show("Link copied", durationMs = APP_NOTICE_COPY_DURATION_MS)
                             },
                             size = 20.dp,
                             padding = 10.dp,

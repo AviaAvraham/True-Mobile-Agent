@@ -22,7 +22,9 @@ fun TestHarness(
     content: @Composable () -> Unit,
 ) {
     AppTheme {
-        Box(Modifier.fillMaxSize().background(background)) { content() }
+        Box(Modifier.fillMaxSize().background(background)) {
+            ProvideAppNotice { content() }
+        }
     }
 }
 

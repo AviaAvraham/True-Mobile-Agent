@@ -450,13 +450,14 @@ fun MarkdownView(
     onOpenLink: ((String) -> Unit)? = null,
 ) {
     val bridge = LocalUiBridge.current
+    val notices = LocalAppNotice.current
     val linkOpener: (String) -> Unit = onOpenLink ?: { url -> bridge.openExternalUrl(url) }
     val handledOpen: (String) -> Unit = { url ->
         if (isOpenableLink(url)) {
             try {
                 linkOpener(url.trim())
-            } catch (_: Throwable) {
-                // Link failures never crash the transcript.
+            } catch (e: Throwable) {
+                notices?.show(openLinkErrorNotice(e), tone = AppNoticeTone.ERROR)
             }
         }
     }

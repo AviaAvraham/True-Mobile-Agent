@@ -885,7 +885,7 @@ class SettingsScreenBehaviorTest {
     // ---- grant errors + explain sheet copy ----------------------------------
 
     @Test
-    fun alreadyGrantedShowsSnackbar() {
+    fun alreadyGrantedShowsNotice() {
         val platform = settingsPlatform(allFiles = true)
         val h = settingsHarness(scope, platform = platform)
         try {
@@ -903,7 +903,7 @@ class SettingsScreenBehaviorTest {
     }
 
     @Test
-    fun grantBridgeFailureShowsGrantFailedSnackbar() {
+    fun grantBridgeFailureShowsGrantFailedNotice() {
         val failingBridge = UiBridge(
             requestMedia = { throw IllegalStateException("denied") },
         )

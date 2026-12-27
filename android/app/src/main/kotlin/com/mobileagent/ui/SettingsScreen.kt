@@ -37,8 +37,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -286,7 +284,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier,
     onBack: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
-) {
+) = ProvideAppNotice {
     val settings by appState.settings.collectAsState()
     val memoryState by appState.memory.collectAsState()
     val runtimeOverrides by appState.runtimeOverrides.collectAsState()
@@ -303,7 +301,7 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val bridge = LocalUiBridge.current
     val focusManager = LocalFocusManager.current
-    val snackbarHostState = remember { SnackbarHostState() }
+    val notices = LocalAppNotice.current!!
     val lifecycleOwner = LocalLifecycleOwner.current
 
     var classifierPicker by remember { mutableStateOf(false) }
@@ -327,11 +325,8 @@ fun SettingsScreen(
         }
     }
 
-    fun snack(text: String) {
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(text)
-        }
+    fun notice(text: String, tone: AppNoticeTone = AppNoticeTone.INFO) {
+        notices.show(text, tone = tone)
     }
 
     fun persistNow() {
@@ -377,7 +372,7 @@ fun SettingsScreen(
         form.pendingGrant = null
         disarmWatchers()
         appState.refresh()
-        snack("${kind.label} granted")
+        notice("${kind.label} granted", tone = AppNoticeTone.SUCCESS)
     }
 
     suspend fun finishStillMissing(kind: PermKind) {
@@ -463,13 +458,13 @@ fun SettingsScreen(
                 when (result.outcome) {
                     GrantOutcome.ALREADY_GRANTED -> {
                         appState.refresh()
-                        snack("${kind.label} is already granted")
+                        notice("${kind.label} is already granted")
                     }
                     GrantOutcome.SYSTEM_OPENED -> {}
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                snack("Grant failed: ${e.message ?: e}")
+                notice("Grant failed: ${e.message ?: e}", tone = AppNoticeTone.ERROR)
             }
         }
     }
@@ -504,7 +499,9 @@ fun SettingsScreen(
             appState.loadMcpServers()
             val fresh = appState.mcpServers.value.firstOrNull { it.id == server.id } ?: server
             storeMcp(fresh.copy(tools = tools, lastError = ""))
-            if (!silent) snack("${server.name} connected · ${tools.size} tools")
+            if (!silent) {
+                notice("${server.name} connected · ${tools.size} tools", tone = AppNoticeTone.SUCCESS)
+            }
             return true
         } catch (e: CancellationException) {
             throw e
@@ -512,7 +509,7 @@ fun SettingsScreen(
             val message = if (e is McpException) (e.message ?: "") else (e.message ?: e.toString())
             val fresh = appState.mcpServers.value.firstOrNull { it.id == server.id } ?: server
             storeMcp(fresh.copy(lastError = message))
-            if (!silent) snack("${server.name}: $message")
+            if (!silent) notice("${server.name}: $message", tone = AppNoticeTone.ERROR)
             return false
         } finally {
             form.mcpBusy.remove(server.id)
@@ -567,12 +564,12 @@ fun SettingsScreen(
             )
             storeMcp(cfg)
             signedIn = true
-            snack("${cfg.name} signed in")
+            notice("${cfg.name} signed in", tone = AppNoticeTone.SUCCESS)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             val message = if (e is McpException) (e.message ?: "") else (e.message ?: e.toString())
-            snack("${cfg.name}: $message")
+            notice("${cfg.name}: $message", tone = AppNoticeTone.ERROR)
         } finally {
             form.mcpBusy.remove(cfg.id)
         }
@@ -639,7 +636,10 @@ fun SettingsScreen(
                                 .map { it.endpoint }
                                 .toSet()
                             if (effectiveEndpoints.isEmpty()) {
-                                snack("Google granted no usable access — nothing connected")
+                                notice(
+                                    "Google granted no usable access — nothing connected",
+                                    tone = AppNoticeTone.ERROR,
+                                )
                                 return@launch
                             }
                         }
@@ -647,7 +647,7 @@ fun SettingsScreen(
                         throw e
                     } catch (e: Throwable) {
                         val message = if (e is McpException) (e.message ?: "") else (e.message ?: e.toString())
-                        snack("Google sign-in failed: $message")
+                        notice("Google sign-in failed: $message", tone = AppNoticeTone.ERROR)
                         return@launch
                     }
                 }
@@ -672,12 +672,13 @@ fun SettingsScreen(
                 val toolTotal = appState.mcpServers.value
                     .filter { it.endpoint in effectiveEndpoints }
                     .sumOf { it.tools.size }
-                snack(
+                notice(
                     if (failures == 0) {
                         "Google connected · ${effectiveEndpoints.size} services, $toolTotal tools"
                     } else {
                         "Google connected with errors · $failures service(s) failed — see list"
                     },
+                    tone = if (failures == 0) AppNoticeTone.SUCCESS else AppNoticeTone.ERROR,
                 )
             } finally {
                 form.googleConnecting = false
@@ -688,7 +689,7 @@ fun SettingsScreen(
     fun removeMcp(server: McpServerConfig) {
         scope.launch {
             appState.saveMcpServers(appState.mcpServers.value.filter { it.id != server.id })
-            snack("${server.name} removed")
+            notice("${server.name} removed")
         }
     }
 
@@ -730,11 +731,14 @@ fun SettingsScreen(
                         (if (contains) ", including ${modelDisplayName(models, snapshot.model)}" else "") +
                         "."
                 }
-                snack(copy)
+                notice(
+                    copy,
+                    tone = if (models.isEmpty()) AppNoticeTone.INFO else AppNoticeTone.SUCCESS,
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
-                snack(e.toString())
+                notice(e.toString(), tone = AppNoticeTone.ERROR)
             } finally {
                 form.testing = false
             }
@@ -783,7 +787,7 @@ fun SettingsScreen(
             )
             appState.updateSettingsAsync(defaults)
             seedForm(form, defaults)
-            snack("Settings restored to defaults")
+            notice("Settings restored to defaults")
         }
     }
 
@@ -843,7 +847,6 @@ fun SettingsScreen(
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = AppPalette.ink,
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 SettingsTopBar(
                     title = if (form.page == 0) "Settings" else categoryTitle(form.page),
@@ -1166,7 +1169,7 @@ fun SettingsScreen(
                                             scope.launch {
                                                 appState.setMemory(form.memory)
                                                 form.memoryDirty = false
-                                                snack("Memory saved")
+                                                notice("Memory saved", tone = AppNoticeTone.SUCCESS)
                                             }
                                         },
                                     )
@@ -1415,7 +1418,7 @@ fun SettingsScreen(
                                             .clickable {
                                                 scope.launch {
                                                     appState.clearRuntimeOverrides()
-                                                    snack("Runtime overrides cleared")
+                                                    notice("Runtime overrides cleared")
                                                 }
                                             }
                                             .semantics { role = Role.Button }
@@ -1614,7 +1617,7 @@ fun SettingsScreen(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Throwable) {
-                            snack("Could not open Termux: ${e.message ?: e}")
+                            notice("Could not open Termux: ${e.message ?: e}", tone = AppNoticeTone.ERROR)
                         }
                     }
                 },
