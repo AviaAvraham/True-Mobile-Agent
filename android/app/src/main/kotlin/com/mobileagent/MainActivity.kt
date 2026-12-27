@@ -15,12 +15,16 @@ import androidx.compose.ui.Modifier
 import androidx.lifecycle.lifecycleScope
 import com.mobileagent.app.MobileAgentApp
 import com.mobileagent.platform.ActivityResultLaunchers
+import com.mobileagent.ui.AppNoticeState
+import com.mobileagent.ui.AppNoticeTone
 import com.mobileagent.ui.LocalUiBridge
+import com.mobileagent.ui.ProvideAppNotice
 import com.mobileagent.ui.RootView
 import com.mobileagent.ui.UiBridge
 import com.mobileagent.ui.appOrientation
 import com.mobileagent.ui.theme.AppPalette
 import com.mobileagent.ui.theme.AppTheme
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -45,12 +49,16 @@ class MainActivity : ComponentActivity() {
         appOrientation.bindActivity(this)
         val appState = container.appState
         lifecycleScope.launch { appState.load() }
+        val noticeState = AppNoticeState()
         val bridge = UiBridge(
             openExternalUrl = { url ->
                 lifecycleScope.launch {
                     try {
                         container.facade.openExternalUrl(url)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Throwable) {
+                        noticeState.show("Could not open that link", tone = AppNoticeTone.ERROR)
                     }
                 }
             },
@@ -87,7 +95,9 @@ class MainActivity : ComponentActivity() {
             CompositionLocalProvider(LocalUiBridge provides bridge) {
                 AppTheme {
                     Surface(Modifier.fillMaxSize(), color = AppPalette.ink) {
-                        RootView(appState)
+                        ProvideAppNotice(state = noticeState) {
+                            RootView(appState)
+                        }
                     }
                 }
             }

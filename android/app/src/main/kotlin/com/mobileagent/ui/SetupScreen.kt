@@ -21,13 +21,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -42,6 +39,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobileagent.agent.AppState
 import com.mobileagent.ui.theme.AppPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 @Composable
@@ -49,7 +47,7 @@ fun SetupScreen(
     appState: AppState,
     modifier: Modifier = Modifier,
     onOpenSettings: () -> Unit = {},
-) {
+) = ProvideAppNotice {
     val settings by appState.settings.collectAsState()
     val allFiles by appState.allFiles.collectAsState()
     val screenControl by appState.screenControl.collectAsState()
@@ -57,21 +55,19 @@ fun SetupScreen(
     val notificationsAllowed by appState.notificationsAllowed.collectAsState()
     val bridge = LocalUiBridge.current
     val scope = rememberCoroutineScope()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val notices = LocalAppNotice.current!!
     val keyOk = settings.hasKey
 
     fun showError(e: Throwable) {
-        val message = "Grant failed: ${e.message ?: e}"
-        scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            snackbarHostState.showSnackbar(message)
-        }
+        notices.show("Grant failed: ${e.message ?: e}", tone = AppNoticeTone.ERROR)
     }
 
     fun runBridge(block: suspend () -> Unit) {
         scope.launch {
             try {
                 block()
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Throwable) {
                 showError(e)
             }
@@ -81,7 +77,6 @@ fun SetupScreen(
     Scaffold(
         modifier = modifier.fillMaxSize().testTag("setup_screen"),
         containerColor = AppPalette.ink,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
     ) { scaffoldPadding ->
         Column(
             modifier = Modifier

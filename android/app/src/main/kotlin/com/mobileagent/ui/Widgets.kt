@@ -4,16 +4,21 @@ package com.mobileagent.ui
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +31,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -39,7 +46,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +62,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
@@ -1111,5 +1121,191 @@ fun EffortChip(
             overflow = TextOverflow.Ellipsis,
             style = AppPalette.mono(size = 11f, color = AppPalette.text),
         )
+    }
+}
+
+// ---- floating bottom notices ------------------------------------------------
+
+private const val APP_NOTICE_FADE_MS = 160
+const val APP_NOTICE_COPY_DURATION_MS = 900L
+
+enum class AppNoticeTone {
+    INFO,
+    SUCCESS,
+    ERROR;
+
+    val dotColor: Color
+        get() = when (this) {
+            INFO -> AppPalette.accent
+            SUCCESS -> AppPalette.ok
+            ERROR -> AppPalette.danger
+        }
+
+    val borderColor: Color
+        get() = when (this) {
+            INFO -> AppPalette.line
+            SUCCESS -> AppPalette.ok.copy(alpha = 0.45f)
+            ERROR -> AppPalette.danger.copy(alpha = 0.55f)
+        }
+
+    val defaultDurationMs: Long
+        get() = when (this) {
+            ERROR -> 6_000L
+            INFO, SUCCESS -> 4_000L
+        }
+}
+
+data class AppNoticeEntry(
+    val id: Long,
+    val message: String,
+    val tone: AppNoticeTone,
+    val durationMs: Long,
+)
+
+class AppNoticeState {
+    private var seq = 0L
+
+    var entry by mutableStateOf<AppNoticeEntry?>(null)
+        private set
+
+    var visible by mutableStateOf(false)
+        private set
+
+    fun show(
+        message: String,
+        tone: AppNoticeTone = AppNoticeTone.INFO,
+        durationMs: Long = tone.defaultDurationMs,
+    ) {
+        seq += 1L
+        entry = AppNoticeEntry(
+            id = seq,
+            message = message,
+            tone = tone,
+            durationMs = durationMs.coerceAtLeast(100L),
+        )
+        visible = true
+    }
+
+    fun dismiss() {
+        visible = false
+    }
+}
+
+val LocalAppNotice = compositionLocalOf<AppNoticeState?> { null }
+
+@Composable
+fun rememberAppNoticeState(): AppNoticeState = remember { AppNoticeState() }
+
+/**
+ * Provides a shared [AppNoticeState] and renders the floating bottom notice
+ * banner above [content] (including in-tree sheets and dialogs). Idempotent
+ * when nested so screens work standalone in tests while sharing a single root
+ * host under [RootView].
+ */
+@Composable
+fun ProvideAppNotice(
+    state: AppNoticeState? = null,
+    content: @Composable () -> Unit,
+) {
+    val existing = LocalAppNotice.current
+    if (existing != null && state == null) {
+        content()
+        return
+    }
+    val hostState = state ?: rememberAppNoticeState()
+    CompositionLocalProvider(LocalAppNotice provides hostState) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            content()
+            AppNoticeHost(
+                state = hostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .imePadding()
+                    .navigationBarsPadding()
+                    .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            )
+        }
+    }
+}
+
+@Composable
+fun AppNoticeHost(
+    state: AppNoticeState,
+    modifier: Modifier = Modifier,
+) {
+    val current = state.entry
+    LaunchedEffect(current?.id, state.visible) {
+        if (current != null && state.visible) {
+            delay(current.durationMs)
+            state.dismiss()
+        }
+    }
+    AnimatedVisibility(
+        visible = state.visible && current != null,
+        modifier = modifier,
+        enter = fadeIn(animationSpec = tween(APP_NOTICE_FADE_MS)),
+        exit = fadeOut(animationSpec = tween(APP_NOTICE_FADE_MS)),
+    ) {
+        val active = current ?: return@AnimatedVisibility
+        val shape = RoundedCornerShape(14.dp)
+        Row(
+            modifier = Modifier
+                .widthIn(max = 520.dp)
+                .fillMaxWidth()
+                .shadow(elevation = 8.dp, shape = shape)
+                .clip(shape)
+                .background(AppPalette.panelHi, shape)
+                .border(1.dp, active.tone.borderColor, shape)
+                .pointerInput(active.id) {
+                    var dragY = 0f
+                    detectVerticalDragGestures(
+                        onDragStart = { dragY = 0f },
+                        onVerticalDrag = { change, dragAmount ->
+                            dragY += dragAmount
+                            if (dragY > 20.dp.toPx()) {
+                                change.consume()
+                                state.dismiss()
+                            }
+                        },
+                    )
+                }
+                .clickable(
+                    enabled = state.visible,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClickLabel = "Dismiss",
+                    role = Role.Button,
+                    onClick = { state.dismiss() },
+                )
+                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .testTag("app_notice"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .background(active.tone.dotColor, CircleShape)
+                    .testTag("app_notice_dot"),
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = active.message,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(
+                    fontSize = 13.sp,
+                    lineHeight = (13 * 1.35f).sp,
+                    color = AppPalette.text,
+                ),
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(10.dp))
+            AppIcon(
+                icon = AppIcons.Close,
+                contentDescription = null,
+                size = 16.dp,
+                tint = AppPalette.dim,
+            )
+        }
     }
 }

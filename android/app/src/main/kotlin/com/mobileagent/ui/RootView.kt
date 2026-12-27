@@ -87,7 +87,7 @@ fun RootView(
     deviceUsage: DeviceUsageSource? = null,
     /** Test seam for the Browser engine; production hosts a real WebView. */
     browserEngineFactory: BrowserEngineFactory = WebViewEngineFactory,
-) {
+) = ProvideAppNotice {
     val settings by appState.settings.collectAsState()
     val pending by appState.pendingConfirm.collectAsState()
     val overrides by appState.runtimeOverrides.collectAsState()
