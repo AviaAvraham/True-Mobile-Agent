@@ -93,8 +93,6 @@ fun ChatScreen(
     modifier: Modifier = Modifier,
     active: Boolean = true,
     onOpenSettings: () -> Unit = {},
-    onOpenUsage: () -> Unit = {},
-    onOpenBrowser: () -> Unit = {},
     /** One-shot composer text (e.g. the URL returned by the browser screen). */
     incomingText: String? = null,
     onIncomingTextConsumed: () -> Unit = {},
@@ -138,8 +136,6 @@ fun ChatScreen(
         onCancelQueued = { index -> appState.cancelQueued(index) },
         onBackgroundCommand = { jobId -> appState.backgroundCommand(jobId) },
         onOpenSettings = onOpenSettings,
-        onOpenUsage = onOpenUsage,
-        onOpenBrowser = onOpenBrowser,
         incomingText = incomingText,
         onIncomingTextConsumed = onIncomingTextConsumed,
         onDismissExternalPrompt = { appState.dismissExternalPrompt() },
@@ -179,8 +175,6 @@ fun ChatContent(
     onCancelQueued: (Int) -> Unit = {},
     onBackgroundCommand: (Int) -> Unit = {},
     onOpenSettings: () -> Unit = {},
-    onOpenUsage: () -> Unit = {},
-    onOpenBrowser: () -> Unit = {},
     incomingText: String? = null,
     onIncomingTextConsumed: () -> Unit = {},
     onDismissExternalPrompt: () -> Unit = {},
@@ -464,10 +458,6 @@ fun ChatContent(
                     catalog = catalog,
                     onNewChat = onNewChat,
                     onChats = { drawerState.open() },
-                    onOpenSettings = onOpenSettings,
-                    onOpenUsage = onOpenUsage,
-                    onOpenBrowser = onOpenBrowser,
-                    onPermissions = { showPermissions = true },
                 )
             },
         ) { padding ->
@@ -664,12 +654,7 @@ private fun ChatTopBar(
     catalog: List<ModelInfo>,
     onNewChat: () -> Unit,
     onChats: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onOpenUsage: () -> Unit,
-    onOpenBrowser: () -> Unit,
-    onPermissions: () -> Unit,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -680,7 +665,7 @@ private fun ChatTopBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(56.dp)
-                .padding(start = 2.dp, end = 4.dp),
+                .padding(start = 2.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconAction(
@@ -731,46 +716,6 @@ private fun ChatTopBar(
                 size = 19.dp,
                 padding = 9.dp,
             )
-            Box {
-                IconAction(
-                    icon = AppIcons.MoreVert,
-                    tooltip = "More",
-                    onClick = { menuOpen = true },
-                    size = 20.dp,
-                    padding = 9.dp,
-                )
-                DropdownMenu(
-                    expanded = menuOpen,
-                    onDismissRequest = { menuOpen = false },
-                    modifier = Modifier.background(AppPalette.panelHi),
-                ) {
-                    val items = listOf(
-                        "Chats" to onChats,
-                        "New chat" to onNewChat,
-                        "Browser" to onOpenBrowser,
-                        "Permissions: ${settings.permissionMode.label}" to onPermissions,
-                        "Settings" to onOpenSettings,
-                        "Usage" to onOpenUsage,
-                    )
-                    for ((label, action) in items) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = label,
-                                    style = TextStyle(fontSize = 14.sp, color = AppPalette.text),
-                                    modifier = Modifier.semantics {
-                                        contentDescription = label
-                                    },
-                                )
-                            },
-                            onClick = {
-                                menuOpen = false
-                                action()
-                            },
-                        )
-                    }
-                }
-            }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(AppPalette.line))
     }

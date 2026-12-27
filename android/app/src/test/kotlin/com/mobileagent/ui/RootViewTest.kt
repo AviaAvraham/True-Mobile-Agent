@@ -221,7 +221,7 @@ class RootViewTest {
     }
 
     @Test
-    fun menuNavigatesToRoutesAndBackReturnsToChat() {
+    fun drawerNavigatesToSettingsAndTopRightMoreMenuIsGone() {
         val harness = buildAppHarness(
             scope = scope,
             settingsStorage = onboardedStorage(),
@@ -243,25 +243,41 @@ class RootViewTest {
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("chat_root").assertExists()
+            composeRule.onNodeWithContentDescription("More").assertDoesNotExist()
 
-            for ((item, tag) in listOf(
-                "Settings" to "settings_screen",
-                "Usage" to "usage_screen",
-            )) {
-                composeRule.onNodeWithContentDescription("More").performClick()
-                composeRule.waitForIdle()
-                composeRule.onNodeWithText(item).performClick()
-                composeRule.waitForIdle()
-                composeRule.onNodeWithTag(tag).assertExists()
-                composeRule.onNodeWithContentDescription("Back").performClick()
-                composeRule.waitForIdle()
-                composeRule.onNodeWithTag("chat_root").assertExists()
-            }
-
-            // Browser: system back leaves the screen when the page cannot go back.
-            composeRule.onNodeWithContentDescription("More").performClick()
+            composeRule.onNodeWithContentDescription("Open navigation menu").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("Browser").performClick()
+            composeRule.onNodeWithText("Settings").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("settings_screen").assertExists()
+            composeRule.onNodeWithContentDescription("Back").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("chat_root").assertExists()
+        } finally {
+            harness.cleanup()
+        }
+    }
+
+    @Test
+    fun browserRouteSystemBackReturnsToChatWhenPageCannotGoBack() {
+        val harness = buildAppHarness(
+            scope = scope,
+            settingsStorage = onboardedStorage(),
+            modelsLoader = { emptyList() },
+        )
+        try {
+            runBlocking { harness.app.load() }
+            composeRule.setContent {
+                CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
+                    TestHarness {
+                        RootView(
+                            appState = harness.app,
+                            initialBackStack = listOf(AppRoute.CHAT, AppRoute.BROWSER),
+                            browserEngineFactory = browserFactory,
+                        )
+                    }
+                }
+            }
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("browser_screen").assertExists()
             assertEquals(listOf("https://www.google.com"), browser?.loaded)
@@ -417,15 +433,12 @@ class RootViewTest {
                     TestHarness {
                         RootView(
                             appState = harness.app,
+                            initialBackStack = listOf(AppRoute.CHAT, AppRoute.BROWSER),
                             browserEngineFactory = browserFactory,
                         )
                     }
                 }
             }
-            composeRule.waitForIdle()
-            composeRule.onNodeWithContentDescription("More").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithText("Browser").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("browser_screen").assertExists()
 

@@ -140,7 +140,7 @@ class DrawerE2eTest {
         createThread(prompt, reply)
         val target = harness.appState.threads.value.first { it.title == prompt }
 
-        harness.openDrawerFromMenu()
+        harness.openDrawer()
         harness.waitForText(prompt)
 
         // Header "New chat" action sits inside the drawer.
@@ -154,7 +154,7 @@ class DrawerE2eTest {
         assertNotEquals(target.id, harness.appState.state.value.threadId)
 
         // Delete the saved thread from the drawer with confirmation.
-        harness.openDrawerFromMenu()
+        harness.openDrawer()
         harness.waitForText(prompt)
         val titleNode = composeRule.onNode(hasText(prompt) and hasAnyAncestor(hasTestTag("drawer")))
             .fetchSemanticsNode()

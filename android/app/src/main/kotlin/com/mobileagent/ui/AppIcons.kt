@@ -11,7 +11,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.Color
@@ -396,7 +395,6 @@ object AppIcons {
     val Note: ImageVector get() = Icons.Default.Notifications
     val Add: ImageVector get() = Icons.Default.Add
     val Close: ImageVector get() = Icons.Default.Close
-    val MoreVert: ImageVector get() = Icons.Default.MoreVert
     val Delete: ImageVector get() = Icons.Default.Delete
     val Settings: ImageVector get() = Icons.Default.Settings
     val Info: ImageVector get() = Icons.Default.Info

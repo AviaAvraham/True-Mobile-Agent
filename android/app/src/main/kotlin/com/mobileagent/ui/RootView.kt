@@ -80,6 +80,7 @@ fun RootView(
     appState: AppState,
     modifier: Modifier = Modifier,
     initialRoute: AppRoute = AppRoute.CHAT,
+    initialBackStack: List<AppRoute> = listOf(initialRoute),
     bridge: UiBridge? = null,
     /** Test seam for the Usage screen; production uses the shared cached client. */
     usageFetcher: UsageFetcher? = null,
@@ -91,7 +92,9 @@ fun RootView(
     val settings by appState.settings.collectAsState()
     val pending by appState.pendingConfirm.collectAsState()
     val overrides by appState.runtimeOverrides.collectAsState()
-    val backStack = remember { mutableStateListOf(initialRoute) }
+    val backStack = remember {
+        mutableStateListOf(*initialBackStack.ifEmpty { listOf(initialRoute) }.toTypedArray())
+    }
     val route = backStack.last()
 
     if (bridge != null) {
@@ -222,8 +225,6 @@ private fun RootScaffold(
                 appState = appState,
                 active = route == AppRoute.CHAT,
                 onOpenSettings = { backStack.add(AppRoute.SETTINGS) },
-                onOpenUsage = { backStack.add(AppRoute.USAGE) },
-                onOpenBrowser = { backStack.add(AppRoute.BROWSER) },
                 incomingText = chatComposerText,
                 onIncomingTextConsumed = { chatComposerText = null },
             )

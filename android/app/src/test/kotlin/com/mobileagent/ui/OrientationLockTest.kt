@@ -312,23 +312,14 @@ class OrientationLockTest {
             runBlocking { harness.app.load() }
             composeRule.setContent {
                 CompositionLocalProvider(LocalLifecycleOwner provides owner) {
-                    TestHarness { RootView(appState = harness.app) }
+                    TestHarness {
+                        RootView(
+                            appState = harness.app,
+                            initialBackStack = listOf(AppRoute.CHAT, AppRoute.BROWSER),
+                        )
+                    }
                 }
             }
-            composeRule.waitForIdle()
-            assertEquals(listOf(kPortraitOrientations), recorded)
-
-            // Resume while on ChatScreen: re-asserts portrait.
-            composeRule.runOnUiThread {
-                owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
-            }
-            composeRule.waitForIdle()
-            assertEquals(listOf(kPortraitOrientations, kPortraitOrientations), recorded)
-
-            // Navigate to the browser route: AllowRotation unlocks.
-            composeRule.onNodeWithContentDescription("More").performClick()
-            composeRule.waitForIdle()
-            composeRule.onNodeWithText("Browser").performClick()
             composeRule.waitForIdle()
             assertEquals(kBrowserOrientations, recorded.last())
             assertEquals(AppRoute.BROWSER, AppRouteObserver.route.value)

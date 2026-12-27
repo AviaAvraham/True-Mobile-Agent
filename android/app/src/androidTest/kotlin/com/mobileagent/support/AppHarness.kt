@@ -430,21 +430,15 @@ class AppHarness(val rule: MainComposeRule) {
         waitForSendIdle(timeoutMs)
     }
 
-    fun openMoreMenu() {
-        clickContentDescription("More")
-        rule.waitForIdle()
+    fun openDrawer() {
+        clickContentDescription("Open navigation menu")
+        waitForTag("drawer")
     }
 
     fun openSettingsFromChat() {
-        openMoreMenu()
+        openDrawer()
         clickText("Settings")
         waitForTag("settings_screen")
-    }
-
-    fun openDrawerFromMenu() {
-        openMoreMenu()
-        clickText("Chats")
-        waitForTag("drawer")
     }
 
     fun closeDrawerIfOpen() {
