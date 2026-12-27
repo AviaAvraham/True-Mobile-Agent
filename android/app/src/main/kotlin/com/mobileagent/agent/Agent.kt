@@ -47,6 +47,13 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.util.concurrent.atomic.AtomicLong
 
+/** Summary of how a run finished so the host can reconcile screen control. */
+data class AgentRunOutcome(
+    val hadScreenSession: Boolean = false,
+    val stayedInApp: Boolean = false,
+    val failed: Boolean = false,
+)
+
 /** Side effects the loop needs from its host (RunController in the app, a
  * fake sink in AgentLoopTest). Mirrors Dart's AgentHooks 1:1. */
 class AgentHooks(
@@ -67,6 +74,8 @@ class AgentHooks(
     /** Reserves a transcript row for a streamed run_command and returns the
      * completer the tool call races against. Null disables streaming. */
     val beginCommand: ((String) -> CompletableDeferred<Int?>)? = null,
+    /** Reports final screen-session and failure flags when the run finishes. */
+    val onOutcome: (AgentRunOutcome) -> Unit = {},
 )
 
 class Agent(
@@ -91,7 +100,7 @@ class Agent(
     private val log: (String) -> Unit = {},
 ) {
 
-    suspend fun run(history: List<ChatMessage>) {
+    suspend fun run(history: List<ChatMessage>): AgentRunOutcome {
         var settings = hooks.settings()
         val mcpServers = try {
             mcp?.loadServers() ?: emptyList()
@@ -190,6 +199,14 @@ class Agent(
             },
         )
 
+        var failed = false
+        var cancelled = false
+        fun currentOutcome(): AgentRunOutcome = AgentRunOutcome(
+            hadScreenSession = ctx.hadScreenSession,
+            stayedInApp = ctx.stayedInApp,
+            failed = failed,
+        )
+
         try {
             // Run-wide counters for the intent nudge and the batching hint.
             var intentNudges = 0
@@ -201,7 +218,7 @@ class Agent(
 
             var step = 0
             while (settings.maxSteps <= 0 || step < settings.maxSteps) {
-                if (hooks.isCancelled()) return
+                if (hooks.isCancelled()) return currentOutcome()
                 // Live settings per step: a mode/permission change made mid-run
                 // applies from this batch.
                 settings = hooks.settings()
@@ -269,7 +286,8 @@ class Agent(
                         )
                     }
                     hooks.setStatus(null)
-                    return
+                    failed = true
+                    return currentOutcome()
                 }
 
                 if (turn.finishReason == "length" && turn.toolCalls.isEmpty()) {
@@ -282,7 +300,8 @@ class Agent(
                         )
                     }
                     hooks.setStatus(null)
-                    return
+                    failed = true
+                    return currentOutcome()
                 }
 
                 val assistant = ChatMessage(
@@ -332,7 +351,7 @@ class Agent(
                         continue
                     }
                     hooks.setStatus(null)
-                    return
+                    return currentOutcome()
                 }
 
                 // Images must arrive after every tool result of this turn, or
@@ -340,7 +359,7 @@ class Agent(
                 val imageMessages = mutableListOf<ChatMessage>()
 
                 for (call in turn.toolCalls) {
-                    if (hooks.isCancelled()) return
+                    if (hooks.isCancelled()) return currentOutcome()
                     val rowId = newId()
                     val tool = byName[call.name]
                     hooks.append(
@@ -475,11 +494,12 @@ class Agent(
                     hooks.onChanged()
                 }
 
-                if (hooks.isCancelled()) return
+                if (hooks.isCancelled()) return currentOutcome()
                 step++
             }
 
             if (settings.maxSteps > 0) {
+                failed = true
                 hooks.setStatus(null)
                 hooks.append(
                     ChatMessage(
@@ -490,8 +510,10 @@ class Agent(
                 )
             }
         } catch (e: CancellationException) {
+            cancelled = true
             throw e
         } catch (e: Exception) {
+            failed = true
             hooks.setStatus(null)
             hooks.append(
                 ChatMessage(
@@ -502,8 +524,12 @@ class Agent(
                 ),
             )
         } finally {
-            if (!hooks.isCancelled()) hooks.setStatus(null)
+            if (!cancelled && !hooks.isCancelled()) {
+                hooks.setStatus(null)
+                hooks.onOutcome(currentOutcome())
+            }
         }
+        return currentOutcome()
     }
 
     /**

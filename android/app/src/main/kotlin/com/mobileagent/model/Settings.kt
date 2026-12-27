@@ -9,20 +9,27 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.put
 
+/** Common contract for user-chosen discrete settings rendered as chip groups. */
+interface SettingChoice {
+    val wire: String
+    val label: String
+    val detail: String
+}
+
 /** How much the agent may do without asking. Chosen by the user only. */
-enum class PermissionMode(val wire: String) {
+enum class PermissionMode(override val wire: String) : SettingChoice {
     MANUAL("manual"),
     AUTO("auto"),
     UNRESTRICTED("unrestricted");
 
-    val label: String
+    override val label: String
         get() = when (this) {
             MANUAL -> "Manual"
             AUTO -> "Auto"
             UNRESTRICTED -> "Unrestricted"
         }
 
-    val detail: String
+    override val detail: String
         get() = when (this) {
             MANUAL -> "Ask before every shell command or write."
             AUTO -> "A small model classifies each command; risky ones ask."
@@ -34,6 +41,47 @@ enum class PermissionMode(val wire: String) {
             val name = value as? String
             return entries.firstOrNull { it.wire == name }
                 ?: if (legacyAutoApprove) UNRESTRICTED else MANUAL
+        }
+    }
+}
+
+/** Whether Mobile Agent brings itself back to the foreground after screen control. */
+enum class ReturnToChatMode(override val wire: String) : SettingChoice {
+    AUTO("auto"),
+    ALWAYS("always"),
+    NEVER("never");
+
+    override val label: String
+        get() = when (this) {
+            AUTO -> "Auto"
+            ALWAYS -> "Always"
+            NEVER -> "Never"
+        }
+
+    override val detail: String
+        get() = when (this) {
+            AUTO -> "Agent decides: stay in target app after actions, return for answers."
+            ALWAYS -> "Always bring Mobile Agent back to the front when done."
+            NEVER -> "Stay in the app being controlled and show a brief toast."
+        }
+
+    /**
+     * Resolves whether the app should jump to the foreground.
+     * Errors and step-limit aborts always return so the user sees why it stopped.
+     */
+    fun shouldBringToFront(agentHint: Boolean? = null, failed: Boolean = false): Boolean {
+        if (failed) return true
+        return when (this) {
+            ALWAYS -> true
+            NEVER -> false
+            AUTO -> agentHint ?: true
+        }
+    }
+
+    companion object {
+        fun fromWire(value: Any?): ReturnToChatMode {
+            val name = value as? String
+            return entries.firstOrNull { it.wire == name } ?: AUTO
         }
     }
 }
@@ -116,6 +164,7 @@ class Settings(
     val confirmDestructive: Boolean = true,
     permissionMode: PermissionMode? = null,
     legacyAutoApproveShell: Boolean? = null,
+    val returnToChatMode: ReturnToChatMode = ReturnToChatMode.AUTO,
     val classifierModel: String = "",
     val showToolDetails: Boolean = false,
     vision: Boolean? = null,
@@ -183,6 +232,7 @@ class Settings(
         confirmDestructive: Boolean? = null,
         permissionMode: PermissionMode? = null,
         autoApproveShell: Boolean? = null,
+        returnToChatMode: ReturnToChatMode? = null,
         classifierModel: String? = null,
         showToolDetails: Boolean? = null,
         vision: Boolean? = null,
@@ -214,6 +264,7 @@ class Settings(
                 PermissionMode.MANUAL
             }
             ),
+        returnToChatMode = returnToChatMode ?: this.returnToChatMode,
         classifierModel = classifierModel ?: this.classifierModel,
         showToolDetails = showToolDetails ?: this.showToolDetails,
         vision = vision ?: this.vision,
@@ -240,6 +291,7 @@ class Settings(
         put("confirmDestructive", confirmDestructive)
         put("permissionMode", permissionMode.wire)
         put("autoApproveShell", autoApproveShell)
+        put("returnToChatMode", returnToChatMode.wire)
         put("classifierModel", classifierModel)
         put("showToolDetails", showToolDetails)
         put("vision", vision)
@@ -301,6 +353,7 @@ class Settings(
                 confirmDestructive = json["confirmDestructive"].asBoolOrNull() ?: true,
                 permissionMode = permissionMode,
                 legacyAutoApproveShell = legacyAutoApprove,
+                returnToChatMode = ReturnToChatMode.fromWire(json["returnToChatMode"]?.asStringOrNull()),
                 classifierModel = json["classifierModel"].asStringOrNull() ?: "",
                 showToolDetails = json["showToolDetails"].asBoolOrNull() ?: false,
                 vision = json["vision"].asBoolOrNull(),

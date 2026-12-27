@@ -52,6 +52,7 @@ class FakeToolPlatform : ToolPlatform {
     var startSessionResult: Boolean = true
     var startSessionError: Exception? = null
     var stopSessionCalls: Int = 0
+    val stopBringToFrontCalls = mutableListOf<Boolean>()
 
     // ---- phase 5b screen / app control defaults ---------------------------
     var accessibilityConnected: Boolean = true
@@ -225,9 +226,10 @@ class FakeToolPlatform : ToolPlatform {
         return startSessionResult
     }
 
-    override suspend fun stopControlSession() {
-        scripted("stopControlSession", emptyMap())
+    override suspend fun stopControlSession(bringToFront: Boolean) {
+        scripted("stopControlSession", mapOf("bringToFront" to bringToFront))
         stopSessionCalls++
+        stopBringToFrontCalls.add(bringToFront)
     }
 
     override suspend fun accessibilityStatus(): Map<String, Boolean> {

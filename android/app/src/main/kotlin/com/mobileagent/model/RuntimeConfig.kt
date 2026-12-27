@@ -49,6 +49,7 @@ object RuntimeConfig {
             allowWrites = base.allowWrites,
             confirmDestructive = base.confirmDestructive,
             permissionMode = base.permissionMode,
+            returnToChatMode = base.returnToChatMode,
             classifierModel = base.classifierModel,
             showToolDetails = base.showToolDetails,
             vision = overrides["vision"].asBoolOrNull() ?: base.vision,
