@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -17,10 +18,11 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
@@ -282,41 +284,34 @@ fun ModelSheet(
                         .testTag("model_sheet_empty"),
                 )
             } else {
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 12.dp),
+                        .testTag("model_sheet_list"),
+                    contentPadding = PaddingValues(bottom = 12.dp),
                 ) {
-                    @Composable
-                    fun section(title: String, models: List<ModelInfo>) {
-                        if (models.isEmpty()) return
-                        Text(
-                            text = "$title (${models.size})",
-                            style = AppPalette.mono(
-                                size = 10.5f,
-                                color = AppPalette.dim,
-                                letterSpacing = 0.4f,
-                            ),
-                            modifier = Modifier.padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 4.dp),
-                        )
-                        for (model in models) {
-                            ModelRow(
-                                model = model,
-                                selected = model.id == selectedModelId,
-                                effort = if (showEffort) settings.effortFor(model.id) else null,
-                                provider = provider.label,
-                                onTap = { pick(model) },
-                                onEffortPick = if (showEffort) {
-                                    { level -> setEffort(model, level) }
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    }
-                    section("Recent", recent)
-                    section(provider.label, rest)
+                    modelSection(
+                        sectionKey = "recent",
+                        title = "Recent",
+                        models = recent,
+                        selectedModelId = selectedModelId,
+                        showEffort = showEffort,
+                        effortFor = { settings.effortFor(it) },
+                        providerLabel = provider.label,
+                        onPick = { pick(it) },
+                        onEffortPick = { model, level -> setEffort(model, level) },
+                    )
+                    modelSection(
+                        sectionKey = "provider",
+                        title = provider.label,
+                        models = rest,
+                        selectedModelId = selectedModelId,
+                        showEffort = showEffort,
+                        effortFor = { settings.effortFor(it) },
+                        providerLabel = provider.label,
+                        onPick = { pick(it) },
+                        onEffortPick = { model, level -> setEffort(model, level) },
+                    )
                 }
             }
         }
@@ -367,6 +362,49 @@ fun ModelSheet(
                 },
             )
         }
+    }
+}
+
+private fun LazyListScope.modelSection(
+    sectionKey: String,
+    title: String,
+    models: List<ModelInfo>,
+    selectedModelId: String,
+    showEffort: Boolean,
+    effortFor: (String) -> String?,
+    providerLabel: String,
+    onPick: (ModelInfo) -> Unit,
+    onEffortPick: (ModelInfo, String?) -> Unit,
+) {
+    if (models.isEmpty()) return
+    item(key = "header_$sectionKey", contentType = "header") {
+        Text(
+            text = "$title (${models.size})",
+            style = AppPalette.mono(
+                size = 10.5f,
+                color = AppPalette.dim,
+                letterSpacing = 0.4f,
+            ),
+            modifier = Modifier.padding(start = 18.dp, top = 14.dp, end = 18.dp, bottom = 4.dp),
+        )
+    }
+    items(
+        items = models,
+        key = { "$sectionKey:${it.id}" },
+        contentType = { "model" },
+    ) { model ->
+        ModelRow(
+            model = model,
+            selected = model.id == selectedModelId,
+            effort = if (showEffort) effortFor(model.id) else null,
+            provider = providerLabel,
+            onTap = { onPick(model) },
+            onEffortPick = if (showEffort) {
+                { level -> onEffortPick(model, level) }
+            } else {
+                null
+            },
+        )
     }
 }
 
