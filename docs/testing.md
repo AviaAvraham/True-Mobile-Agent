@@ -19,7 +19,7 @@ cd android
 
 - `testDebugUnitTest` runs the JVM/Robolectric suite under
   `android/app/src/test/kotlin/com/mobileagent/` (Compose UI via Robolectric, pure Kotlin for
-  models/storage/LLM/tools/agent): 753 tests, 0 failures. `FakeLlmServer` is shared from
+  models/storage/LLM/tools/agent): 755 tests, 0 failures. `FakeLlmServer` is shared from
   `src/sharedTest/kotlin`. No network/device; `LiveProviderSmokeTest` is skipped unless
   `LIVE_LLM_API_KEY` is set.
 - `lintDebug` runs with `abortOnError = false`: two pre-existing `MissingPermission` errors in

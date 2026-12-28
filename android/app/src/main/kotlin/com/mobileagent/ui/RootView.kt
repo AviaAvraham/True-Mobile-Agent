@@ -60,8 +60,7 @@ import kotlinx.coroutines.withContext
 
 enum class AppRoute { CHAT, SETTINGS, USAGE }
 
-/** Compose replacement for Dart's global routeObserver: reports the active
- * route so refresh hooks can subscribe. */
+/** Reports the active route for test assertions (no production subscribers). */
 object AppRouteObserver {
     private val _route = MutableStateFlow(AppRoute.CHAT)
     val route: StateFlow<AppRoute> = _route.asStateFlow()

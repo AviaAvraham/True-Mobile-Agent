@@ -216,7 +216,7 @@ class A11yOverlayE2eTest {
         val screenW = sizeMatch!!.groupValues[1].toInt()
         val screenH = sizeMatch.groupValues[2].toInt()
 
-        // Settings via the app menu (Compose semantics), then the native surface.
+        // Settings via the drawer (Compose semantics), then the native surface.
         harness.openSettingsFromChat()
         harness.waitForTag("settings_screen")
         assertTrue("startControlSession should bind", runBlocking { facade.startControlSession() })
