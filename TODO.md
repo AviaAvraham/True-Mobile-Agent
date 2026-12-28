@@ -66,8 +66,7 @@ Code, tests and install are done; the run stopped at the Go weekly limit.
 - [ ] PR #38 review follow-ups: share one OkHttpClient from AppContainer (and replace the
   unstructured `CoroutineScope(Dispatchers.IO).launch` in `ioCancellable`); cancel the losing
   `detach.await()` coroutine in `ShellTools` after the race settles; move `effectiveSettings()`
-  / `load()` / `refreshMemory()` disk reads off the main thread; switch `ModelSheet` list to
-  `LazyColumn` for 300+ model providers; narrow `proguard-rules.pro` beyond
+  / `load()` / `refreshMemory()` disk reads off the main thread; narrow `proguard-rules.pro` beyond
   `-keep class com.mobileagent.**`; harden `prepare-emulator.sh` (preserve other accessibility
   services, fail when permissions are missing).
 - Self-update was deliberately removed (2026-12-09; it was never pushed). Installs go
