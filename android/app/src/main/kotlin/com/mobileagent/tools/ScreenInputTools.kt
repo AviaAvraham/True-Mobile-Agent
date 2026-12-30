@@ -27,7 +27,7 @@ internal fun tapSequenceTool(): ToolDef = ToolDef(
     ),
     run = seq@{ args, ctx ->
         val points: JsonArray = try {
-            val raw = args["points"].asStringOrNull() ?: ""
+            val raw = jsonArrayArgText(args, "points") ?: ""
             Json.parseToJsonElement(raw).asArrayOrNull()
                 ?: throw IllegalArgumentException("not a list")
         } catch (e: Exception) {

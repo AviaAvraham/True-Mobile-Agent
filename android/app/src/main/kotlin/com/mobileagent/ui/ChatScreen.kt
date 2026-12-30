@@ -82,6 +82,7 @@ import com.mobileagent.model.formatLocationSnippet
 import com.mobileagent.model.modelDisplayName
 import com.mobileagent.ui.theme.AppPalette
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private const val RUN_COMMAND_STATUS = "run command"
@@ -190,6 +191,9 @@ fun ChatContent(
     val minRangePx = with(density) { 240.dp.toPx() }
 
     var input by remember { mutableStateOf(TextFieldValue("")) }
+    // A late IME update for the text we just cleared after send can arrive a
+    // frame later and put it back into the field; drop that echo briefly.
+    var clearedEcho by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var showPermissions by remember { mutableStateOf(false) }
@@ -248,6 +252,18 @@ fun ChatContent(
         }
     }
 
+    LaunchedEffect(clearedEcho) {
+        if (clearedEcho != null) {
+            delay(400)
+            clearedEcho = null
+        }
+    }
+
+    fun clearInput(echo: String) {
+        input = TextFieldValue("")
+        if (echo.isNotEmpty()) clearedEcho = echo
+    }
+
     val copyText: (String) -> Unit = { text ->
         clipboard.setText(AnnotatedString(text))
         notices.show("Copied", durationMs = APP_NOTICE_COPY_DURATION_MS)
@@ -265,7 +281,7 @@ fun ChatContent(
     }
     val cancelEdit = {
         editingId = null
-        input = TextFieldValue("")
+        clearInput(input.text)
         pending = emptyList()
         focusManager.clearFocus()
     }
@@ -386,7 +402,7 @@ fun ChatContent(
             val text = input.text
             val images = pending
             val editing = editingId
-            input = TextFieldValue("")
+            clearInput(text)
             pending = emptyList()
             editingId = null
             // Queueing a follow-up mid-run keeps the keyboard up for the next one;
@@ -561,7 +577,15 @@ fun ChatContent(
                     onCancelQueued = onCancelQueued,
                     state = state,
                     input = input,
-                    onInputChange = { input = it },
+                    onInputChange = { next ->
+                        val echo = clearedEcho
+                        if (echo != null && input.text.isEmpty() && next.text == echo) {
+                            // Stale IME echo for the cleared message - drop it.
+                        } else {
+                            clearedEcho = null
+                            input = next
+                        }
+                    },
                     attachOpen = attachOpen,
                     onAttachOpen = { attachOpen = it },
                     picking = picking,

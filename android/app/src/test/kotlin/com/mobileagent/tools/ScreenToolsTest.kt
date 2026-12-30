@@ -140,6 +140,17 @@ class ScreenToolsTest {
     }
 
     @Test
+    fun acceptsStepsSentAsANativeJsonArray() = runBlocking {
+        val steps = buildJsonArray {
+            add(buildJsonObject { put("op", "press"); put("key", "home") })
+        }
+        val result = run("ui_do", argsOf("steps" to steps))
+        assertFalse(result.isError)
+        val sent = platform.calls.single { it.method == "uiSteps" }
+        assertEquals(steps, Json.parseToJsonElement(sent.args["steps"] as String))
+    }
+
+    @Test
     fun legacyStepsWithMissingArgumentsFailBeforeTheBridge() = runBlocking {
         val tap = run(
             "ui_do",
@@ -664,6 +675,21 @@ class ScreenToolsTest {
         assertTrue(p.calls.none { it.method == "uiSteps" })
     }
 
+    @Test
+    fun driveAcceptsStepsSentAsANativeJsonArray() = runBlocking {
+        val p = drivePlatform()
+        val steps = buildJsonArray {
+            add(buildJsonObject { put("op", "sleep"); put("ms", 1) })
+        }
+        val result = tool("drive_screen_control").run(
+            argsOf("steps" to steps),
+            driveCtx(p),
+        )
+        assertFalse(result.isError)
+        assertTrue(result.content.contains("drive completed 1 step(s)"))
+        assertTrue(p.calls.any { it.method == "uiSteps" })
+    }
+
     // ---- extras: remaining Group 2 tools ------------------------------------
 
     @Test
@@ -776,6 +802,16 @@ class ScreenToolsTest {
         )
         assertEquals("Tapped 1 points", stopped.content)
         assertEquals(2, platform.calls.count { it.method == "tap" })
+    }
+
+    @Test
+    fun tapSequenceAcceptsPointsSentAsANativeJsonArray() = runBlocking {
+        val points = buildJsonArray {
+            add(buildJsonObject { put("x", 100); put("y", 200) })
+        }
+        val result = run("tap_sequence", argsOf("points" to points, "delay_ms" to 50))
+        assertFalse(result.isError)
+        assertEquals("Tapped 1 points", result.content)
     }
 
     @Test
