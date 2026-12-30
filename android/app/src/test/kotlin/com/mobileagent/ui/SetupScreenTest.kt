@@ -239,7 +239,7 @@ class SetupScreenTest {
 
     @Test
     fun rootSetupStepOneOpensSettingsAndBackReturnsToSetup() {
-        val harness = harness(settings = Settings(onboarded = false), load = false)
+        val harness = harness(settings = Settings(onboarded = false))
         try {
             composeRule.setContent {
                 CompositionLocalProvider(LocalUiBridge provides UiBridge()) {

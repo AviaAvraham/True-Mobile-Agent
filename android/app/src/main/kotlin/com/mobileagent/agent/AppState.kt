@@ -114,6 +114,11 @@ class AppState(
     private val _screenControl = MutableStateFlow(false)
     val screenControl: StateFlow<Boolean> = _screenControl.asStateFlow()
 
+    /** True once the first permission probe finished, so the UI can avoid
+     * flashing a "limited access" banner from the pre-load defaults. */
+    private val _permissionsReady = MutableStateFlow(false)
+    val permissionsReady: StateFlow<Boolean> = _permissionsReady.asStateFlow()
+
     private val _mediaAccess = MutableStateFlow(false)
     val mediaAccess: StateFlow<Boolean> = _mediaAccess.asStateFlow()
 
@@ -207,6 +212,7 @@ class AppState(
         } catch (_: Exception) {
             // Native bridge only exists on Android.
         }
+        _permissionsReady.value = true
         try {
             controller.reloadThreads()
         } catch (e: CancellationException) {
@@ -239,6 +245,7 @@ class AppState(
         } catch (_: Exception) {
             // Native bridge only exists on Android.
         }
+        _permissionsReady.value = true
     }
 
     /** Explicit accessibility rebind; a stuck banner taps at most every 15 s.

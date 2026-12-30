@@ -135,6 +135,7 @@ private fun RootScaffold(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiBridge = LocalUiBridge.current
+    val loaded by appState.loaded.collectAsState()
 
     // Accent override from agent-config.json (runtime mutable).
     LaunchedEffect(overrides) {
@@ -196,6 +197,12 @@ private fun RootScaffold(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // Wait for persisted settings before choosing setup vs chat so the
+        // setup screen never flashes for an already-onboarded user.
+        if (!loaded) {
+            Box(Modifier.fillMaxSize().background(AppPalette.ink))
+            return@Box
+        }
         val showSetup = !settings.onboarded && route == AppRoute.CHAT
         if (showSetup) {
             SetupScreen(

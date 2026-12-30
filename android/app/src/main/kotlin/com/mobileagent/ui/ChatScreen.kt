@@ -100,6 +100,7 @@ fun ChatScreen(
     val catalog by appState.catalog.collectAsState()
     val allFiles by appState.allFiles.collectAsState()
     val screenControl by appState.screenControl.collectAsState()
+    val permissionsReady by appState.permissionsReady.collectAsState()
     val mediaAccess by appState.mediaAccess.collectAsState()
     val calendarAccess by appState.calendarAccess.collectAsState()
     val notificationsAllowed by appState.notificationsAllowed.collectAsState()
@@ -118,6 +119,7 @@ fun ChatScreen(
         catalog = catalog,
         allFiles = allFiles,
         screenControl = screenControl,
+        permissionsReady = permissionsReady,
         mediaAccess = mediaAccess,
         calendarAccess = calendarAccess,
         notificationsAllowed = notificationsAllowed,
@@ -159,6 +161,7 @@ fun ChatContent(
     catalog: List<ModelInfo> = emptyList(),
     allFiles: Boolean = true,
     screenControl: Boolean = true,
+    permissionsReady: Boolean = true,
     mediaAccess: Boolean = false,
     calendarAccess: Boolean = false,
     notificationsAllowed: Boolean = false,
@@ -206,7 +209,7 @@ fun ChatContent(
     val focusRequester = remember { FocusRequester() }
 
     val viewingRun = state.viewingRun
-    val showBanner = !allFiles || !screenControl
+    val showBanner = permissionsReady && (!allFiles || !screenControl)
     val entries = remember(state.messages) { splitTranscript(state.messages) }
     val showRunStatus = viewingRun && state.status != RUN_COMMAND_STATUS
     val contentSize = transcriptContentSize(state.messages) + if (showRunStatus) 28 else 0
