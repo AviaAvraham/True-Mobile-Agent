@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -145,10 +144,10 @@ fun AppDrawerLayout(
                         if (open) state.open() else state.close()
                     }
                     awaitEachGesture {
-                        val down = awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Initial,
-                        )
+                        // Main pass (after children): a horizontal drag that a
+                        // child already claimed (text selection, sliders) is
+                        // consumed and must not open the drawer.
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         if (settleJob.value?.isActive == true) {
                             settleJob.value?.cancel()
                             settleJob.value = null
@@ -163,7 +162,7 @@ fun AppDrawerLayout(
                         var dragging = false
                         var abandoned = false
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }
                             if (change == null) {
                                 if (dragging) {
