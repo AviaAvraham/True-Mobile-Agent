@@ -9,16 +9,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -193,16 +191,14 @@ fun PermissionSheetContent(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
             .testTag("permission_sheet"),
     ) {
-        Spacer(Modifier.height(4.dp))
         PermissionModeSection(current = settings.permissionMode, onPick = onPickMode)
-        Spacer(Modifier.height(10.dp))
     }
 }
 
-/** Bottom-sheet style modal host for the permission mode picker. */
+/** Bottom-sheet style modal host for the permission mode picker: scrim behind
+ * a content-height sheet, matching Dart's showModalBottomSheet. */
 @Composable
 fun PermissionSheetDialog(
     settings: Settings,
@@ -212,8 +208,7 @@ fun PermissionSheetDialog(
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.15f)
+                .fillMaxSize()
                 .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
                 .clickable(onClick = onDismiss)
                 .testTag("sheet_scrim"),
@@ -222,7 +217,6 @@ fun PermissionSheetDialog(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
                 .background(AppPalette.panel, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
         ) {
             Box(
@@ -240,7 +234,7 @@ fun PermissionSheetDialog(
             PermissionSheetContent(
                 settings = settings,
                 onPickMode = onPickMode,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.navigationBarsPadding(),
             )
         }
     }
