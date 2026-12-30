@@ -22,6 +22,8 @@ import java.nio.file.StandardCopyOption
 import java.time.Instant
 
 class ThreadStore(val dir: File) {
+    private val ioLock = Any()
+
     fun file(id: String): File = File(dir, "$id.json")
 
     fun metaFile(id: String): File = File(dir, "$id.meta")
@@ -98,14 +100,30 @@ class ThreadStore(val dir: File) {
                 buildJsonArray { diskMessages.forEach { add(it.toJsonObject()) } },
             )
         }
-        if (!dir.exists()) dir.mkdirs()
-        val tmp = File(dir, "${thread.id}.json.tmp")
-        val target = file(thread.id)
+        val body = tolerantJson.encodeToString(JsonObject.serializer(), payload)
+        val meta = tolerantJson.encodeToString(
+            JsonObject.serializer(),
+            buildJsonObject {
+                put("id", thread.id)
+                put("title", thread.title)
+                put("updatedAt", thread.updatedAt.toEpochMilli())
+                put("count", thread.messages.size)
+            },
+        )
+        // Persists run from several IO threads (streamed output, cleanup,
+        // stop). Serialize and use a per-call temp name so two saves can
+        // never truncate/rename each other's tmp file into a torn history.
+        synchronized(ioLock) {
+            if (!dir.exists()) dir.mkdirs()
+            atomicWrite(file(thread.id), body)
+            atomicWrite(metaFile(thread.id), meta)
+        }
+    }
+
+    private fun atomicWrite(target: File, text: String) {
+        val tmp = File(dir, "${target.name}.${System.nanoTime()}.tmp")
         FileOutputStream(tmp).use { out ->
-            out.write(
-                tolerantJson.encodeToString(JsonObject.serializer(), payload)
-                    .toByteArray(Charsets.UTF_8),
-            )
+            out.write(text.toByteArray(Charsets.UTF_8))
             out.flush()
             out.fd.sync()
         }
@@ -123,22 +141,13 @@ class ThreadStore(val dir: File) {
                 StandardCopyOption.REPLACE_EXISTING,
             )
         }
-        metaFile(thread.id).writeText(
-            tolerantJson.encodeToString(
-                JsonObject.serializer(),
-                buildJsonObject {
-                    put("id", thread.id)
-                    put("title", thread.title)
-                    put("updatedAt", thread.updatedAt.toEpochMilli())
-                    put("count", thread.messages.size)
-                },
-            ),
-        )
     }
 
     fun delete(id: String) {
-        for (target in listOf(file(id), metaFile(id))) {
-            if (target.exists()) target.delete()
+        synchronized(ioLock) {
+            for (target in listOf(file(id), metaFile(id))) {
+                if (target.exists()) target.delete()
+            }
         }
     }
 

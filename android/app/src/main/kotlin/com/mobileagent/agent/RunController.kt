@@ -132,7 +132,10 @@ class RunController(
 ) {
     private val lock = Any()
     private val idSeq = AtomicLong(0)
+    /** Latest openThread request; an earlier slow load must not win. */
+    private var openSeq = 0
     private val saveMutex = Mutex()
+    private val persistMutex = Mutex()
     private var thread: ChatThread = ChatThread(newId())
 
     private val _state = MutableStateFlow(
@@ -818,6 +821,7 @@ class RunController(
 
     fun newChat() {
         val old = synchronized(lock) {
+            openSeq++
             val previous = thread
             thread = ChatThread(newId())
             publishLocked()
@@ -827,7 +831,13 @@ class RunController(
     }
 
     fun openThread(id: String) {
-        val old = synchronized(lock) { thread }
+        val old: ChatThread
+        val seq: Int
+        synchronized(lock) {
+            old = thread
+            openSeq++
+            seq = openSeq
+        }
         scope.launch {
             persistThread(old)
             val loadedThread = try {
@@ -839,7 +849,9 @@ class RunController(
             }
             if (loadedThread == null) return@launch
             synchronized(lock) {
-                if (thread === old) {
+                // Last tap wins: a slow earlier load that lands after a newer
+                // openThread/newChat must not override the user's latest choice.
+                if (seq == openSeq) {
                     thread = loadedThread
                     publishLocked()
                 }
@@ -936,7 +948,10 @@ class RunController(
         }
         synchronized(lock) {
             threadMetas = metas
-            if (thread.id == id) thread = ChatThread(newId())
+            if (thread.id == id) {
+                openSeq++
+                thread = ChatThread(newId())
+            }
             publishLocked()
         }
     }
@@ -998,19 +1013,21 @@ class RunController(
         val store = threads ?: return
         if (synchronized(lock) { target.id in deletedThreadIds }) return
         try {
-            val snapshot = synchronized(lock) {
-                if (target.messages.isEmpty()) return
-                ChatThread(
-                    id = target.id,
-                    title = target.title,
-                    messages = target.messages.toMutableList(),
-                    updatedAt = target.updatedAt,
-                )
-            }
-            val metas = withContext(ioDispatcher) {
-                store.save(snapshot)
-                store.prune()
-                store.list()
+            val metas = persistMutex.withLock {
+                val snapshot = synchronized(lock) {
+                    if (target.messages.isEmpty()) return
+                    ChatThread(
+                        id = target.id,
+                        title = target.title,
+                        messages = target.messages.toMutableList(),
+                        updatedAt = target.updatedAt,
+                    )
+                }
+                withContext(ioDispatcher) {
+                    store.save(snapshot)
+                    store.prune()
+                    store.list()
+                }
             }
             synchronized(lock) {
                 threadMetas = metas

@@ -292,10 +292,6 @@ class AppState(
     /** Explicit accessibility rebind; a stuck banner taps at most every 15 s.
      * Never toggles while the service may still be binding: requires a
      * sustained disconnect (>= 10 s) first, and never while a run is live. */
-    fun resetAccessibilityDisconnectTimer() {
-        disconnectedSinceMs = null
-    }
-
     suspend fun repairScreenControl() {
         val now = nowMs()
         if (controller.running.value || now - lastRepairMs < 15_000L) {

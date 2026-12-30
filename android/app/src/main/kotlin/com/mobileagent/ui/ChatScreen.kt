@@ -83,8 +83,22 @@ import com.mobileagent.ui.theme.AppPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
 
 private const val RUN_COMMAND_STATUS = "run command"
+
+/** Dart `_relative`: chat-age label shown in the drawer subtitle. */
+internal fun relativeThreadAge(time: Instant, now: Instant = Instant.now()): String {
+    val diff = Duration.between(time, now)
+    val minutes = diff.toMinutes()
+    return when {
+        minutes < 1 -> "now"
+        minutes < 60 -> "${minutes}m ago"
+        diff.toHours() < 24 -> "${diff.toHours()}h ago"
+        else -> "${diff.toDays()}d ago"
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -393,8 +407,8 @@ fun ChatContent(
             pending = emptyList()
             editingId = null
             // Queueing a follow-up mid-run keeps the keyboard up for the next one;
-            // a fresh send drops it.
-            if (!viewingRun) focusManager.clearFocus()
+            // a fresh send drops it. Match Dart: keep it whenever any run is live.
+            if (!state.running) focusManager.clearFocus()
             when {
                 editing != null -> onEditMessage(editing, text, images)
                 viewingRun -> onQueue(text, images)
@@ -1141,8 +1155,12 @@ private fun ThreadsDrawer(
                                     ),
                                 )
                                 Text(
-                                    text = "${thread.count} messages",
-                                    style = AppPalette.mono(size = 10f, color = AppPalette.dim),
+                                    text = "${thread.count} messages · " +
+                                        relativeThreadAge(thread.updatedAt),
+                                    style = TextStyle(
+                                        fontSize = 11.5.sp,
+                                        color = AppPalette.dim,
+                                    ),
                                 )
                             }
                             IconAction(

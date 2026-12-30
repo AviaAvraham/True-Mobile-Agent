@@ -783,6 +783,20 @@ class ScreenToolsTest {
     }
 
     @Test
+    fun directGestureToolsRejectMissingArgumentsInsteadOfDefaultingToZero() = runBlocking {
+        assertTrue(run("tap", JsonObject(emptyMap())).isError)
+        assertTrue(run("long_press", argsOf("x" to 1)).isError)
+        assertTrue(run("swipe", argsOf("x1" to 1, "y1" to 2, "x2" to 3)).isError)
+        assertTrue(run("tap_sequence", argsOf("points" to """[{"x":1}]""")).isError)
+        assertTrue(run("type_text", JsonObject(emptyMap())).isError)
+        assertTrue(
+            platform.calls.none {
+                it.method in setOf("tap", "longPress", "swipe", "typeText")
+            },
+        )
+    }
+
+    @Test
     fun tapSequenceTapsEachPointAndHonoursCancellation() = runBlocking {
         val result = run(
             "tap_sequence",

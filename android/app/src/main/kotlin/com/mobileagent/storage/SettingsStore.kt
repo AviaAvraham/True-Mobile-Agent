@@ -45,10 +45,16 @@ class DataStoreSettingsStorage(
 class SettingsStore(
     private val storage: SettingsStorage,
     private val cipher: AtRestCipher,
+    /** One-shot reader for the old Flutter SharedPreferences settings blob. */
+    private val legacyFlutterRaw: (() -> String?)? = null,
 ) {
     suspend fun load(): Settings {
         val raw = storage.read()
-        if (raw.isNullOrEmpty()) return Settings()
+        if (raw.isNullOrEmpty()) {
+            val imported = importLegacyFlutter()
+            if (imported != null) return imported
+            return Settings()
+        }
         val plain = try {
             cipher.decrypt(raw)
         } catch (_: Exception) {
@@ -61,6 +67,34 @@ class SettingsStore(
         } catch (_: Exception) {
             Settings()
         }
+    }
+
+    /** Upgrading over the Dart app kept threads/memory but reset settings
+     * because Flutter shared_preferences used a different store. Import the
+     * legacy blob once (same enc1 Keystore format) and persist it under the
+     * Kotlin schema. */
+    private suspend fun importLegacyFlutter(): Settings? {
+        val legacy = try {
+            legacyFlutterRaw?.invoke()
+        } catch (_: Exception) {
+            null
+        }
+        if (legacy.isNullOrEmpty()) return null
+        val plain = try {
+            cipher.decrypt(legacy)
+        } catch (_: Exception) {
+            null
+        }
+        if (plain.isNullOrEmpty()) return null
+        val imported = try {
+            Settings.fromJsonObject(
+                tolerantJson.parseToJsonElement(plain).jsonObject,
+            )
+        } catch (_: Exception) {
+            null
+        } ?: return null
+        save(imported)
+        return imported
     }
 
     suspend fun save(settings: Settings) {
@@ -80,6 +114,16 @@ class SettingsStore(
         ): SettingsStore = SettingsStore(
             DataStoreSettingsStorage(DataStoreSettingsStorage.create(context)),
             cipher,
+            legacyFlutterRaw = { readFlutterPref(context, "mobile_agent.settings.v2") },
         )
     }
+}
+
+/** Reads a key Flutter's shared_preferences plugin stored on Android
+ * (`FlutterSharedPreferences.xml`, every key prefixed `flutter.`). */
+internal fun readFlutterPref(context: Context, key: String): String? = try {
+    context.getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+        .getString("flutter.$key", null)
+} catch (_: Throwable) {
+    null
 }

@@ -6,6 +6,7 @@ package com.mobileagent.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
@@ -270,5 +271,39 @@ class CommandRowUiTest {
         composeRule.onNodeWithText("[background command] Tick loop finished, exit 0")
             .assertIsDisplayed()
         composeRule.onNodeWithText("The loop finished cleanly.").assertIsDisplayed()
+    }
+
+    @Test
+    fun liveCommandTickerAdvancesWhileOutputKeepsChanging() {
+        var clockMs = 0L
+        val state = mutableStateOf(
+            commandMessage(
+                id = "chatty-1",
+                text = "running…\nline 0",
+                createdAt = Instant.ofEpochMilli(0),
+            ),
+        )
+        composeRule.setContent {
+            TestHarness {
+                ToolActivityGroup(
+                    calls = listOf(state.value),
+                    onBackgroundCommand = {},
+                    clock = { Instant.ofEpochMilli(clockMs) },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // A command that prints every 400ms must not reset the 1s ticker:
+        // after 10.8s of chatty output, elapsed time has advanced and the
+        // Move-to-background affordance appears.
+        repeat(27) { i ->
+            clockMs += 400
+            state.value = state.value.copyWith(text = "running…\nline ${i + 1}")
+            composeRule.mainClock.advanceTimeBy(400)
+            composeRule.waitForIdle()
+        }
+        composeRule.onNodeWithContentDescription("Move to background").assertIsDisplayed()
+        composeRule.onAllNodesWithText("0s").assertCountEquals(0)
     }
 }

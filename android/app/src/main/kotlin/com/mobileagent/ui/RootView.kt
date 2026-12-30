@@ -154,7 +154,6 @@ private fun RootScaffold(
                     if (backgrounded) {
                         backgrounded = false
                         if (appState.loaded.value) {
-                            appState.resetAccessibilityDisconnectTimer()
                             scope.launch { appState.refresh() }
                         }
                     }
