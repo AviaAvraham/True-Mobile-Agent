@@ -76,14 +76,20 @@ class AppDrawerState {
     }
 
     /** Distance, not velocity, decides a quiet release; a fling wins over distance. */
-    fun dragTarget(velocityX: Float, flingThreshold: Float = 400f): Boolean = when {
+    fun dragTarget(velocityX: Float, flingThreshold: Float = 300f): Boolean = when {
         velocityX > flingThreshold -> true
         velocityX < -flingThreshold -> false
-        else -> offset > width * 0.5f
+        else -> offset > width * OPEN_FRACTION
     }
 
-    fun onDragEnd(velocityX: Float, flingThreshold: Float = 400f) {
+    fun onDragEnd(velocityX: Float, flingThreshold: Float = 300f) {
         if (dragTarget(velocityX, flingThreshold)) open() else close()
+    }
+
+    private companion object {
+        // Dart/Flutter settled on half the drawer width; 32% feels right when
+        // opening from the edge (still above the short-drag snap-back test).
+        const val OPEN_FRACTION = 0.32f
     }
 
     fun resetForTests() {
@@ -173,6 +179,9 @@ fun AppDrawerLayout(
                                 }
                                 break
                             }
+                            if (!change.isConsumed || dragging) {
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                            }
                             if (change.isConsumed) {
                                 if (!dragging) abandoned = true
                                 continue
@@ -184,7 +193,6 @@ fun AppDrawerLayout(
                                     abs(dxFromDown) > abs(dyFromDown)
                                 ) {
                                     dragging = true
-                                    tracker.addPosition(change.uptimeMillis, change.position)
                                     // Catch up the slop distance so the sheet stays
                                     // under the finger instead of lagging behind it.
                                     if (state.offset > 0f || state.isOpen || dxFromDown > 0f) {
@@ -197,7 +205,6 @@ fun AppDrawerLayout(
                                 }
                             }
                             if (dragging) {
-                                tracker.addPosition(change.uptimeMillis, change.position)
                                 val dx = change.position.x - change.previousPosition.x
                                 if (state.offset > 0f || state.isOpen || dx > 0f) {
                                     state.onDragBy(dx)
