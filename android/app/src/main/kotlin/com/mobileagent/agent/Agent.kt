@@ -37,6 +37,9 @@ import com.mobileagent.tools.filterToolsForCapabilities
 import com.mobileagent.tools.screenToolNames
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -95,6 +98,9 @@ class Agent(
     private val llmFactory: (Settings, String?) -> LlmClient = { s, sid ->
         LlmClient(s, sessionId = sid)
     },
+    /** Tools do blocking file/network work; keep it off the UI thread (Dart
+     * ran all tool I/O asynchronously). */
+    private val toolDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val log: (String) -> Unit = {},
 ) {
 
@@ -109,7 +115,9 @@ class Agent(
         }
         val device = fetchDeviceInfo()
         val memory = try {
-            memoryStore?.read() ?: ""
+            withContext(toolDispatcher) { memoryStore?.read() ?: "" }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -117,7 +125,9 @@ class Agent(
         val executed = mutableListOf<MacroStep>()
         val capabilities: Map<String, Any?> = hooks.capabilities
         val runtimeOverrides: Map<String, JsonElement> = try {
-            runtimeConfig?.read() ?: emptyMap()
+            withContext(toolDispatcher) { runtimeConfig?.read() ?: emptyMap() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             emptyMap()
         }
@@ -428,10 +438,12 @@ class Agent(
                             ctx.commandDetach = commandDetach
                         }
                         try {
-                            result = if (call.name in mcpNames) {
-                                tool.run(args, ctx)
-                            } else {
-                                tools.call(call.name, args, ctx)
+                            result = withContext(toolDispatcher) {
+                                if (call.name in mcpNames) {
+                                    tool.run(args, ctx)
+                                } else {
+                                    tools.call(call.name, args, ctx)
+                                }
                             }
                         } catch (e: CancellationException) {
                             throw e

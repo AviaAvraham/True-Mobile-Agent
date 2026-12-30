@@ -408,7 +408,7 @@ class AndroidPickedFileStore(private val ctx: Context) : PickedFileStore {
             }
         }
         val sharedUsable = try {
-            shared.mkdirs() && shared.canWrite()
+            (shared.isDirectory || shared.mkdirs()) && shared.canWrite()
         } catch (_: Throwable) {
             false
         }

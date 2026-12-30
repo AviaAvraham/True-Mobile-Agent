@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -238,6 +239,7 @@ fun AppDrawerLayout(
                         .graphicsLayer { translationX = state.offset - drawerWidth }
                         .width(with(density) { drawerWidth.toDp() })
                         .fillMaxHeight()
+                        .pointerInput(Unit) { detectTapGestures { } }
                         .testTag("drawer"),
                 ) {
                     drawerContent()

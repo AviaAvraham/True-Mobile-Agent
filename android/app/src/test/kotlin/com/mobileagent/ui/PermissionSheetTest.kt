@@ -173,4 +173,29 @@ class PermissionSheetTest {
         assertEquals(PermissionMode.AUTO, picked)
         composeRule.onAllNodesWithTag("permission_sheet").assertCountEquals(0)
     }
+
+    @Test
+    fun tappingTheSheetSurfaceDoesNotDismissOnlyTheScrimDoes() {
+        var dismissed = 0
+        composeRule.setContent {
+            TestHarness {
+                PermissionSheetDialog(
+                    settings = Settings(permissionMode = PermissionMode.MANUAL),
+                    onPickMode = {},
+                    onDismiss = { dismissed++ },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Permission mode").performClick()
+        composeRule.onNodeWithText(
+            "The agent cannot change this from inside a run. Writes stay " +
+                "governed by the write switch in Settings.",
+        ).performClick()
+        composeRule.waitForIdle()
+        assertEquals(0, dismissed)
+        composeRule.onNodeWithTag("sheet_scrim").performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, dismissed)
+    }
 }

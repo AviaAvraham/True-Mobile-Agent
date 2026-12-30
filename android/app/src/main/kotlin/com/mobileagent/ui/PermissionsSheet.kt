@@ -5,6 +5,7 @@ package com.mobileagent.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -22,6 +23,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -219,6 +221,7 @@ fun PermissionSheetDialog(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .pointerInput(Unit) { detectTapGestures { } }
                 .background(AppPalette.panel, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
         ) {
             // Material 3 modal bottom-sheet drag handle, same as Flutter's

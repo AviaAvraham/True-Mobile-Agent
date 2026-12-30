@@ -282,6 +282,7 @@ private fun jsonText(el: JsonElement?): String = when (el) {
 fun SettingsScreen(
     appState: AppState,
     modifier: Modifier = Modifier,
+    active: Boolean = true,
     onBack: () -> Unit = {},
     onOpenUsage: () -> Unit = {},
 ) = ProvideAppNotice {
@@ -314,6 +315,17 @@ fun SettingsScreen(
 
     // Shown: read the real state rather than trusting the boot snapshot.
     LaunchedEffect(Unit) { appState.refreshPermissions() }
+    var wasCovered by remember { mutableStateOf(false) }
+    LaunchedEffect(active) {
+        if (!active) {
+            wasCovered = true
+        } else if (wasCovered) {
+            wasCovered = false
+            // Returning from a route pushed over Settings (Usage) re-reads the
+            // permission rows, as Dart did when the pushed route popped.
+            appState.refreshPermissions()
+        }
+    }
     LaunchedEffect(memoryState) {
         if (!form.memoryDirty && form.memory != memoryState) form.memory = memoryState
     }
@@ -809,7 +821,7 @@ fun SettingsScreen(
     val anyOverlay = classifierPicker || mcpDialog != null || clientIdDialog != null ||
         restoreConfirm || explainKind != null || showTermux || showShizuku
 
-    BackHandler(enabled = anyOverlay || form.page != 0) {
+    BackHandler(enabled = active && (anyOverlay || form.page != 0)) {
         when {
             classifierPicker -> classifierPicker = false
             clientIdDialog != null -> {
@@ -1755,6 +1767,22 @@ private fun CategoryTile(
     }
 }
 
+/** Dart's settings fields disabled autocorrect/suggestions, and secret
+ * fields asked for the password keyboard. */
+internal fun settingsFieldKeyboardOptions(
+    defaults: KeyboardOptions,
+    obscure: Boolean,
+): KeyboardOptions {
+    val base = defaults.copy(autoCorrectEnabled = false)
+    return if (obscure &&
+        (base.keyboardType == KeyboardType.Text || base.keyboardType == KeyboardType.Unspecified)
+    ) {
+        base.copy(keyboardType = KeyboardType.Password)
+    } else {
+        base
+    }
+}
+
 @Composable
 private fun SettingsField(
     value: String,
@@ -1800,7 +1828,7 @@ private fun SettingsField(
             } else {
                 VisualTransformation.None
             },
-            keyboardOptions = keyboardOptions,
+            keyboardOptions = settingsFieldKeyboardOptions(keyboardOptions, obscure),
             trailingIcon = trailingIcon,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = AppPalette.text,

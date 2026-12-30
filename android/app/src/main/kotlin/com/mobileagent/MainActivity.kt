@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
         container.onOAuthIntent(intent)
         watchOwnPermissionOps()
         val appState = container.appState
-        lifecycleScope.launch { appState.load() }
+        container.bootAppState()
         val noticeState = AppNoticeState()
         val bridge = UiBridge(
             openExternalUrl = { url ->

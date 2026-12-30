@@ -925,7 +925,8 @@ class PlatformFacade(
         return mapOf(
             "base64" to base64,
             "name" to (imported["name"] ?: ""),
-            "mime" to (imported["mime"] ?: "image/jpeg"),
+            // ImageOps always re-encodes to JPEG; never advertise the source MIME.
+            "mime" to (encoded["mime"] as? String ?: "image/jpeg"),
         )
     }
 

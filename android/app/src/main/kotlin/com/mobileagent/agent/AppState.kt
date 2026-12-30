@@ -181,10 +181,16 @@ class AppState(
             }
         }
         if (!first) return
-        controller.load()
-        refresh()
-        loadMcpServers()
-        scope.launch { loadCatalog() }
+        try {
+            controller.load()
+            refresh()
+            loadMcpServers()
+            scope.launch { loadCatalog() }
+        } catch (e: CancellationException) {
+            // A cancelled boot must not wedge the next one.
+            synchronized(bootLock) { booted = false }
+            throw e
+        }
     }
 
     /** Full refresh (Dart AppState.refresh): capabilities, permissions and a

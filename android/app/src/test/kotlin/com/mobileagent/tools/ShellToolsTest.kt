@@ -5,10 +5,15 @@ package com.mobileagent.tools
 import com.mobileagent.model.PermissionMode
 import com.mobileagent.model.Settings
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -201,6 +206,27 @@ class ShellToolsTest {
         assertTrue(result.content.contains("still running in the background (job 9) after 5s"))
         assertTrue(detach.isCompleted)
         assertEquals(9, detach.await())
+    }
+
+    @Test
+    fun cancellingAStreamedCommandCompletesTheDetachSlotAndStopsTheRace() = runBlocking {
+        platform.runDelayMs = 5_000
+        val detach = CompletableDeferred<Int?>()
+        val job = launch(Dispatchers.Default) {
+            run(
+                "run_command",
+                argsOf("command" to "sleep 10", "title" to "Sleep"),
+                settings = Settings(permissionMode = PermissionMode.UNRESTRICTED),
+                detach = detach,
+            )
+        }
+        withTimeout(2_000) {
+            while (platform.calls.none { it.method == "runCommand" }) delay(5)
+        }
+        job.cancel()
+        job.join()
+        assertTrue(detach.isCompleted)
+        assertNull(detach.await())
     }
 
     // ---- build_apk ------------------------------------------------------------

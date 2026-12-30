@@ -280,6 +280,9 @@ class SettingsPermRowsTest {
             composeRule.onNodeWithContentDescription("Back").performClick()
             composeRule.waitForIdle()
             composeRule.waitUntil(3_000) { h.app.notificationsAllowed.value }
+            // Settings stayed mounted (Dart parity): still on the Model page.
+            composeRule.tapBackArrow()
+            composeRule.waitForIdle()
             composeRule.openCategory("category_phone_access")
             assertRowGranted("Notifications")
         } finally {
@@ -607,6 +610,41 @@ class SettingsPermRowsTest {
                 h.app.settings.value.effectiveClassifierModel,
             )
             assertEquals("gemini-3.8-flash", h.app.settings.value.model)
+        } finally {
+            h.cleanup()
+        }
+    }
+
+    @Test
+    fun settingsPageAndUnsavedMemorySurviveUsageRoundTrip() {
+        val h = settingsHarness(scope, settings = Settings(onboarded = true))
+        try {
+            composeRule.setContent {
+                CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
+                    TestHarness { RootView(appState = h.app, initialRoute = AppRoute.SETTINGS) }
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.openCategory("category_behaviour")
+            composeRule.replaceText("settings_memory", "unsaved memory draft")
+            composeRule.waitForIdle()
+            composeRule.tapBackArrow()
+            composeRule.waitForIdle()
+            composeRule.openCategory("category_model")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("settings_usage_button").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("usage_screen").assertExists()
+            composeRule.onNodeWithContentDescription("Back").performClick()
+            composeRule.waitForIdle()
+            // Settings was never torn down: still on the Model page.
+            composeRule.onNodeWithTag("settings_screen").assertExists()
+            composeRule.onNodeWithTag("settings_usage_button").assertExists()
+            composeRule.tapBackArrow()
+            composeRule.waitForIdle()
+            composeRule.openCategory("category_behaviour")
+            composeRule.onNodeWithTag("settings_memory").performScrollTo()
+            assertEquals("unsaved memory draft", composeRule.fieldText("settings_memory"))
         } finally {
             h.cleanup()
         }

@@ -224,6 +224,16 @@ class RunController(
             if (loadedOnce) return
             loadedOnce = true
         }
+        try {
+            loadInner()
+        } catch (e: CancellationException) {
+            // A cancelled boot must not leave the controller permanently unloaded.
+            synchronized(lock) { loadedOnce = false }
+            throw e
+        }
+    }
+
+    private suspend fun loadInner() {
         val storedSettings = try {
             settingsStore?.load()
         } catch (e: CancellationException) {
@@ -233,13 +243,17 @@ class RunController(
         }
         if (storedSettings != null) _settings.value = storedSettings
         val overrides = try {
-            runtimeConfig?.read()
+            withContext(ioDispatcher) { runtimeConfig?.read() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } ?: emptyMap()
         _runtimeOverrides.value = overrides
         _memory.value = try {
-            memoryStore?.read() ?: ""
+            withContext(ioDispatcher) { memoryStore?.read() } ?: ""
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -439,7 +453,12 @@ class RunController(
     /** Stops the live run (Ctrl-C, not a queue wipe) and lets the oldest queued
      * message for this thread start as a fresh run. */
     fun stop() {
-        class StopPlan(val displaced: PendingConfirmEntry?, val target: ChatThread, val job: Job?)
+        class StopPlan(
+            val displaced: PendingConfirmEntry?,
+            val target: ChatThread,
+            val job: Job?,
+            val slots: List<CommandJob>,
+        )
 
         val plan = synchronized(lock) {
             val displaced = pending
@@ -464,10 +483,15 @@ class RunController(
                 }
             }
             for (command in commandJobMap.values) command.stopped = true
+            // Complete any still-pending command slot so its beginCommand
+            // coroutine and ShellTools race do not hang after Stop.
+            val slots = pendingCommands.values.toList()
+            pendingCommands.clear()
             publishLocked()
-            StopPlan(displaced, target, job)
+            StopPlan(displaced, target, job, slots)
         }
         plan.displaced?.let { if (!it.deferred.isCompleted) it.deferred.complete(null) }
+        plan.slots.forEach { if (!it.completer.isCompleted) it.completer.complete(null) }
         plan.job?.cancel()
         scope.launch {
             try {

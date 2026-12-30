@@ -343,7 +343,8 @@ fun ChatContent(
                     if (base64.isEmpty()) return@launch
                     pending = pending + Attachment(
                         base64 = base64,
-                        mime = mime,
+                        // The encoded bytes are always JPEG, whatever the source file was.
+                        mime = (encoded["mime"] as? String) ?: "image/jpeg",
                         label = picked["name"] as? String,
                     )
                 } else {

@@ -103,6 +103,7 @@ object ImageOps {
         if (out !== bitmap) out.recycle()
         return mapOf(
             "base64" to base64,
+            "mime" to "image/jpeg",
             "width" to w,
             "height" to h,
             "scaledWidth" to outW,

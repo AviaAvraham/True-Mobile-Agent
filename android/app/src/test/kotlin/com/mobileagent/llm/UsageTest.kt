@@ -262,4 +262,17 @@ class UsageTest {
         File(dir, "broken.json").writeText("{oops")
         assertEquals(2, storedDeviceUsage(store).turns)
     }
+
+    @Test
+    fun malformedBaseUrlReturnsAFailedResultInsteadOfThrowing() {
+        val result = client().fetch(
+            Settings(
+                provider = "opencode",
+                baseUrl = "not a url",
+                apiKey = "k",
+            ),
+        )
+        assertNull(result.usage)
+        assertTrue(!result.error.isNullOrEmpty())
+    }
 }
