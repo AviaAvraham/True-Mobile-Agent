@@ -211,7 +211,7 @@ fun PermissionSheetDialog(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                .background(androidx.compose.ui.graphics.Color(0x8A000000))
                 .clickable(onClick = onDismiss)
                 .testTag("sheet_scrim"),
         )
@@ -219,18 +219,23 @@ fun PermissionSheetDialog(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(AppPalette.panel, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                .background(AppPalette.panel, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
         ) {
+            // Material 3 modal bottom-sheet drag handle, same as Flutter's
+            // showDragHandle: 32x4, onSurfaceVariant @ 40%, 16dp above/below.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 6.dp),
+                    .padding(vertical = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .background(AppPalette.line, RoundedCornerShape(2.dp)),
+                        .size(width = 32.dp, height = 4.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Color(0xFFCAC4D0).copy(alpha = 0.4f),
+                            RoundedCornerShape(2.dp),
+                        ),
                 )
             }
             PermissionSheetContent(
