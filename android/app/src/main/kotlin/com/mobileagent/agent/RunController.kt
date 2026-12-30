@@ -1218,7 +1218,7 @@ class RunController(
         var lastPersist: Instant = Instant.EPOCH
     }
 
-    private fun newId(): String = "${System.currentTimeMillis()}-${idSeq.incrementAndGet()}"
+    private fun newId(): String = MessageIds.next()
 
     private fun publishLocked() {
         val current = thread

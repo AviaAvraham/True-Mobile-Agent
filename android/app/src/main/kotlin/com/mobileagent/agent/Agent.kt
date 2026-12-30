@@ -45,8 +45,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import java.util.concurrent.atomic.AtomicLong
-
 /** Summary of how a run finished so the host can reconcile screen control. */
 data class AgentRunOutcome(
     val hadScreenSession: Boolean = false,
@@ -663,10 +661,8 @@ class Agent(
         private const val NO_RESULT_TEXT =
             "[no result: the run was stopped before this tool finished]"
         private val compact = Json
-        private val idCounter = AtomicLong(0)
 
-        private fun newId(): String =
-            "${System.currentTimeMillis()}-${idCounter.incrementAndGet()}"
+        private fun newId(): String = MessageIds.next()
 
         private fun jsonObject(vararg pairs: Pair<String, String>): JsonObject =
             buildJsonObject {
