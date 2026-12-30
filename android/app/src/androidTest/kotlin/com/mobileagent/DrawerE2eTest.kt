@@ -94,7 +94,8 @@ class DrawerE2eTest {
         openDrawerByEdgeDrag()
         harness.waitForText(promptA)
         harness.waitForText(promptB)
-        harness.waitForText("${metaA.count} messages")
+        // Dart subtitle is "<count> messages · <age>"; match the count prefix.
+        harness.waitForText("${metaA.count} messages", substring = true)
         assertTrue(harness.hasAnyText("messages", substring = true))
 
         // Choosing a saved chat closes the drawer and loads its transcript.
