@@ -36,6 +36,7 @@ import com.mobileagent.tools.McpToolSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -149,6 +150,7 @@ class AppState(
     private val bootLock = Any()
     private var booted = false
     private var lastRepairMs = 0L
+    private var accessibilityRetryJob: Job? = null
     /** First time the service was seen enabled-but-not-connected; reset on connect. */
     private var disconnectedSinceMs: Long? = null
 
@@ -189,11 +191,13 @@ class AppState(
      * throttled accessibility repair (20 s, never while a run owns the screen),
      * then threads, memory and the pending external prompt. */
     suspend fun refresh() {
+        var a11yEnabled = false
         try {
             _capabilities.value = platform.capabilities().mapValues { it.value == true }
             _allFiles.value = platform.allFiles()
             val status = platform.accessibilityStatus()
             val enabled = status["enabled"] == true
+            a11yEnabled = enabled
             val connected = status["connected"] == true
             if (enabled && !connected) {
                 if (disconnectedSinceMs == null) disconnectedSinceMs = nowMs()
@@ -212,7 +216,45 @@ class AppState(
         } catch (_: Exception) {
             // Native bridge only exists on Android.
         }
-        _permissionsReady.value = true
+        accessibilityRetryJob?.cancel()
+        if (a11yEnabled && !_screenControl.value && !controller.running.value) {
+            // Enabled but unbound: a reinstall, process kill or MIUI drop left
+            // the service stale. Give a natural bind a short window, then
+            // toggle once (throttled, like the Dart app) so screen control
+            // self-heals without tapping the banner.
+            accessibilityRetryJob = scope.launch {
+                try {
+                    repeat(8) {
+                        delay(250)
+                        refreshPermissions()
+                        if (_screenControl.value || controller.running.value) return@launch
+                    }
+                    val now = nowMs()
+                    if (now - lastRepairMs < 20_000L) return@launch
+                    val status = try {
+                        platform.accessibilityStatus()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                    if (status["enabled"] != true || status["connected"] == true) return@launch
+                    lastRepairMs = now
+                    try {
+                        platform.fixAccessibility()
+                        delay(900)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                    refreshPermissions()
+                } finally {
+                    _permissionsReady.value = true
+                }
+            }
+        } else {
+            _permissionsReady.value = true
+        }
         try {
             controller.reloadThreads()
         } catch (e: CancellationException) {
@@ -245,7 +287,6 @@ class AppState(
         } catch (_: Exception) {
             // Native bridge only exists on Android.
         }
-        _permissionsReady.value = true
     }
 
     /** Explicit accessibility rebind; a stuck banner taps at most every 15 s.

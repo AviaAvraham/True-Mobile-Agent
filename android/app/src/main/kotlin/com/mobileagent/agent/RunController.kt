@@ -213,8 +213,9 @@ class RunController(
 
     // ---- lifecycle ---------------------------------------------------------
 
-    /** Loads settings, runtime overrides, memory and the latest saved thread.
-     * Idempotent across Activity recreations; call once per process. */
+    /** Loads settings, runtime overrides, memory and the saved thread index.
+     * Starts on a fresh chat (saved threads stay in the drawer). Idempotent
+     * across Activity recreations; call once per process. */
     suspend fun load() {
         synchronized(lock) {
             if (loadedOnce) return
@@ -246,18 +247,11 @@ class RunController(
         } catch (_: Exception) {
             emptyList()
         }
-        val stored = metas.firstOrNull()?.let { meta ->
-            try {
-                threads?.load(meta.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
         synchronized(lock) {
             threadMetas = metas
-            thread = stored ?: ChatThread(newId())
+            // Always launch into a fresh chat; saved threads stay reachable
+            // through the drawer (openThread).
+            thread = ChatThread(newId())
             publishLocked()
         }
         _loaded.value = true

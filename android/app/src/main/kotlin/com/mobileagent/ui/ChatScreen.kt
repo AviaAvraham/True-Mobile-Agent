@@ -209,7 +209,16 @@ fun ChatContent(
     val focusRequester = remember { FocusRequester() }
 
     val viewingRun = state.viewingRun
-    val showBanner = permissionsReady && (!allFiles || !screenControl)
+    // Wait for the first permission probe and let a cold-start accessibility
+    // bind settle before surfacing the "limited access" banner.
+    var showBanner by remember { mutableStateOf(false) }
+    LaunchedEffect(permissionsReady, allFiles, screenControl) {
+        showBanner = false
+        if (permissionsReady && (!allFiles || !screenControl)) {
+            delay(700)
+            showBanner = true
+        }
+    }
     val entries = remember(state.messages) { splitTranscript(state.messages) }
     val showRunStatus = viewingRun && state.status != RUN_COMMAND_STATUS
     val contentSize = transcriptContentSize(state.messages) + if (showRunStatus) 28 else 0

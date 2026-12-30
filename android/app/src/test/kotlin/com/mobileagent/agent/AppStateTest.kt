@@ -98,8 +98,10 @@ class AppStateTest {
             assertEquals("stored-model", h.app.settings.value.model)
             assertEquals("https://stored.example/v1", h.app.settings.value.baseUrl)
             assertTrue(h.app.threads.value.any { it.id == "t-saved" })
-            assertEquals("t-saved", h.app.state.value.threadId)
-            assertEquals("Saved", h.app.state.value.title)
+            // Startup opens a fresh chat; saved threads stay in the drawer.
+            assertTrue(h.app.state.value.threadId != "t-saved")
+            assertEquals("New chat", h.app.state.value.title)
+            assertTrue(h.app.state.value.messages.isEmpty())
             assertTrue(h.app.memory.value.contains("remembered note"))
             assertEquals(setOf("maxSteps"), h.app.runtimeOverrides.value.keys)
             assertTrue(h.app.loaded.value)
