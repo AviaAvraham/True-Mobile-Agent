@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobileagent.agent.AppState
 import com.mobileagent.agent.ChatState
-import com.mobileagent.agent.PermKind
 import com.mobileagent.model.Attachment
 import com.mobileagent.model.ChatMessage
 import com.mobileagent.model.ModelInfo
@@ -101,9 +100,6 @@ fun ChatScreen(
     val allFiles by appState.allFiles.collectAsState()
     val screenControl by appState.screenControl.collectAsState()
     val permissionsReady by appState.permissionsReady.collectAsState()
-    val mediaAccess by appState.mediaAccess.collectAsState()
-    val calendarAccess by appState.calendarAccess.collectAsState()
-    val notificationsAllowed by appState.notificationsAllowed.collectAsState()
     val externalPrompt by appState.pendingExternalPrompt.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberAppDrawerState()
@@ -120,9 +116,6 @@ fun ChatScreen(
         allFiles = allFiles,
         screenControl = screenControl,
         permissionsReady = permissionsReady,
-        mediaAccess = mediaAccess,
-        calendarAccess = calendarAccess,
-        notificationsAllowed = notificationsAllowed,
         pendingExternalPrompt = externalPrompt,
         onSend = { text, images -> scope.launch { appState.send(text, images) } },
         onStop = { appState.stop() },
@@ -143,7 +136,6 @@ fun ChatScreen(
         onPermissionModeChange = { mode ->
             scope.launch { appState.updateSettings(settings.copyWith(permissionMode = mode)) }
         },
-        onRefreshPermissions = { scope.launch { appState.refreshPermissions() } },
         appState = appState,
         drawerState = drawerState,
     )
@@ -162,9 +154,6 @@ fun ChatContent(
     allFiles: Boolean = true,
     screenControl: Boolean = true,
     permissionsReady: Boolean = true,
-    mediaAccess: Boolean = false,
-    calendarAccess: Boolean = false,
-    notificationsAllowed: Boolean = false,
     pendingExternalPrompt: String? = null,
     onQueue: (String, List<Attachment>) -> Unit = { _, _ -> },
     onEditMessage: (String, String, List<Attachment>) -> Unit = { _, _, _ -> },
@@ -179,7 +168,6 @@ fun ChatContent(
     onGrantAllFiles: () -> Unit = {},
     onRepairScreenControl: () -> Unit = {},
     onPermissionModeChange: (PermissionMode) -> Unit = {},
-    onRefreshPermissions: () -> Unit = {},
     appState: AppState? = null,
     drawerState: AppDrawerState = rememberAppDrawerState(),
 ) = ProvideAppNotice {
@@ -249,19 +237,6 @@ fun ChatContent(
 
     fun notice(message: String, tone: AppNoticeTone = AppNoticeTone.ERROR) {
         notices.show(message, tone = tone)
-    }
-
-    fun runBridge(block: suspend () -> Unit) {
-        scope.launch {
-            try {
-                block()
-                onRefreshPermissions()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                notice("Grant failed: ${e.message ?: e}")
-            }
-        }
     }
 
     LaunchedEffect(clearedEcho) {
@@ -627,35 +602,10 @@ fun ChatContent(
     if (showPermissions) {
         PermissionSheetDialog(
             settings = settings,
-            allFiles = allFiles,
-            screenControl = screenControl,
-            mediaAccess = mediaAccess,
-            calendarAccess = calendarAccess,
-            notificationsAllowed = notificationsAllowed,
             onPickMode = { mode ->
                 showPermissions = false
                 if (mode != settings.permissionMode) onPermissionModeChange(mode)
             },
-            onGrant = { kind ->
-                when (kind) {
-                    PermKind.ALL_FILES ->
-                        if (!allFiles) runBridge { bridge.requestAllFilesSuspend() }
-                        else onRefreshPermissions()
-                    PermKind.SCREEN_CONTROL ->
-                        if (!screenControl) runBridge { bridge.openAccessibilitySettings() }
-                        else onRepairScreenControl()
-                    PermKind.MEDIA ->
-                        if (!mediaAccess) runBridge { bridge.requestMedia() }
-                        else onRefreshPermissions()
-                    PermKind.NOTIFICATIONS ->
-                        if (!notificationsAllowed) runBridge { bridge.requestNotifications() }
-                        else onRefreshPermissions()
-                    PermKind.CALENDAR ->
-                        if (!calendarAccess) runBridge { bridge.requestCalendar() }
-                        else onRefreshPermissions()
-                }
-            },
-            onRefresh = onRefreshPermissions,
             onDismiss = { showPermissions = false },
         )
     }

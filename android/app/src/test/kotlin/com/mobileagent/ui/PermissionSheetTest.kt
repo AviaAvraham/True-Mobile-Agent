@@ -1,8 +1,12 @@
-// Kotlin - ui/PermissionSheetTest.kt - shared permission mode + permission
-// status rows and the chat permission sheet wiring.
+// Kotlin - ui/PermissionSheetTest.kt - permission mode sheet, the Settings
+// permission status rows, and the chat permission chip wiring.
 package com.mobileagent.ui
 
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
@@ -74,17 +78,17 @@ class PermissionSheetTest {
         var refreshes = 0
         composeRule.setContent {
             TestHarness {
-                PermissionSheetContent(
-                    settings = Settings(permissionMode = PermissionMode.AUTO),
-                    allFiles = true,
-                    screenControl = false,
-                    mediaAccess = true,
-                    calendarAccess = false,
-                    notificationsAllowed = true,
-                    onPickMode = {},
-                    onGrant = { grants.add(it) },
-                    onRefresh = { refreshes++ },
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    PermissionsStatusSection(
+                        allFiles = true,
+                        screenControl = false,
+                        mediaAccess = true,
+                        calendarAccess = false,
+                        notificationsAllowed = true,
+                        onGrant = { grants.add(it) },
+                        onRefresh = { refreshes++ },
+                    )
+                }
             }
         }
 
@@ -126,10 +130,8 @@ class PermissionSheetTest {
             TestHarness {
                 PermissionSheetDialog(
                     settings = Settings(permissionMode = PermissionMode.MANUAL),
-                    allFiles = true, screenControl = true, mediaAccess = true,
-                    calendarAccess = true, notificationsAllowed = true,
                     onPickMode = { picked = it },
-                    onGrant = {}, onRefresh = {}, onDismiss = {},
+                    onDismiss = {},
                 )
             }
         }
@@ -140,32 +142,17 @@ class PermissionSheetTest {
     }
 
     @Test
-    fun chatPermissionChipOpensSharedSheetAndAppliesMode() {
+    fun chatPermissionChipOpensModeOnlySheetAndAppliesMode() {
         var picked: PermissionMode? = null
-        var refreshed = 0
-        val bridgeCalls = mutableListOf<String>()
-        val bridge = UiBridge(
-            requestAllFilesSuspend = { bridgeCalls.add("allFiles") },
-            openAccessibilitySettings = { bridgeCalls.add("a11y") },
-            requestMedia = { bridgeCalls.add("media") },
-            requestNotifications = { bridgeCalls.add("notifications") },
-            requestCalendar = { bridgeCalls.add("calendar") },
-        )
         composeRule.setContent {
-            CompositionLocalProvider(LocalUiBridge provides bridge) {
+            CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
                 TestHarness {
                     ChatContent(
                         state = ChatState(threadId = "t1"),
                         onSend = { _, _ -> },
                         onStop = {},
                         settings = Settings(permissionMode = PermissionMode.MANUAL),
-                        allFiles = false,
-                        screenControl = true,
-                        mediaAccess = true,
-                        calendarAccess = true,
-                        notificationsAllowed = true,
                         onPermissionModeChange = { picked = it },
-                        onRefreshPermissions = { refreshed++ },
                     )
                 }
             }
@@ -175,54 +162,15 @@ class PermissionSheetTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("permission_sheet").assertExists()
         composeRule.onNodeWithText("Permission mode").assertIsDisplayed()
+        // The sheet is the mode picker only; status rows and Refresh live in
+        // Settings and must not appear here.
+        composeRule.onAllNodesWithTag("permission_refresh").assertCountEquals(0)
+        composeRule.onAllNodesWithTag("perm_row_all_files").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Refresh").assertCountEquals(0)
 
         composeRule.onNodeWithTag("permission_mode_auto").performClick()
         composeRule.waitForIdle()
         assertEquals(PermissionMode.AUTO, picked)
         composeRule.onAllNodesWithTag("permission_sheet").assertCountEquals(0)
-
-        // Reopen and exercise a grant row: only all files is missing, so the
-        // single "grant" action belongs to that row.
-        composeRule.onNodeWithContentDescription("Permission mode: Manual").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("grant").performClick()
-        composeRule.waitForIdle()
-        assertEquals(listOf("allFiles"), bridgeCalls)
-        assertEquals(1, refreshed)
-    }
-
-    @Test
-    fun chatScreenControlRowRepairsWhenGrantedInsteadOfReRequesting() {
-        val bridgeCalls = mutableListOf<String>()
-        var repairs = 0
-        val bridge = UiBridge(
-            openAccessibilitySettings = { bridgeCalls.add("a11y") },
-        )
-        composeRule.setContent {
-            CompositionLocalProvider(LocalUiBridge provides bridge) {
-                TestHarness {
-                    ChatContent(
-                        state = ChatState(threadId = "t1"),
-                        onSend = { _, _ -> },
-                        onStop = {},
-                        settings = Settings(permissionMode = PermissionMode.MANUAL),
-                        allFiles = true,
-                        screenControl = true,
-                        mediaAccess = true,
-                        calendarAccess = true,
-                        notificationsAllowed = true,
-                        onRepairScreenControl = { repairs++ },
-                    )
-                }
-            }
-        }
-        composeRule.onNodeWithContentDescription("Permission mode: Manual").performClick()
-        composeRule.waitForIdle()
-        composeRule.onNode(
-            hasAnyAncestor(hasTestTag("perm_row_screen_control")) and hasText("granted"),
-        ).performClick()
-        composeRule.waitForIdle()
-        assertEquals(1, repairs)
-        assertEquals(emptyList<String>(), bridgeCalls)
     }
 }

@@ -182,19 +182,13 @@ fun PermissionsStatusSection(
     }
 }
 
-/** Combined permission sheet content: mode rows first, status rows below. */
+/** Chat permission sheet content: mode rows and the Dart footnote only.
+ * Status rows and the Refresh action live in Settings' Permissions card. */
 @Composable
 fun PermissionSheetContent(
     settings: Settings,
-    allFiles: Boolean,
-    screenControl: Boolean,
-    mediaAccess: Boolean,
-    calendarAccess: Boolean,
-    notificationsAllowed: Boolean,
     onPickMode: (PermissionMode) -> Unit,
-    onGrant: (PermKind) -> Unit,
     modifier: Modifier = Modifier,
-    onRefresh: () -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -204,31 +198,15 @@ fun PermissionSheetContent(
     ) {
         Spacer(Modifier.height(4.dp))
         PermissionModeSection(current = settings.permissionMode, onPick = onPickMode)
-        PermissionsStatusSection(
-            allFiles = allFiles,
-            screenControl = screenControl,
-            mediaAccess = mediaAccess,
-            calendarAccess = calendarAccess,
-            notificationsAllowed = notificationsAllowed,
-            onGrant = onGrant,
-            onRefresh = onRefresh,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
+        Spacer(Modifier.height(10.dp))
     }
 }
 
-/** Bottom-sheet style modal host for the shared permission sheet. */
+/** Bottom-sheet style modal host for the permission mode picker. */
 @Composable
 fun PermissionSheetDialog(
     settings: Settings,
-    allFiles: Boolean,
-    screenControl: Boolean,
-    mediaAccess: Boolean,
-    calendarAccess: Boolean,
-    notificationsAllowed: Boolean,
     onPickMode: (PermissionMode) -> Unit,
-    onGrant: (PermKind) -> Unit,
-    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
@@ -261,14 +239,7 @@ fun PermissionSheetDialog(
             }
             PermissionSheetContent(
                 settings = settings,
-                allFiles = allFiles,
-                screenControl = screenControl,
-                mediaAccess = mediaAccess,
-                calendarAccess = calendarAccess,
-                notificationsAllowed = notificationsAllowed,
                 onPickMode = onPickMode,
-                onGrant = onGrant,
-                onRefresh = onRefresh,
                 modifier = Modifier.weight(1f),
             )
         }
