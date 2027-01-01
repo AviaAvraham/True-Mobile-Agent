@@ -36,6 +36,7 @@ import com.mobileagent.tools.McpToolSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -114,6 +115,11 @@ class AppState(
     private val _screenControl = MutableStateFlow(false)
     val screenControl: StateFlow<Boolean> = _screenControl.asStateFlow()
 
+    /** True once the first permission probe finished, so the UI can avoid
+     * flashing a "limited access" banner from the pre-load defaults. */
+    private val _permissionsReady = MutableStateFlow(false)
+    val permissionsReady: StateFlow<Boolean> = _permissionsReady.asStateFlow()
+
     private val _mediaAccess = MutableStateFlow(false)
     val mediaAccess: StateFlow<Boolean> = _mediaAccess.asStateFlow()
 
@@ -144,6 +150,7 @@ class AppState(
     private val bootLock = Any()
     private var booted = false
     private var lastRepairMs = 0L
+    private var accessibilityRetryJob: Job? = null
     /** First time the service was seen enabled-but-not-connected; reset on connect. */
     private var disconnectedSinceMs: Long? = null
 
@@ -174,21 +181,29 @@ class AppState(
             }
         }
         if (!first) return
-        controller.load()
-        refresh()
-        loadMcpServers()
-        scope.launch { loadCatalog() }
+        try {
+            controller.load()
+            refresh()
+            loadMcpServers()
+            scope.launch { loadCatalog() }
+        } catch (e: CancellationException) {
+            // A cancelled boot must not wedge the next one.
+            synchronized(bootLock) { booted = false }
+            throw e
+        }
     }
 
     /** Full refresh (Dart AppState.refresh): capabilities, permissions and a
      * throttled accessibility repair (20 s, never while a run owns the screen),
      * then threads, memory and the pending external prompt. */
     suspend fun refresh() {
+        var a11yEnabled = false
         try {
             _capabilities.value = platform.capabilities().mapValues { it.value == true }
             _allFiles.value = platform.allFiles()
             val status = platform.accessibilityStatus()
             val enabled = status["enabled"] == true
+            a11yEnabled = enabled
             val connected = status["connected"] == true
             if (enabled && !connected) {
                 if (disconnectedSinceMs == null) disconnectedSinceMs = nowMs()
@@ -206,6 +221,45 @@ class AppState(
             throw e
         } catch (_: Exception) {
             // Native bridge only exists on Android.
+        }
+        accessibilityRetryJob?.cancel()
+        if (a11yEnabled && !_screenControl.value && !controller.running.value) {
+            // Enabled but unbound: a reinstall, process kill or MIUI drop left
+            // the service stale. Give a natural bind a short window, then
+            // toggle once (throttled, like the Dart app) so screen control
+            // self-heals without tapping the banner.
+            accessibilityRetryJob = scope.launch {
+                try {
+                    repeat(8) {
+                        delay(250)
+                        refreshPermissions()
+                        if (_screenControl.value || controller.running.value) return@launch
+                    }
+                    val now = nowMs()
+                    if (now - lastRepairMs < 20_000L) return@launch
+                    val status = try {
+                        platform.accessibilityStatus()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyMap()
+                    }
+                    if (status["enabled"] != true || status["connected"] == true) return@launch
+                    lastRepairMs = now
+                    try {
+                        platform.fixAccessibility()
+                        delay(900)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                    }
+                    refreshPermissions()
+                } finally {
+                    _permissionsReady.value = true
+                }
+            }
+        } else {
+            _permissionsReady.value = true
         }
         try {
             controller.reloadThreads()
@@ -244,10 +298,6 @@ class AppState(
     /** Explicit accessibility rebind; a stuck banner taps at most every 15 s.
      * Never toggles while the service may still be binding: requires a
      * sustained disconnect (>= 10 s) first, and never while a run is live. */
-    fun resetAccessibilityDisconnectTimer() {
-        disconnectedSinceMs = null
-    }
-
     suspend fun repairScreenControl() {
         val now = nowMs()
         if (controller.running.value || now - lastRepairMs < 15_000L) {

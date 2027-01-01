@@ -281,16 +281,30 @@ class A11yOverlayE2eTest {
         assertTrue(runBlocking { facade.press("back") })
         composeRule.waitUntil(20_000) { harness.hasTag("category_about") }
         assertTrue(runBlocking { facade.press("back") })
-        harness.waitForTag("chat_root", 20_000)
+        composeRule.waitUntil(20_000) { !harness.hasTag("settings_screen") }
+        composeRule.waitForIdle()
 
         // type_text: focus the composer with a real tap, then set its text.
-        val chatDump = runBlocking { facade.ui(180) }
+        // chat_root stays mounted under Settings, so waiting on it proves
+        // nothing; the a11y tree also trails Compose by a frame or two on a
+        // slow emulator. Poll the live dump while pumping frames until the
+        // editable composer actually shows up.
         val boundsRe = Regex("""\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]""")
         val editableRe = Regex("""(^|\s)edit(\s|$)""")
-        val editLines = chatDump.lines().filter {
-            editableRe.containsMatchIn(it) && boundsRe.containsMatchIn(it)
+        var chatDump = ""
+        var editLine: String? = null
+        val dumpDeadline = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < dumpDeadline) {
+            chatDump = runBlocking { facade.ui(180) }
+            val editLines = chatDump.lines().filter {
+                editableRe.containsMatchIn(it) && boundsRe.containsMatchIn(it)
+            }
+            editLine = editLines.firstOrNull { it.contains("EditText") } ?: editLines.firstOrNull()
+            if (editLine != null) break
+            composeRule.mainClock.advanceTimeByFrame()
+            composeRule.waitForIdle()
+            Thread.sleep(100)
         }
-        val editLine = editLines.firstOrNull { it.contains("EditText") } ?: editLines.firstOrNull()
         assertNotNull("the chat composer should be an editable node:\n$chatDump", editLine)
         val eb = boundsRe.find(editLine!!)!!.groupValues
         val ex = (eb[1].toInt() + eb[3].toInt()) / 2.0

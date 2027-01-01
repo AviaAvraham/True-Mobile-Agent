@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalDensity
@@ -75,14 +75,20 @@ class AppDrawerState {
     }
 
     /** Distance, not velocity, decides a quiet release; a fling wins over distance. */
-    fun dragTarget(velocityX: Float, flingThreshold: Float = 400f): Boolean = when {
+    fun dragTarget(velocityX: Float, flingThreshold: Float = 300f): Boolean = when {
         velocityX > flingThreshold -> true
         velocityX < -flingThreshold -> false
-        else -> offset > width * 0.5f
+        else -> offset > width * OPEN_FRACTION
     }
 
-    fun onDragEnd(velocityX: Float, flingThreshold: Float = 400f) {
+    fun onDragEnd(velocityX: Float, flingThreshold: Float = 300f) {
         if (dragTarget(velocityX, flingThreshold)) open() else close()
+    }
+
+    private companion object {
+        // Dart/Flutter settled on half the drawer width; 32% feels right when
+        // opening from the edge (still above the short-drag snap-back test).
+        const val OPEN_FRACTION = 0.32f
     }
 
     fun resetForTests() {
@@ -138,10 +144,10 @@ fun AppDrawerLayout(
                         if (open) state.open() else state.close()
                     }
                     awaitEachGesture {
-                        val down = awaitFirstDown(
-                            requireUnconsumed = false,
-                            pass = PointerEventPass.Initial,
-                        )
+                        // Main pass (after children): a horizontal drag that a
+                        // child already claimed (text selection, sliders) is
+                        // consumed and must not open the drawer.
+                        val down = awaitFirstDown(requireUnconsumed = false)
                         if (settleJob.value?.isActive == true) {
                             settleJob.value?.cancel()
                             settleJob.value = null
@@ -156,7 +162,7 @@ fun AppDrawerLayout(
                         var dragging = false
                         var abandoned = false
                         while (true) {
-                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id }
                             if (change == null) {
                                 if (dragging) {
@@ -172,6 +178,9 @@ fun AppDrawerLayout(
                                 }
                                 break
                             }
+                            if (!change.isConsumed || dragging) {
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                            }
                             if (change.isConsumed) {
                                 if (!dragging) abandoned = true
                                 continue
@@ -183,7 +192,6 @@ fun AppDrawerLayout(
                                     abs(dxFromDown) > abs(dyFromDown)
                                 ) {
                                     dragging = true
-                                    tracker.addPosition(change.uptimeMillis, change.position)
                                     // Catch up the slop distance so the sheet stays
                                     // under the finger instead of lagging behind it.
                                     if (state.offset > 0f || state.isOpen || dxFromDown > 0f) {
@@ -196,7 +204,6 @@ fun AppDrawerLayout(
                                 }
                             }
                             if (dragging) {
-                                tracker.addPosition(change.uptimeMillis, change.position)
                                 val dx = change.position.x - change.previousPosition.x
                                 if (state.offset > 0f || state.isOpen || dx > 0f) {
                                     state.onDragBy(dx)
@@ -238,6 +245,7 @@ fun AppDrawerLayout(
                         .graphicsLayer { translationX = state.offset - drawerWidth }
                         .width(with(density) { drawerWidth.toDp() })
                         .fillMaxHeight()
+                        .pointerInput(Unit) { detectTapGestures { } }
                         .testTag("drawer"),
                 ) {
                     drawerContent()

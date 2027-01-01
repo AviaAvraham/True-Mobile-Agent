@@ -98,7 +98,7 @@ internal fun fetchUrlTool(
                 if (code < 300 || code >= 400) {
                     val typeHeader = response.header("Content-Type")
                     val body = try {
-                        readCapped(response)
+                        withContext(Dispatchers.IO) { readCapped(response) }
                     } finally {
                         response.close()
                     }

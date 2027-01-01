@@ -53,6 +53,8 @@ class DataStoreMcpStorage(
 class McpStore(
     private val storage: McpStorage,
     private val cipher: AtRestCipher,
+    /** One-shot reader for the old Flutter SharedPreferences MCP blob. */
+    private val legacyFlutterRaw: (() -> String?)? = null,
 ) {
     suspend fun load(): List<McpServerConfig> {
         val raw = try {
@@ -62,20 +64,26 @@ class McpStore(
         } catch (_: Exception) {
             return emptyList()
         }
-        if (raw.isNullOrEmpty()) return emptyList()
-        val plain = try {
-            cipher.decrypt(raw)
+        if (raw.isNullOrEmpty()) {
+            val imported = importLegacyFlutter()
+            if (imported != null) return imported
+            return emptyList()
+        }
+        return decodeServers(cipher, raw).orEmpty()
+    }
+
+    private suspend fun importLegacyFlutter(): List<McpServerConfig>? {
+        val legacy = try {
+            legacyFlutterRaw?.invoke()
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
-        if (plain.isNullOrEmpty()) return emptyList()
-        return try {
-            val decoded = tolerantJson.parseToJsonElement(plain)
-            val list = decoded as? JsonArray ?: return emptyList()
-            list.mapNotNull { McpServerConfig.fromJson(it) }
-        } catch (_: Exception) {
-            emptyList()
-        }
+        if (legacy.isNullOrEmpty()) return null
+        val imported = decodeServers(cipher, legacy) ?: return null
+        save(imported)
+        return imported
     }
 
     suspend fun save(servers: List<McpServerConfig>) {
@@ -95,6 +103,25 @@ class McpStore(
         ): McpStore = McpStore(
             DataStoreMcpStorage(DataStoreMcpStorage.create(context)),
             cipher,
+            legacyFlutterRaw = {
+                com.mobileagent.storage.readFlutterPref(context, "mobile_agent.mcp.v1")
+            },
         )
+    }
+}
+
+private fun decodeServers(cipher: AtRestCipher, raw: String): List<McpServerConfig>? {
+    val plain = try {
+        cipher.decrypt(raw)
+    } catch (_: Exception) {
+        null
+    }
+    if (plain.isNullOrEmpty()) return null
+    return try {
+        val decoded = tolerantJson.parseToJsonElement(plain)
+        val list = decoded as? JsonArray ?: return null
+        list.mapNotNull { McpServerConfig.fromJson(it) }
+    } catch (_: Exception) {
+        null
     }
 }

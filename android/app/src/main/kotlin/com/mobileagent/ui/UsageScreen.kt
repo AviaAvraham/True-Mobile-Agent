@@ -57,6 +57,7 @@ import com.mobileagent.model.resetLabel
 import com.mobileagent.storage.ThreadStore
 import com.mobileagent.storage.storedDeviceUsage
 import com.mobileagent.ui.theme.AppPalette
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -122,16 +123,25 @@ fun UsageScreen(
     suspend fun refresh(force: Boolean) {
         if (!supported) return
         fetching = true
-        val result = fetch(force)
-        fetching = false
-        val next = result.usage
-        if (next != null) {
-            usage = next
-            error = null
-        } else {
-            // A failed refresh keeps the last good data visible; the error
-            // line below "Updated" says what went wrong.
-            error = result.error
+        try {
+            val result = try {
+                fetch(force)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                GoUsageResult.failed(e.message ?: "could not read the response")
+            }
+            val next = result.usage
+            if (next != null) {
+                usage = next
+                error = null
+            } else {
+                // A failed refresh keeps the last good data visible; the error
+                // line below "Updated" says what went wrong.
+                error = result.error
+            }
+        } finally {
+            fetching = false
         }
     }
 

@@ -136,6 +136,21 @@ class ScreenRefsTest {
             // still tells the truth.
         }
         delay(700)
+        // Settings resumes on whichever page it was left on (tearDown only
+        // presses home). Walk back to the root first so snapshots never start
+        // on a subpage whose top-bar "Navigate up" chip is not a content row.
+        for (i in 0 until 3) {
+            val dump = try {
+                facade.ui(220)
+            } catch (e: Exception) {
+                ""
+            }
+            val onSubpage = dump.contains("Navigate up", ignoreCase = true) ||
+                dump.contains("ניווט")
+            if (!onSubpage) break
+            facade.press("back")
+            delay(500)
+        }
         return true
     }
 
@@ -182,7 +197,8 @@ class ScreenRefsTest {
                 lower.contains("חיפוש") || lower.contains("search") ||
                 lower == "back" || lower == "close" ||
                 lower == "הקודם" || lower == "חזרה" ||
-                lower.startsWith("navigate ") || lower.contains("ניווט")
+                lower.startsWith("navigate ") || lower.contains("navigate up") ||
+                lower.contains("ניווט")
         }
         fun ok(e: ScreenElement): Boolean =
             e.visible &&

@@ -58,7 +58,7 @@ class PermissionsE2eTest {
             "perm_row_notifications",
             "permission_refresh",
         )) {
-            assertTrue("permission sheet missing $tag", harness.hasTag(tag))
+            assertTrue("permission sheet should not contain $tag", !harness.hasTag(tag))
         }
         assertTrue(
             "the selected mode row should carry a check marker",

@@ -54,18 +54,23 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -409,7 +414,8 @@ fun ToolOutputBlock(
     val display = if (running) stripLiveMarker(output) else output
     val showOutput = display.trim().isNotEmpty()
     val showArgs = argLine != null && argLine.isNotEmpty() && argLine != "{}"
-    val cap = maxHeight ?: 240.dp
+    // Dart capped expanded tool output at 40% of the screen height.
+    val cap = maxHeight ?: (LocalConfiguration.current.screenHeightDp * 0.4f).dp
     val shape = RoundedCornerShape(10.dp)
     Box(
         modifier = modifier
@@ -516,6 +522,7 @@ fun ToolActivityGroup(
     calls: List<ChatMessage>,
     modifier: Modifier = Modifier,
     onBackgroundCommand: ((Int) -> Unit)? = null,
+    clock: () -> Instant = { Instant.now() },
 ) {
     if (calls.isEmpty()) return
     val key = "tools:${calls.first().id}"
@@ -606,6 +613,7 @@ fun ToolActivityGroup(
                     LiveCommandBadge(
                         message = liveCommand.message,
                         onBackgroundCommand = onBackgroundCommand,
+                        clock = clock,
                     )
                 }
             }
@@ -624,6 +632,7 @@ fun ToolActivityGroup(
                         open = openRows[index] == true,
                         onToggle = { openRows[index] = !(openRows[index] ?: false) },
                         onBackgroundCommand = onBackgroundCommand,
+                        clock = clock,
                     )
                 }
             }
@@ -635,13 +644,19 @@ fun ToolActivityGroup(
 private fun LiveCommandBadge(
     message: ChatMessage,
     onBackgroundCommand: ((Int) -> Unit)?,
+    clock: () -> Instant = { Instant.now() },
 ) {
     if (!isRunningText(message.text)) return
-    var now by remember { mutableStateOf(Instant.now()) }
-    LaunchedEffect(message.id, message.text) {
-        while (isRunningText(message.text)) {
+    var now by remember { mutableStateOf(clock()) }
+    // Output deltas change message.text every few hundred ms; keying the
+    // ticker on the text would cancel/restart it forever and freeze elapsed
+    // time + the Move-to-background button. Tick on the row id only and read
+    // the latest message state inside the loop.
+    val latest by rememberUpdatedState(message)
+    LaunchedEffect(message.id) {
+        while (isRunningText(latest.text)) {
             delay(1000)
-            now = Instant.now()
+            now = clock()
         }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -703,6 +718,7 @@ private fun TurnActivityRow(
     open: Boolean,
     onToggle: () -> Unit,
     onBackgroundCommand: ((Int) -> Unit)?,
+    clock: () -> Instant = { Instant.now() },
 ) {
     val message = activity.message
     val failed = activity.failed
@@ -802,6 +818,7 @@ private fun TurnActivityRow(
             LiveCommandBadge(
                 message = message,
                 onBackgroundCommand = onBackgroundCommand,
+                clock = clock,
             )
         }
         if (open) {
@@ -864,11 +881,22 @@ fun AttachmentThumb(
                 .testTag("attachment_thumb"),
         )
         if (previewOpen) {
+            // Dart's attachment preview was an InteractiveViewer: pinch to
+            // zoom and drag to pan, tap to dismiss.
+            var scale by remember { mutableStateOf(1f) }
+            var offset by remember { mutableStateOf(Offset.Zero) }
             Dialog(onDismissRequest = { previewOpen = false }) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.92f))
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val next = (scale * zoom).coerceIn(1f, 5f)
+                                scale = next
+                                offset = if (next > 1f) offset + pan else Offset.Zero
+                            }
+                        }
                         .clickable { previewOpen = false },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -876,7 +904,14 @@ fun AttachmentThumb(
                         bitmap = bitmap,
                         contentDescription = attachment.label ?: "Image attachment",
                         contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = offset.x
+                                translationY = offset.y
+                            },
                     )
                 }
             }

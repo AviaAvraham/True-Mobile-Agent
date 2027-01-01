@@ -29,6 +29,12 @@ class A11yService : AccessibilityService() {
         android.util.Log.i("MobileAgent", "accessibility connected")
         // A rebind can happen mid-run. Put the pill back if one is live.
         restoreIfRunning(this)
+        // Cold start can probe permissions before the service binds; let the
+        // app refresh so the "screen control disconnected" banner clears.
+        try {
+            com.mobileagent.app.MobileAgentApp.container(this).events.onPermissionsChanged()
+        } catch (_: Throwable) {
+        }
     }
 
     override fun onDestroy() {

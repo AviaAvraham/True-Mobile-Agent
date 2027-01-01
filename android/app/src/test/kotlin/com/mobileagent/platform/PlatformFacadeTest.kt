@@ -209,7 +209,11 @@ class PlatformFacadeTest {
         assertNotNull(picked)
         assertEquals("camera", sourceSeen)
         assertEquals("photo.png", picked!!["name"])
-        assertEquals("image/png", picked["mime"])
+        // ImageOps re-encodes to JPEG, so the attachment MIME must be JPEG too.
+        assertEquals("image/jpeg", picked["mime"])
+        val bytes = java.util.Base64.getDecoder().decode(picked["base64"] as String)
+        assertEquals(0xFF.toByte(), bytes[0])
+        assertEquals(0xD8.toByte(), bytes[1])
         assertTrue((picked["base64"] as String).isNotEmpty())
         assertEquals("content://img/1", h.pickedFiles.imported)
     }

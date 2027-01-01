@@ -11,6 +11,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -120,7 +121,8 @@ internal fun runCommandTool(): ToolDef = ToolDef(
                 } ?: return@launch
                 settled.complete(CommandRace.Detached(jobId))
             }
-            when (val outcome = settled.await()) {
+            try {
+                when (val outcome = settled.await()) {
                 is CommandRace.Detached -> {
                     val detachedJobId = outcome.jobId
                     return@cmd ToolResult.ok(
@@ -162,6 +164,12 @@ internal fun runCommandTool(): ToolDef = ToolDef(
                     if (!detach.isCompleted) detach.complete(null)
                     return@cmd commandToolResult(bridgeValue)
                 }
+                }
+            } finally {
+                // Stop/cancel/throw must not leave the race scope or detach
+                // waiter (and RunController's pending command slot) hanging.
+                if (!detach.isCompleted) detach.complete(null)
+                raceScope.cancel()
             }
         } catch (e: CancellationException) {
             throw e

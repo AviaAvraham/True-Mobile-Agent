@@ -285,3 +285,15 @@ fun schemaEnum(description: String, values: List<String>): JsonObject = buildJso
     put("description", description)
     put("enum", JsonArray(values.map { JsonPrimitive(it) }))
 }
+
+/**
+ * Reads a tool argument that describes a JSON array. The schema declares it as
+ * a stringified JSON array (steps, points), but models sometimes send the array
+ * directly; accept both and return the JSON text for the caller to parse.
+ */
+fun jsonArrayArgText(args: JsonObject, name: String): String? =
+    when (val value = args[name]) {
+        is JsonArray -> value.toString()
+        is JsonPrimitive -> if (value.isString) value.content.trim().ifEmpty { null } else null
+        else -> null
+    }

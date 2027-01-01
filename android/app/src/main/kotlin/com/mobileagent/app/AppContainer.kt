@@ -33,6 +33,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * Application-scoped graph. Everything that background runs need (events,
@@ -103,6 +104,12 @@ class AppContainer(private val app: Application) {
 
     /** Run lifecycle owner for the whole process; alias of [appState]'s controller. */
     val runController: RunController get() = appState.controller
+
+    /** Starts the one-time boot from the process scope, so a destroyed or
+     * recreated Activity can never cancel the first load mid-flight. */
+    fun bootAppState() {
+        appScope.launch { appState.load() }
+    }
 
     private val stopReceiver = StopBroadcastReceiver(events)
     private var receiverRegistered = false

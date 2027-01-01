@@ -31,19 +31,19 @@ class GoUsageClient(
     ): GoUsageResult {
         val key = settings.effectiveApiKey
         if (key.isEmpty()) return GoUsageResult.failed("no API key set")
-        val request = Request.Builder()
-            .url(usageUrlFor(settings.baseUrl))
-            .header("authorization", "Bearer $key")
-            .header("user-agent", "MobileAgent/1.0")
-            .get()
-            .build()
-        val client = httpClient.newBuilder()
-            .callTimeout(timeout)
-            .connectTimeout(timeout)
-            .readTimeout(timeout)
-            .writeTimeout(timeout)
-            .build()
         return try {
+            val request = Request.Builder()
+                .url(usageUrlFor(settings.baseUrl))
+                .header("authorization", "Bearer $key")
+                .header("user-agent", "MobileAgent/1.0")
+                .get()
+                .build()
+            val client = httpClient.newBuilder()
+                .callTimeout(timeout)
+                .connectTimeout(timeout)
+                .readTimeout(timeout)
+                .writeTimeout(timeout)
+                .build()
             client.newCall(request).execute().use { response ->
                 val code = response.code
                 if (code < 200 || code >= 300) {

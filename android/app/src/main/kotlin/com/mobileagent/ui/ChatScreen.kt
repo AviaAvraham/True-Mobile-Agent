@@ -71,7 +71,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobileagent.agent.AppState
 import com.mobileagent.agent.ChatState
-import com.mobileagent.agent.PermKind
 import com.mobileagent.model.Attachment
 import com.mobileagent.model.ChatMessage
 import com.mobileagent.model.ModelInfo
@@ -82,9 +81,24 @@ import com.mobileagent.model.formatLocationSnippet
 import com.mobileagent.model.modelDisplayName
 import com.mobileagent.ui.theme.AppPalette
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
 
 private const val RUN_COMMAND_STATUS = "run command"
+
+/** Dart `_relative`: chat-age label shown in the drawer subtitle. */
+internal fun relativeThreadAge(time: Instant, now: Instant = Instant.now()): String {
+    val diff = Duration.between(time, now)
+    val minutes = diff.toMinutes()
+    return when {
+        minutes < 1 -> "now"
+        minutes < 60 -> "${minutes}m ago"
+        diff.toHours() < 24 -> "${diff.toHours()}h ago"
+        else -> "${diff.toDays()}d ago"
+    }
+}
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
@@ -99,9 +113,7 @@ fun ChatScreen(
     val catalog by appState.catalog.collectAsState()
     val allFiles by appState.allFiles.collectAsState()
     val screenControl by appState.screenControl.collectAsState()
-    val mediaAccess by appState.mediaAccess.collectAsState()
-    val calendarAccess by appState.calendarAccess.collectAsState()
-    val notificationsAllowed by appState.notificationsAllowed.collectAsState()
+    val permissionsReady by appState.permissionsReady.collectAsState()
     val externalPrompt by appState.pendingExternalPrompt.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberAppDrawerState()
@@ -117,9 +129,7 @@ fun ChatScreen(
         catalog = catalog,
         allFiles = allFiles,
         screenControl = screenControl,
-        mediaAccess = mediaAccess,
-        calendarAccess = calendarAccess,
-        notificationsAllowed = notificationsAllowed,
+        permissionsReady = permissionsReady,
         pendingExternalPrompt = externalPrompt,
         onSend = { text, images -> scope.launch { appState.send(text, images) } },
         onStop = { appState.stop() },
@@ -140,7 +150,6 @@ fun ChatScreen(
         onPermissionModeChange = { mode ->
             scope.launch { appState.updateSettings(settings.copyWith(permissionMode = mode)) }
         },
-        onRefreshPermissions = { scope.launch { appState.refreshPermissions() } },
         appState = appState,
         drawerState = drawerState,
     )
@@ -158,9 +167,7 @@ fun ChatContent(
     catalog: List<ModelInfo> = emptyList(),
     allFiles: Boolean = true,
     screenControl: Boolean = true,
-    mediaAccess: Boolean = false,
-    calendarAccess: Boolean = false,
-    notificationsAllowed: Boolean = false,
+    permissionsReady: Boolean = true,
     pendingExternalPrompt: String? = null,
     onQueue: (String, List<Attachment>) -> Unit = { _, _ -> },
     onEditMessage: (String, String, List<Attachment>) -> Unit = { _, _, _ -> },
@@ -175,7 +182,6 @@ fun ChatContent(
     onGrantAllFiles: () -> Unit = {},
     onRepairScreenControl: () -> Unit = {},
     onPermissionModeChange: (PermissionMode) -> Unit = {},
-    onRefreshPermissions: () -> Unit = {},
     appState: AppState? = null,
     drawerState: AppDrawerState = rememberAppDrawerState(),
 ) = ProvideAppNotice {
@@ -190,6 +196,9 @@ fun ChatContent(
     val minRangePx = with(density) { 240.dp.toPx() }
 
     var input by remember { mutableStateOf(TextFieldValue("")) }
+    // A late IME update for the text we just cleared after send can arrive a
+    // frame later and put it back into the field; drop that echo briefly.
+    var clearedEcho by remember { mutableStateOf<String?>(null) }
     var pending by remember { mutableStateOf<List<Attachment>>(emptyList()) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var showPermissions by remember { mutableStateOf(false) }
@@ -202,7 +211,16 @@ fun ChatContent(
     val focusRequester = remember { FocusRequester() }
 
     val viewingRun = state.viewingRun
-    val showBanner = !allFiles || !screenControl
+    // Wait for the first permission probe and let a cold-start accessibility
+    // bind settle before surfacing the "limited access" banner.
+    var showBanner by remember { mutableStateOf(false) }
+    LaunchedEffect(permissionsReady, allFiles, screenControl) {
+        showBanner = false
+        if (permissionsReady && (!allFiles || !screenControl)) {
+            delay(700)
+            showBanner = true
+        }
+    }
     val entries = remember(state.messages) { splitTranscript(state.messages) }
     val showRunStatus = viewingRun && state.status != RUN_COMMAND_STATUS
     val contentSize = transcriptContentSize(state.messages) + if (showRunStatus) 28 else 0
@@ -235,17 +253,16 @@ fun ChatContent(
         notices.show(message, tone = tone)
     }
 
-    fun runBridge(block: suspend () -> Unit) {
-        scope.launch {
-            try {
-                block()
-                onRefreshPermissions()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                notice("Grant failed: ${e.message ?: e}")
-            }
+    LaunchedEffect(clearedEcho) {
+        if (clearedEcho != null) {
+            delay(400)
+            clearedEcho = null
         }
+    }
+
+    fun clearInput(echo: String) {
+        input = TextFieldValue("")
+        if (echo.isNotEmpty()) clearedEcho = echo
     }
 
     val copyText: (String) -> Unit = { text ->
@@ -265,7 +282,7 @@ fun ChatContent(
     }
     val cancelEdit = {
         editingId = null
-        input = TextFieldValue("")
+        clearInput(input.text)
         pending = emptyList()
         focusManager.clearFocus()
     }
@@ -326,7 +343,8 @@ fun ChatContent(
                     if (base64.isEmpty()) return@launch
                     pending = pending + Attachment(
                         base64 = base64,
-                        mime = mime,
+                        // The encoded bytes are always JPEG, whatever the source file was.
+                        mime = (encoded["mime"] as? String) ?: "image/jpeg",
                         label = picked["name"] as? String,
                     )
                 } else {
@@ -386,12 +404,12 @@ fun ChatContent(
             val text = input.text
             val images = pending
             val editing = editingId
-            input = TextFieldValue("")
+            clearInput(text)
             pending = emptyList()
             editingId = null
             // Queueing a follow-up mid-run keeps the keyboard up for the next one;
-            // a fresh send drops it.
-            if (!viewingRun) focusManager.clearFocus()
+            // a fresh send drops it. Match Dart: keep it whenever any run is live.
+            if (!state.running) focusManager.clearFocus()
             when {
                 editing != null -> onEditMessage(editing, text, images)
                 viewingRun -> onQueue(text, images)
@@ -561,7 +579,15 @@ fun ChatContent(
                     onCancelQueued = onCancelQueued,
                     state = state,
                     input = input,
-                    onInputChange = { input = it },
+                    onInputChange = { next ->
+                        val echo = clearedEcho
+                        if (echo != null && input.text.isEmpty() && next.text == echo) {
+                            // Stale IME echo for the cleared message - drop it.
+                        } else {
+                            clearedEcho = null
+                            input = next
+                        }
+                    },
                     attachOpen = attachOpen,
                     onAttachOpen = { attachOpen = it },
                     picking = picking,
@@ -591,35 +617,10 @@ fun ChatContent(
     if (showPermissions) {
         PermissionSheetDialog(
             settings = settings,
-            allFiles = allFiles,
-            screenControl = screenControl,
-            mediaAccess = mediaAccess,
-            calendarAccess = calendarAccess,
-            notificationsAllowed = notificationsAllowed,
             onPickMode = { mode ->
                 showPermissions = false
                 if (mode != settings.permissionMode) onPermissionModeChange(mode)
             },
-            onGrant = { kind ->
-                when (kind) {
-                    PermKind.ALL_FILES ->
-                        if (!allFiles) runBridge { bridge.requestAllFilesSuspend() }
-                        else onRefreshPermissions()
-                    PermKind.SCREEN_CONTROL ->
-                        if (!screenControl) runBridge { bridge.openAccessibilitySettings() }
-                        else onRepairScreenControl()
-                    PermKind.MEDIA ->
-                        if (!mediaAccess) runBridge { bridge.requestMedia() }
-                        else onRefreshPermissions()
-                    PermKind.NOTIFICATIONS ->
-                        if (!notificationsAllowed) runBridge { bridge.requestNotifications() }
-                        else onRefreshPermissions()
-                    PermKind.CALENDAR ->
-                        if (!calendarAccess) runBridge { bridge.requestCalendar() }
-                        else onRefreshPermissions()
-                }
-            },
-            onRefresh = onRefreshPermissions,
             onDismiss = { showPermissions = false },
         )
     }
@@ -1155,8 +1156,12 @@ private fun ThreadsDrawer(
                                     ),
                                 )
                                 Text(
-                                    text = "${thread.count} messages",
-                                    style = AppPalette.mono(size = 10f, color = AppPalette.dim),
+                                    text = "${thread.count} messages · " +
+                                        relativeThreadAge(thread.updatedAt),
+                                    style = TextStyle(
+                                        fontSize = 11.5.sp,
+                                        color = AppPalette.dim,
+                                    ),
                                 )
                             }
                             IconAction(

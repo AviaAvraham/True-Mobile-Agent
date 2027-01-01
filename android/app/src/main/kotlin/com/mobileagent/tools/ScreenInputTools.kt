@@ -27,7 +27,7 @@ internal fun tapSequenceTool(): ToolDef = ToolDef(
     ),
     run = seq@{ args, ctx ->
         val points: JsonArray = try {
-            val raw = args["points"].asStringOrNull() ?: ""
+            val raw = jsonArrayArgText(args, "points") ?: ""
             Json.parseToJsonElement(raw).asArrayOrNull()
                 ?: throw IllegalArgumentException("not a list")
         } catch (e: Exception) {
@@ -41,8 +41,10 @@ internal fun tapSequenceTool(): ToolDef = ToolDef(
                 if (ctx.isCancelled()) break
                 val map: JsonObject = point.asObjectOrNull()
                     ?: throw IllegalArgumentException("point is not an object")
-                val x = map["x"].asDoubleOrNull() ?: 0.0
-                val y = map["y"].asDoubleOrNull() ?: 0.0
+                val x = map["x"].asDoubleOrNull()
+                    ?: throw IllegalArgumentException("each point needs numeric x and y")
+                val y = map["y"].asDoubleOrNull()
+                    ?: throw IllegalArgumentException("each point needs numeric x and y")
                 platform.tap(x, y)
                 delay(delayMs.toLong())
             }
@@ -144,8 +146,10 @@ internal fun tapTool(): ToolDef = ToolDef(
         required = listOf("x", "y"),
     ),
     run = tap@{ args, ctx ->
-        val x = args["x"].asDoubleOrNull() ?: 0.0
-        val y = args["y"].asDoubleOrNull() ?: 0.0
+        val x = args["x"].asDoubleOrNull()
+            ?: return@tap ToolResult.error("x and y are required numbers.")
+        val y = args["y"].asDoubleOrNull()
+            ?: return@tap ToolResult.error("x and y are required numbers.")
         try {
             val platform = ctx.platform
                 ?: return@tap ToolResult.error("Screen control is unavailable.")
@@ -173,8 +177,10 @@ internal fun longPressTool(): ToolDef = ToolDef(
         required = listOf("x", "y"),
     ),
     run = hold@{ args, ctx ->
-        val x = args["x"].asDoubleOrNull() ?: 0.0
-        val y = args["y"].asDoubleOrNull() ?: 0.0
+        val x = args["x"].asDoubleOrNull()
+            ?: return@hold ToolResult.error("x and y are required numbers.")
+        val y = args["y"].asDoubleOrNull()
+            ?: return@hold ToolResult.error("x and y are required numbers.")
         try {
             val platform = ctx.platform
                 ?: return@hold ToolResult.error("Screen control is unavailable.")
@@ -202,10 +208,14 @@ internal fun swipeTool(): ToolDef = ToolDef(
         required = listOf("x1", "y1", "x2", "y2"),
     ),
     run = swipe@{ args, ctx ->
-        val x1 = args["x1"].asDoubleOrNull() ?: 0.0
-        val y1 = args["y1"].asDoubleOrNull() ?: 0.0
-        val x2 = args["x2"].asDoubleOrNull() ?: 0.0
-        val y2 = args["y2"].asDoubleOrNull() ?: 0.0
+        val x1 = args["x1"].asDoubleOrNull()
+            ?: return@swipe ToolResult.error("x1, y1, x2 and y2 are required numbers.")
+        val y1 = args["y1"].asDoubleOrNull()
+            ?: return@swipe ToolResult.error("x1, y1, x2 and y2 are required numbers.")
+        val x2 = args["x2"].asDoubleOrNull()
+            ?: return@swipe ToolResult.error("x1, y1, x2 and y2 are required numbers.")
+        val y2 = args["y2"].asDoubleOrNull()
+            ?: return@swipe ToolResult.error("x1, y1, x2 and y2 are required numbers.")
         val durationMs = args.intOrNull("duration_ms") ?: 300
         try {
             val platform = ctx.platform
@@ -233,7 +243,8 @@ internal fun typeTextTool(): ToolDef = ToolDef(
         required = listOf("text"),
     ),
     run = type@{ args, ctx ->
-        val text = args["text"].asStringOrNull() ?: ""
+        val text = args["text"].asStringOrNull()
+            ?: return@type ToolResult.error("text is required.")
         val submit = isDartTrue(args["submit"])
         try {
             val platform = ctx.platform

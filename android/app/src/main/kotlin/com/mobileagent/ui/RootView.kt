@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,9 +35,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -135,6 +138,7 @@ private fun RootScaffold(
     val scope = rememberCoroutineScope()
     val lifecycleOwner = LocalLifecycleOwner.current
     val uiBridge = LocalUiBridge.current
+    val loaded by appState.loaded.collectAsState()
 
     // Accent override from agent-config.json (runtime mutable).
     LaunchedEffect(overrides) {
@@ -153,7 +157,6 @@ private fun RootScaffold(
                     if (backgrounded) {
                         backgrounded = false
                         if (appState.loaded.value) {
-                            appState.resetAccessibilityDisconnectTimer()
                             scope.launch { appState.refresh() }
                         }
                     }
@@ -196,6 +199,12 @@ private fun RootScaffold(
     }
 
     Box(modifier = modifier.fillMaxSize()) {
+        // Wait for persisted settings before choosing setup vs chat so the
+        // setup screen never flashes for an already-onboarded user.
+        if (!loaded) {
+            Box(Modifier.fillMaxSize().background(AppPalette.ink))
+            return@Box
+        }
         val showSetup = !settings.onboarded && route == AppRoute.CHAT
         if (showSetup) {
             SetupScreen(
@@ -210,25 +219,54 @@ private fun RootScaffold(
                 active = route == AppRoute.CHAT,
                 onOpenSettings = { backStack.add(AppRoute.SETTINGS) },
             )
-            if (route != AppRoute.CHAT) {
+            // Settings stays mounted while Usage is pushed on top, so its
+            // category page, scroll and unsaved Memory text survive returning
+            // from Usage (Dart pushed Usage as a route over the live screen).
+            val settingsInStack = backStack.contains(AppRoute.SETTINGS)
+            if (settingsInStack) {
+                val settingsCovered = route != AppRoute.SETTINGS
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(AppPalette.ink),
+                        .background(AppPalette.ink)
+                        .then(
+                            if (settingsCovered) {
+                                Modifier.clearAndSetSemantics { }
+                            } else {
+                                Modifier
+                            },
+                        ),
+                ) {
+                    SettingsScreen(
+                        appState = appState,
+                        active = !settingsCovered,
+                        onBack = popRoute,
+                        onOpenUsage = { backStack.add(AppRoute.USAGE) },
+                    )
+                }
+            }
+            if (route != AppRoute.CHAT && route != AppRoute.SETTINGS) {
+                val absorbTaps = route == AppRoute.USAGE && settingsInStack
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(AppPalette.ink)
+                        .then(
+                            if (absorbTaps) {
+                                Modifier.pointerInput(Unit) { detectTapGestures { } }
+                            } else {
+                                Modifier
+                            },
+                        ),
                 ) {
                     when (route) {
-                        AppRoute.SETTINGS -> SettingsScreen(
-                            appState = appState,
-                            onBack = popRoute,
-                            onOpenUsage = { backStack.add(AppRoute.USAGE) },
-                        )
                         AppRoute.USAGE -> UsageScreen(
                             settings = settings,
                             fetcher = effectiveFetcher,
                             deviceUsage = deviceUsage,
                             onBack = popRoute,
                         )
-                        AppRoute.CHAT -> Unit
+                        AppRoute.SETTINGS, AppRoute.CHAT -> Unit
                     }
                 }
             }

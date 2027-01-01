@@ -631,7 +631,8 @@ internal fun uiDoTool(): ToolDef = ToolDef(
         required = listOf("steps"),
     ),
     run = doSteps@{ args, ctx ->
-        val rawSteps = args["steps"].asStringOrNull() ?: ""
+        val rawSteps = jsonArrayArgText(args, "steps")
+            ?: return@doSteps ToolResult.error("steps must be a JSON array")
         val steps: List<UiStep> = try {
             parseUiSteps(rawSteps)
         } catch (e: StepError) {
@@ -773,8 +774,8 @@ internal fun driveScreenControlTool(): ToolDef = ToolDef(
         required = listOf("steps"),
     ),
     run = drive@{ args, ctx ->
-        val raw = (args["steps"].asStringOrNull() ?: "").trim()
-        if (raw.isEmpty()) return@drive ToolResult.error("steps is required")
+        val raw = jsonArrayArgText(args, "steps")
+            ?: return@drive ToolResult.error("steps must be a JSON array")
         val decoded: JsonElement = try {
             Json.parseToJsonElement(raw)
         } catch (_: Exception) {

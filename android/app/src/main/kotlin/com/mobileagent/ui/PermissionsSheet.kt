@@ -5,24 +5,25 @@ package com.mobileagent.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -63,9 +64,10 @@ fun PermissionModeSection(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 72.dp)
                     .clickable { onPick(mode) }
                     .semantics { role = Role.Button }
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .padding(horizontal = 16.dp)
                     .testTag("permission_mode_${mode.wire}"),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -182,61 +184,36 @@ fun PermissionsStatusSection(
     }
 }
 
-/** Combined permission sheet content: mode rows first, status rows below. */
+/** Chat permission sheet content: mode rows and the Dart footnote only.
+ * Status rows and the Refresh action live in Settings' Permissions card. */
 @Composable
 fun PermissionSheetContent(
     settings: Settings,
-    allFiles: Boolean,
-    screenControl: Boolean,
-    mediaAccess: Boolean,
-    calendarAccess: Boolean,
-    notificationsAllowed: Boolean,
     onPickMode: (PermissionMode) -> Unit,
-    onGrant: (PermKind) -> Unit,
     modifier: Modifier = Modifier,
-    onRefresh: () -> Unit = {},
 ) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .verticalScroll(rememberScrollState())
             .testTag("permission_sheet"),
     ) {
-        Spacer(Modifier.height(4.dp))
         PermissionModeSection(current = settings.permissionMode, onPick = onPickMode)
-        PermissionsStatusSection(
-            allFiles = allFiles,
-            screenControl = screenControl,
-            mediaAccess = mediaAccess,
-            calendarAccess = calendarAccess,
-            notificationsAllowed = notificationsAllowed,
-            onGrant = onGrant,
-            onRefresh = onRefresh,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
     }
 }
 
-/** Bottom-sheet style modal host for the shared permission sheet. */
+/** Bottom-sheet style modal host for the permission mode picker: scrim behind
+ * a content-height sheet, matching Dart's showModalBottomSheet. */
 @Composable
 fun PermissionSheetDialog(
     settings: Settings,
-    allFiles: Boolean,
-    screenControl: Boolean,
-    mediaAccess: Boolean,
-    calendarAccess: Boolean,
-    notificationsAllowed: Boolean,
     onPickMode: (PermissionMode) -> Unit,
-    onGrant: (PermKind) -> Unit,
-    onRefresh: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
             modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.15f)
-                .background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.45f))
+                .fillMaxSize()
+                .background(androidx.compose.ui.graphics.Color(0x8A000000))
                 .clickable(onClick = onDismiss)
                 .testTag("sheet_scrim"),
         )
@@ -244,32 +221,30 @@ fun PermissionSheetDialog(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .fillMaxHeight(0.85f)
-                .background(AppPalette.panel, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                .pointerInput(Unit) { detectTapGestures { } }
+                .background(AppPalette.panel, RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)),
         ) {
+            // Material 3 modal bottom-sheet drag handle, same as Flutter's
+            // showDragHandle: 32x4, onSurfaceVariant @ 40%, 16dp above/below.
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 6.dp),
+                    .padding(vertical = 16.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Box(
                     Modifier
-                        .size(width = 36.dp, height = 4.dp)
-                        .background(AppPalette.line, RoundedCornerShape(2.dp)),
+                        .size(width = 32.dp, height = 4.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Color(0xFFCAC4D0).copy(alpha = 0.4f),
+                            RoundedCornerShape(2.dp),
+                        ),
                 )
             }
             PermissionSheetContent(
                 settings = settings,
-                allFiles = allFiles,
-                screenControl = screenControl,
-                mediaAccess = mediaAccess,
-                calendarAccess = calendarAccess,
-                notificationsAllowed = notificationsAllowed,
                 onPickMode = onPickMode,
-                onGrant = onGrant,
-                onRefresh = onRefresh,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.navigationBarsPadding(),
             )
         }
     }

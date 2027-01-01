@@ -93,6 +93,7 @@ class RootViewTest {
     fun setupGateShowsSetupUntilOnboarded() {
         val harness = buildAppHarness(scope = scope, modelsLoader = { emptyList() })
         try {
+            runBlocking { harness.controller.load() }
             composeRule.setContent {
                 CompositionLocalProvider(LocalUiBridge provides UiBridge()) {
                     TestHarness { RootView(appState = harness.app) }

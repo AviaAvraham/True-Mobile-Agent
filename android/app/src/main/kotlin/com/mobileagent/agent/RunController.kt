@@ -132,7 +132,10 @@ class RunController(
 ) {
     private val lock = Any()
     private val idSeq = AtomicLong(0)
+    /** Latest openThread request; an earlier slow load must not win. */
+    private var openSeq = 0
     private val saveMutex = Mutex()
+    private val persistMutex = Mutex()
     private var thread: ChatThread = ChatThread(newId())
 
     private val _state = MutableStateFlow(
@@ -213,13 +216,24 @@ class RunController(
 
     // ---- lifecycle ---------------------------------------------------------
 
-    /** Loads settings, runtime overrides, memory and the latest saved thread.
-     * Idempotent across Activity recreations; call once per process. */
+    /** Loads settings, runtime overrides, memory and the saved thread index.
+     * Starts on a fresh chat (saved threads stay in the drawer). Idempotent
+     * across Activity recreations; call once per process. */
     suspend fun load() {
         synchronized(lock) {
             if (loadedOnce) return
             loadedOnce = true
         }
+        try {
+            loadInner()
+        } catch (e: CancellationException) {
+            // A cancelled boot must not leave the controller permanently unloaded.
+            synchronized(lock) { loadedOnce = false }
+            throw e
+        }
+    }
+
+    private suspend fun loadInner() {
         val storedSettings = try {
             settingsStore?.load()
         } catch (e: CancellationException) {
@@ -229,13 +243,17 @@ class RunController(
         }
         if (storedSettings != null) _settings.value = storedSettings
         val overrides = try {
-            runtimeConfig?.read()
+            withContext(ioDispatcher) { runtimeConfig?.read() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         } ?: emptyMap()
         _runtimeOverrides.value = overrides
         _memory.value = try {
-            memoryStore?.read() ?: ""
+            withContext(ioDispatcher) { memoryStore?.read() } ?: ""
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -246,18 +264,11 @@ class RunController(
         } catch (_: Exception) {
             emptyList()
         }
-        val stored = metas.firstOrNull()?.let { meta ->
-            try {
-                threads?.load(meta.id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        }
         synchronized(lock) {
             threadMetas = metas
-            thread = stored ?: ChatThread(newId())
+            // Always launch into a fresh chat; saved threads stay reachable
+            // through the drawer (openThread).
+            thread = ChatThread(newId())
             publishLocked()
         }
         _loaded.value = true
@@ -442,7 +453,12 @@ class RunController(
     /** Stops the live run (Ctrl-C, not a queue wipe) and lets the oldest queued
      * message for this thread start as a fresh run. */
     fun stop() {
-        class StopPlan(val displaced: PendingConfirmEntry?, val target: ChatThread, val job: Job?)
+        class StopPlan(
+            val displaced: PendingConfirmEntry?,
+            val target: ChatThread,
+            val job: Job?,
+            val slots: List<CommandJob>,
+        )
 
         val plan = synchronized(lock) {
             val displaced = pending
@@ -467,10 +483,15 @@ class RunController(
                 }
             }
             for (command in commandJobMap.values) command.stopped = true
+            // Complete any still-pending command slot so its beginCommand
+            // coroutine and ShellTools race do not hang after Stop.
+            val slots = pendingCommands.values.toList()
+            pendingCommands.clear()
             publishLocked()
-            StopPlan(displaced, target, job)
+            StopPlan(displaced, target, job, slots)
         }
         plan.displaced?.let { if (!it.deferred.isCompleted) it.deferred.complete(null) }
+        plan.slots.forEach { if (!it.completer.isCompleted) it.completer.complete(null) }
         plan.job?.cancel()
         scope.launch {
             try {
@@ -824,6 +845,7 @@ class RunController(
 
     fun newChat() {
         val old = synchronized(lock) {
+            openSeq++
             val previous = thread
             thread = ChatThread(newId())
             publishLocked()
@@ -833,7 +855,13 @@ class RunController(
     }
 
     fun openThread(id: String) {
-        val old = synchronized(lock) { thread }
+        val old: ChatThread
+        val seq: Int
+        synchronized(lock) {
+            old = thread
+            openSeq++
+            seq = openSeq
+        }
         scope.launch {
             persistThread(old)
             val loadedThread = try {
@@ -845,7 +873,9 @@ class RunController(
             }
             if (loadedThread == null) return@launch
             synchronized(lock) {
-                if (thread === old) {
+                // Last tap wins: a slow earlier load that lands after a newer
+                // openThread/newChat must not override the user's latest choice.
+                if (seq == openSeq) {
                     thread = loadedThread
                     publishLocked()
                 }
@@ -942,7 +972,10 @@ class RunController(
         }
         synchronized(lock) {
             threadMetas = metas
-            if (thread.id == id) thread = ChatThread(newId())
+            if (thread.id == id) {
+                openSeq++
+                thread = ChatThread(newId())
+            }
             publishLocked()
         }
     }
@@ -1004,19 +1037,21 @@ class RunController(
         val store = threads ?: return
         if (synchronized(lock) { target.id in deletedThreadIds }) return
         try {
-            val snapshot = synchronized(lock) {
-                if (target.messages.isEmpty()) return
-                ChatThread(
-                    id = target.id,
-                    title = target.title,
-                    messages = target.messages.toMutableList(),
-                    updatedAt = target.updatedAt,
-                )
-            }
-            val metas = withContext(ioDispatcher) {
-                store.save(snapshot)
-                store.prune()
-                store.list()
+            val metas = persistMutex.withLock {
+                val snapshot = synchronized(lock) {
+                    if (target.messages.isEmpty()) return
+                    ChatThread(
+                        id = target.id,
+                        title = target.title,
+                        messages = target.messages.toMutableList(),
+                        updatedAt = target.updatedAt,
+                    )
+                }
+                withContext(ioDispatcher) {
+                    store.save(snapshot)
+                    store.prune()
+                    store.list()
+                }
             }
             synchronized(lock) {
                 threadMetas = metas
@@ -1224,7 +1259,7 @@ class RunController(
         var lastPersist: Instant = Instant.EPOCH
     }
 
-    private fun newId(): String = "${System.currentTimeMillis()}-${idSeq.incrementAndGet()}"
+    private fun newId(): String = MessageIds.next()
 
     private fun publishLocked() {
         val current = thread
