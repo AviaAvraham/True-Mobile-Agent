@@ -506,6 +506,7 @@ fun ChatContent(
                                             showUsage = settings.showToolDetails &&
                                                 entry.isLastBodyOfTurn,
                                             showCopy = entry.isLastBodyOfTurn,
+                                            actionText = entry.turnText,
                                             onCopy = copyText,
                                         )
                                         TranscriptEntryKind.THINKING -> ThinkingInline(

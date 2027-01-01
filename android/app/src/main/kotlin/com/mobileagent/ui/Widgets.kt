@@ -184,6 +184,7 @@ fun MessageView(
     modifier: Modifier = Modifier,
     showUsage: Boolean = false,
     showCopy: Boolean = true,
+    actionText: String = message.text,
     onEdit: ((ChatMessage) -> Unit)? = null,
     onCopy: ((String) -> Unit)? = null,
 ) {
@@ -198,11 +199,11 @@ fun MessageView(
     when (message.role) {
         MsgRole.USER -> UserBubble(message, onEdit, copy, wrapper)
         MsgRole.ASSISTANT -> {
-            if (message.text.startsWith("[background command]")) {
+            if (isAppNoteMessage(message)) {
                 Box(wrapper) { AppNote(message.text) }
             } else {
                 Box(wrapper) {
-                    AssistantBody(message, showUsage, showCopy, copy)
+                    AssistantBody(message, showUsage, showCopy, actionText, copy)
                 }
             }
         }
@@ -293,11 +294,12 @@ private fun AssistantBody(
     message: ChatMessage,
     showUsage: Boolean,
     showCopy: Boolean,
+    actionText: String,
     onCopy: (String) -> Unit,
 ) {
     val text = message.text
     val streaming = message.streaming
-    val showActions = showCopy && text.isNotEmpty() && !streaming
+    val showActions = showCopy && actionText.isNotEmpty() && !streaming
     Column(
         modifier = Modifier.padding(bottom = 14.dp, end = 8.dp),
         horizontalAlignment = Alignment.Start,
@@ -342,7 +344,7 @@ private fun AssistantBody(
                 IconAction(
                     icon = AppIcons.Copy,
                     tooltip = "Copy",
-                    onClick = { onCopy(message.text) },
+                    onClick = { onCopy(actionText) },
                 )
             }
         }

@@ -1,18 +1,26 @@
 // Kotlin - ui/ChatScreenTest.kt - Phase 4b Robolectric Compose chat binding
 package com.mobileagent.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
@@ -175,5 +183,39 @@ class ChatScreenTest {
             composeRule.mainClock.advanceTimeByFrame()
         }
         composeRule.onAllNodesWithTag("jump_to_bottom").assertCountEquals(0)
+    }
+
+    @Test
+    fun copyOnMultiStepAssistantTurnCopiesAllAssistantSegmentsInTurn() {
+        val clipboard = FakeClipboard()
+        composeRule.setContent {
+            CompositionLocalProvider(LocalClipboardManager provides clipboard) {
+                ChatContent(
+                    state = ChatState(
+                        threadId = "t1",
+                        messages = listOf(
+                            user("u1", "check status"),
+                            assistant("a1", "Checking settings."),
+                            toolRow("tool1"),
+                            assistant("a2", "Wi-Fi is connected and battery is 84%."),
+                            assistant("bg1", "[background command] job 2 exited 0"),
+                        ),
+                    ),
+                    onSend = { _, _ -> },
+                    onStop = {},
+                )
+            }
+        }
+        val assistantCopy = hasContentDescription("Copy") and
+            hasAnyAncestor(hasTestTag("message_assistant"))
+        composeRule.onNodeWithTag("message_list").performScrollToNode(
+            hasText("Wi-Fi is connected and battery is 84%."),
+        )
+        composeRule.onNode(assistantCopy).performClick()
+        composeRule.waitForIdle()
+        assertEquals(
+            listOf("Checking settings.\n\nWi-Fi is connected and battery is 84%."),
+            clipboard.written,
+        )
     }
 }
