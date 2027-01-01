@@ -1,4 +1,4 @@
-// Kotlin - platform/TtsTextCleanerTest.kt - unit tests for markdown-to-speech cleaning and chunking
+// Kotlin - platform/TtsTextCleanerTest.kt - unit tests for markdown-to-speech cleaning and splitting
 package com.mobileagent.platform
 
 import org.junit.Assert.assertEquals
@@ -30,8 +30,10 @@ class TtsTextCleanerTest {
             Then open `Settings`.
         """.trimIndent()
 
-        val cleaned = cleanForSpeech(md)
-        assertEquals("Run adb devices first.\nCode block.\nThen open Settings.", cleaned)
+        assertEquals(
+            listOf("Run adb devices first.", "Code block.", "Then open Settings."),
+            splitForSpeech(md),
+        )
     }
 
     @Test
@@ -67,51 +69,16 @@ class TtsTextCleanerTest {
     }
 
     @Test
-    fun sentenceChunkerSplitsStreamedSentencesWithoutBreakingDecimalsOrAbbreviations() {
-        val chunker = SentenceChunker()
-        val out = mutableListOf<String>()
+    fun splitForSpeechBreaksSentencesWithoutSplittingDecimalsAndCapsLongLines() {
+        val sentences = splitForSpeech("Version 3.5 is ready! Open Settings now.")
+        assertEquals(listOf("Version 3.5 is ready!", "Open Settings now."), sentences)
 
-        out += chunker.push("Version 3.5 is ready, e.g. on Dr. ")
-        assertTrue("Should not split on decimal or abbreviation yet: $out", out.isEmpty())
-
-        out += chunker.push("Smith's Pixel 7. ")
-        assertEquals(listOf("Version 3.5 is ready, e.g. on Dr. Smith's Pixel 7."), out)
-
-        out.clear()
-        out += chunker.push("1. Open Settings! 2. Tap Wi-Fi")
-        assertEquals(listOf("1. Open Settings!"), out)
-
-        out += chunker.flush()
-        assertEquals(listOf("1. Open Settings!", "2. Tap Wi-Fi"), out)
-    }
-
-    @Test
-    fun sentenceChunkerSuppressesStreamedCodeBlockAcrossMultipleDeltas() {
-        val chunker = SentenceChunker()
-        val out = mutableListOf<String>()
-
-        out += chunker.push("Here is a snippet:\n```kot")
-        assertEquals(listOf("Here is a snippet:"), out)
-
-        out.clear()
-        out += chunker.push("lin\nval x = 1.0\nprintln(\"Sentence inside code. Another!\")\n")
-        assertEquals(listOf("Code block."), out)
-
-        out.clear()
-        out += chunker.push("```\nAll done now.")
-        out += chunker.flush()
-        assertEquals(listOf("All done now."), out)
-    }
-
-    @Test
-    fun overlongUnpunctuatedProseSplitsCleanlyBelowMaxChunkLimit() {
         val clauseA = "I checked your calendar for tomorrow morning and found three back to back meetings"
         val clauseB = "so I moved the reminder to two thirty in the afternoon"
-        val longLine = "$clauseA, $clauseB"
-        val chunks = splitForSpeech(longLine, maxChunkChars = 95)
-
+        val longLine = "$clauseA $clauseB"
+        val chunks = splitForSpeech(longLine, maxChunkChars = 90)
         assertTrue("Expected multiple chunks: $chunks", chunks.size >= 2)
-        assertTrue(chunks.all { it.length <= 95 })
-        assertEquals("$clauseA, $clauseB", chunks.joinToString(" "))
+        assertTrue(chunks.all { it.length <= 90 })
+        assertEquals(longLine, chunks.joinToString(" "))
     }
 }

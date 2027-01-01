@@ -73,10 +73,7 @@ class PlatformFacade(
         get() = mainOverride ?: Dispatchers.Main.immediate
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val speechController = SpeechController(appContext, gateway, mainDispatcher)
-    val ttsController: TtsController = TtsController(
-        backend = tts,
-        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + main),
-    )
+    val ttsController: TtsController = TtsController(tts)
 
     /** Cancels any in-flight speech (called when the Activity detaches). */
     fun cancelSpeech() {
