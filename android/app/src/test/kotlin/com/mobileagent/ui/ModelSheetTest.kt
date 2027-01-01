@@ -12,6 +12,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import com.mobileagent.agent.AppHarness
@@ -300,6 +301,42 @@ class ModelSheetTest {
             assertTrue(
                 composeRule.onAllNodesWithTag("effort_menu").fetchSemanticsNodes().isEmpty(),
             )
+        } finally {
+            harness.cleanup()
+        }
+    }
+
+    @Test
+    fun largeCatalogComposesLazilyAndScrollsToBottomRow() {
+        val catalog = (0 until 350).map { i ->
+            val suffix = i.toString().padStart(3, '0')
+            ModelInfo(id = "model-$suffix", name = "Model $suffix")
+        }
+        val settings = Settings(
+            model = "model-000",
+            recentModels = listOf("model-000"),
+            onboarded = true,
+        )
+        val harness = loadHarness(settings, models = { catalog })
+        try {
+            runBlocking { harness.app.loadCatalog(force = true) }
+            var dismissed = 0
+            showSheet(harness, onDismiss = { dismissed++ })
+
+            composeRule.onNodeWithTag("model_sheet_list").assertExists()
+            composeRule.onNodeWithText("Recent (1)").assertIsDisplayed()
+            composeRule.onNodeWithText("OpenCode Go (349)").assertIsDisplayed()
+            // Off-screen tail row is not eagerly composed in a LazyColumn.
+            composeRule.onAllNodesWithTag("model_row_model-349").assertCountEquals(0)
+
+            composeRule.onNodeWithTag("model_sheet_list").performScrollToKey("provider:model-349")
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("model_row_model-349").assertIsDisplayed()
+            composeRule.onNodeWithTag("model_row_model-349").performClick()
+            composeRule.waitForIdle()
+
+            assertEquals("model-349", harness.app.settings.value.model)
+            assertEquals(1, dismissed)
         } finally {
             harness.cleanup()
         }
