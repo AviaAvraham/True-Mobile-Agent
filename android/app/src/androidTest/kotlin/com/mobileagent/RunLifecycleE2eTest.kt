@@ -61,7 +61,7 @@ class RunLifecycleE2eTest {
         harness.waitForAssistantText("Complete streamed reply", timeoutMs = 60_000)
         harness.waitForSendIdle(60_000)
         harness.waitForUserMessageText("stream a reply")
-        assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+        assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
         assertFalse(harness.hasTag("stop_button"))
         assertEquals(0, harness.countTag("status_text"))
 
@@ -79,7 +79,7 @@ class RunLifecycleE2eTest {
         harness.clickTag("stop_button")
         harness.waitForSendIdle(60_000)
         assertFalse(harness.appState.running.value)
-        assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+        assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
         assertEquals(0, harness.countTag("stop_button"))
         harness.waitForTagGone("status_text", 60_000)
         // The stopped partial output stays in the transcript; nothing is stuck running.

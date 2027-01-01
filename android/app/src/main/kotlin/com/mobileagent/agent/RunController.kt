@@ -191,8 +191,16 @@ class RunController(
     private val commandJobMap = mutableMapOf<Int, CommandJob>()
     private var pending: PendingConfirmEntry? = null
     private var threadMetas: List<ThreadMeta> = emptyList()
-    private val deletedThreadIds = mutableSetOf<String>()
+    private var deletedThreadIds = mutableSetOf<String>()
     private var loadedOnce = false
+    private var audioModeActive = false
+
+    fun setAudioMode(active: Boolean) {
+        synchronized(lock) {
+            audioModeActive = active
+        }
+        if (active) facade.ttsController.warmUp()
+    }
 
     @Volatile
     private var testLlmEndpoint: TestLlmEndpoint? = null
@@ -665,33 +673,59 @@ class RunController(
     ): AgentHooks = AgentHooks(
         settings = { effectiveSettings() },
         append = { message ->
+            var speakDirect = false
             synchronized(lock) {
                 if (token == runToken) {
                     runThread.messages.add(message)
                     if (runThread === thread) publishLocked()
+                    speakDirect = audioModeActive &&
+                        runThread === thread &&
+                        message.role == Role.ASSISTANT &&
+                        !message.isError &&
+                        !message.streaming &&
+                        message.text.isNotBlank()
                 }
+            }
+            if (speakDirect) {
+                facade.ttsController.onStreamingText(message.id, message.text, streaming = false)
             }
         },
         update = { id, change ->
+            var streamedForTts: ChatMessage? = null
             synchronized(lock) {
                 if (token == runToken) {
                     val index = runThread.messages.indexOfFirst { it.id == id }
                     if (index >= 0) {
                         val next = change(runThread.messages[index])
                         val job = jobForRowLocked(id)
-                        if (job != null && job.detached && !job.done && !job.stopped) {
+                        val stored = if (job != null && job.detached && !job.done && !job.stopped) {
                             val marker = if (job.tail.isEmpty()) {
                                 backgroundedRowText
                             } else {
                                 "$backgroundedRowText\n${job.tail}"
                             }
-                            runThread.messages[index] = next.copyWith(text = marker)
+                            next.copyWith(text = marker)
                         } else {
-                            runThread.messages[index] = next
+                            next
                         }
+                        runThread.messages[index] = stored
                         if (runThread === thread) publishLocked()
+                        if (audioModeActive &&
+                            runThread === thread &&
+                            stored.role == Role.ASSISTANT &&
+                            !stored.isError
+                        ) {
+                            streamedForTts = stored
+                        }
                     }
                 }
+            }
+            if (streamedForTts != null) {
+                facade.ttsController.onStreamingText(
+                    messageId = streamedForTts!!.id,
+                    markdownText = streamedForTts!!.text,
+                    streaming = streamedForTts!!.streaming,
+                )
             }
         },
         setStatus = { value ->
@@ -719,6 +753,7 @@ class RunController(
                 if (token == runToken) onOutcome(outcome)
             }
         },
+        audioMode = synchronized(lock) { audioModeActive },
     )
 
     // ---- confirmation routing ------------------------------------------------

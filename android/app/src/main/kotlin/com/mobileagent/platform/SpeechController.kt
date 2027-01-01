@@ -44,6 +44,7 @@ class SpeechController(
     private class Session(
         val activity: ComponentActivity,
         val timeoutMs: Int,
+        val showToast: Boolean,
     ) {
         @Volatile var cancelled = false
         @Volatile var finished = false
@@ -61,9 +62,9 @@ class SpeechController(
         }
     }
 
-    suspend fun speech(timeoutMs: Int): String {
+    suspend fun speech(timeoutMs: Int, showToast: Boolean = true): String {
         val activity = gateway.requireActivity("speech")
-        val session = Session(activity, timeoutMs)
+        val session = Session(activity, timeoutMs, showToast)
         synchronized(lock) {
             if (active != null) {
                 throw IllegalStateException("The recogniser is busy. Try again.")
@@ -194,7 +195,9 @@ class SpeechController(
                     putExtra(RecognizerIntent.EXTRA_PROMPT, "Listening…")
                 },
             )
-            Toast.makeText(activity, "Listening…", Toast.LENGTH_SHORT).show()
+            if (session.showToast) {
+                Toast.makeText(activity, "Listening…", Toast.LENGTH_SHORT).show()
+            }
         } catch (t: Throwable) {
             finish(
                 session,

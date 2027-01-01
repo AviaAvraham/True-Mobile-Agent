@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -56,8 +57,10 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
@@ -70,6 +73,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mobileagent.agent.AppState
+import com.mobileagent.agent.AudioModePhase
 import com.mobileagent.agent.ChatState
 import com.mobileagent.agent.PermKind
 import com.mobileagent.model.Attachment
@@ -104,6 +108,8 @@ fun ChatScreen(
     val notificationsAllowed by appState.notificationsAllowed.collectAsState()
     val externalPrompt by appState.pendingExternalPrompt.collectAsState()
     val speakingMessageId by appState.speakingMessageId.collectAsState()
+    val audioMode by appState.audioMode.collectAsState()
+    val audioPhase by appState.audioPhase.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberAppDrawerState()
     val bridge = LocalUiBridge.current
@@ -123,9 +129,13 @@ fun ChatScreen(
         notificationsAllowed = notificationsAllowed,
         pendingExternalPrompt = externalPrompt,
         speakingMessageId = speakingMessageId,
+        audioMode = audioMode,
+        audioPhase = audioPhase,
         onSend = { text, images -> scope.launch { appState.send(text, images) } },
         onStop = { appState.stop() },
         onToggleSpeak = { msg -> appState.toggleSpeakMessage(msg.id, msg.text) },
+        onToggleAudioMode = { appState.toggleAudioMode() },
+        onExitAudioMode = { appState.stopAudioMode() },
         onQueue = { text, images -> appState.queue(text, images) },
         onEditMessage = { id, text, images ->
             scope.launch { appState.editMessage(id, text, images) }
@@ -166,8 +176,12 @@ fun ChatContent(
     notificationsAllowed: Boolean = false,
     pendingExternalPrompt: String? = null,
     speakingMessageId: String? = null,
+    audioMode: Boolean = false,
+    audioPhase: AudioModePhase = AudioModePhase.OFF,
     onQueue: (String, List<Attachment>) -> Unit = { _, _ -> },
     onToggleSpeak: suspend (ChatMessage) -> Unit = {},
+    onToggleAudioMode: () -> Unit = {},
+    onExitAudioMode: () -> Unit = {},
     onEditMessage: (String, String, List<Attachment>) -> Unit = { _, _, _ -> },
     onNewChat: () -> Unit = {},
     onOpenThread: (String) -> Unit = {},
@@ -240,6 +254,15 @@ fun ChatContent(
         notices.show(message, tone = tone)
     }
 
+    LaunchedEffect(appState) {
+        appState?.audioNotices?.collect { event ->
+            notices.show(
+                event.message,
+                tone = if (event.isError) AppNoticeTone.ERROR else AppNoticeTone.INFO,
+            )
+        }
+    }
+
     fun runBridge(block: suspend () -> Unit) {
         scope.launch {
             try {
@@ -274,6 +297,7 @@ fun ChatContent(
         if (state.running) {
             bridge.toast("Stop the run before editing an earlier message.")
         } else {
+            if (audioMode) onExitAudioMode()
             editingId = message.id
             pending = message.images
             input = TextFieldValue(message.text, selection = TextRange(message.text.length))
@@ -605,6 +629,10 @@ fun ChatContent(
                     focusRequester = focusRequester,
                     onSendOrQueue = sendOrQueue,
                     onStop = onStop,
+                    audioMode = audioMode,
+                    audioPhase = audioPhase,
+                    onToggleAudioMode = onToggleAudioMode,
+                    onExitAudioMode = onExitAudioMode,
                 )
             }
         }
@@ -906,6 +934,10 @@ private fun Composer(
     focusRequester: FocusRequester,
     onSendOrQueue: () -> Unit,
     onStop: () -> Unit,
+    audioMode: Boolean = false,
+    audioPhase: AudioModePhase = AudioModePhase.OFF,
+    onToggleAudioMode: () -> Unit = {},
+    onExitAudioMode: () -> Unit = {},
 ) {
     Column(
         modifier = Modifier
@@ -919,6 +951,51 @@ private fun Composer(
                 .fillMaxWidth()
                 .padding(start = 12.dp, top = 9.dp, end = 12.dp, bottom = 9.dp),
         ) {
+            if (audioMode) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AppPalette.accentSoft)
+                        .border(1.dp, AppPalette.accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(start = 12.dp, end = 4.dp)
+                        .testTag("audio_mode_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AppIcon(
+                        icon = AppIcons.VoiceChat,
+                        contentDescription = null,
+                        size = 16.dp,
+                        tint = AppPalette.accent,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = when (audioPhase) {
+                            AudioModePhase.LISTENING -> "Audio mode · Listening…"
+                            AudioModePhase.SPEAKING -> "Audio mode · Speaking…"
+                            AudioModePhase.WORKING -> "Audio mode · Working…"
+                            AudioModePhase.OFF -> "Audio mode"
+                        },
+                        style = AppPalette.mono(size = 11.5f, color = AppPalette.text),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                    IconAction(
+                        icon = AppIcons.Close,
+                        tooltip = "Exit audio mode",
+                        onClick = onExitAudioMode,
+                        size = 16.dp,
+                        padding = 14.dp,
+                        tint = AppPalette.text,
+                        modifier = Modifier
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .testTag("audio_mode_close"),
+                    )
+                }
+            }
             if (editingId != null) {
                 Row(
                     modifier = Modifier
@@ -1093,9 +1170,11 @@ private fun Composer(
                 running = state.viewingRun,
                 hasAttachments = pending.isNotEmpty(),
                 listening = dictating,
+                audioMode = audioMode,
                 onMic = onDictate,
                 onSend = onSendOrQueue,
                 onStop = onStop,
+                onToggleAudioMode = onToggleAudioMode,
             )
         }
     }

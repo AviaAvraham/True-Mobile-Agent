@@ -76,6 +76,8 @@ class AgentHooks(
     val beginCommand: ((String) -> CompletableDeferred<Int?>)? = null,
     /** Reports final screen-session and failure flags when the run finishes. */
     val onOutcome: (AgentRunOutcome) -> Unit = {},
+    /** True while conversational Audio Mode is active for this run. */
+    val audioMode: Boolean = false,
 )
 
 class Agent(
@@ -194,7 +196,13 @@ class Agent(
                 put("role", "system")
                 put(
                     "content",
-                    buildSystemPrompt(settings, device, hooks.capabilities, memory),
+                    buildSystemPrompt(
+                        settings = settings,
+                        device = device,
+                        capabilities = hooks.capabilities,
+                        memory = memory,
+                        audioMode = hooks.audioMode,
+                    ),
                 )
             },
         )

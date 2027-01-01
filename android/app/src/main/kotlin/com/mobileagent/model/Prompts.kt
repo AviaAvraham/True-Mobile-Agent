@@ -8,6 +8,7 @@ fun buildSystemPrompt(
     device: Map<String, Any?> = emptyMap(),
     capabilities: Map<String, Boolean> = mapOf("screenControl" to true),
     memory: String = "",
+    audioMode: Boolean = false,
 ): String {
     val model = device["model"] ?: "Android phone"
     val android = device["android"] ?: "?"
@@ -88,6 +89,15 @@ Use this when it helps. Update it with remember when you learn something durable
     }
     if (extra.isNotEmpty()) {
         parts.add("Additional instructions from the user\n$extra")
+    }
+    if (audioMode) {
+        parts.add(
+            """
+Audio Mode
+- The user is speaking to you hands-free and your replies are read aloud with text-to-speech.
+- Keep replies concise and natural for speech (1 to 3 short sentences unless they ask for detail), avoiding heavy Markdown or code blocks unless requested.
+- After completing an action or task, briefly ask if they need anything else or are done.""",
+        )
     }
     return parts.joinToString("\n\n")
 }

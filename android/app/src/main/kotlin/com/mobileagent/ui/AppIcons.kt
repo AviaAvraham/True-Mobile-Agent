@@ -285,6 +285,28 @@ object AppIcons {
         }
     }
 
+    /** Person speaking (silhouette + voice waves) for conversational Audio Mode. */
+    val VoiceChat: ImageVector by lazy {
+        build("VoiceChat") {
+            line(1.7f) {
+                circle(8.5f, 8.5f, 3.2f)
+            }
+            line(1.7f) {
+                moveTo(3.2f, 19f)
+                curveTo(3.2f, 15.6f, 5.5f, 14f, 8.5f, 14f)
+                curveTo(11.5f, 14f, 13.8f, 15.6f, 13.8f, 19f)
+            }
+            line(1.7f) {
+                moveTo(15.5f, 6.5f)
+                curveTo(17.1f, 8f, 17.1f, 10.6f, 15.5f, 12.1f)
+            }
+            line(1.7f) {
+                moveTo(18.1f, 4.5f)
+                curveTo(20.6f, 7f, 20.6f, 11.6f, 18.1f, 14.1f)
+            }
+        }
+    }
+
     val Tune: ImageVector by lazy {
         build("Tune") {
             line(1.7f) { moveTo(4f, 7f); lineTo(20f, 7f) }

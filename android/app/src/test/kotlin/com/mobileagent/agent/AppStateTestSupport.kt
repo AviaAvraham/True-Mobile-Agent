@@ -106,6 +106,25 @@ class FakeAppStatePlatform : AppStatePlatform {
         promptResult = null
         return value
     }
+
+    val speechQueue = ArrayDeque<Result<String>>()
+    var speechHandler: (suspend (Int) -> String)? = null
+    var cancelSpeechCalls: Int = 0
+
+    override suspend fun listenForSpeech(timeoutMs: Int): String {
+        calls.add("listenForSpeech")
+        if (throwAll) throw IllegalStateException("native bridge unavailable")
+        speechHandler?.let { return it(timeoutMs) }
+        if (speechQueue.isNotEmpty()) {
+            return speechQueue.removeFirst().getOrThrow()
+        }
+        throw IllegalStateException("Nothing was recognised.")
+    }
+
+    override fun cancelSpeech() {
+        cancelSpeechCalls++
+        calls.add("cancelSpeech")
+    }
 }
 
 class MemorySettingsStorage : SettingsStorage {

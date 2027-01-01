@@ -7,6 +7,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -59,8 +61,8 @@ class ChatScreenTest {
         composeRule.onNodeWithText("hello there").assertIsDisplayed()
         composeRule.onNodeWithText("partial reply").assertIsDisplayed()
         composeRule.onNodeWithTag("chat_input").assertIsDisplayed()
-        composeRule.onNodeWithTag("send_button").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Send message").assertIsDisplayed()
+        composeRule.onNodeWithTag("audio_mode_button").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Audio mode").assertIsDisplayed()
     }
 
     @Test
@@ -213,5 +215,41 @@ class ChatScreenTest {
         composeRule.onNodeWithContentDescription("Speak").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithText("Could not speak: No TTS engine.").assertIsDisplayed()
+    }
+
+    @Test
+    fun audioModeBarShowsPhaseAndExitsOnCloseTap() {
+        var active by mutableStateOf(true)
+        var phase by mutableStateOf(com.mobileagent.agent.AudioModePhase.LISTENING)
+        composeRule.setContent {
+            ChatContent(
+                state = ChatState(threadId = "t1"),
+                audioMode = active,
+                audioPhase = phase,
+                onSend = { _, _ -> },
+                onStop = {},
+                onToggleAudioMode = { active = !active },
+                onExitAudioMode = { active = false },
+            )
+        }
+        composeRule.onNodeWithTag("audio_mode_bar").assertIsDisplayed()
+        val phaseNode = composeRule.onNodeWithText("Audio mode · Listening…")
+        phaseNode.assertIsDisplayed()
+        assertEquals(
+            androidx.compose.ui.semantics.LiveRegionMode.Polite,
+            phaseNode.fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsProperties.LiveRegion],
+        )
+        val closeSize = composeRule.onNodeWithTag("audio_mode_close").fetchSemanticsNode().size
+        org.junit.Assert.assertTrue("Close button must meet 48dp touch target: $closeSize", closeSize.width >= 48 && closeSize.height >= 48)
+        composeRule.onNodeWithTag("mic_button").assertIsNotEnabled()
+
+        phase = com.mobileagent.agent.AudioModePhase.SPEAKING
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Audio mode · Speaking…").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("audio_mode_close").performClick()
+        composeRule.waitForIdle()
+        composeRule.onAllNodesWithTag("audio_mode_bar").assertCountEquals(0)
+        composeRule.onNodeWithTag("mic_button").assertIsEnabled()
     }
 }

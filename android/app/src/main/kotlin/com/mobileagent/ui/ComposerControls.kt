@@ -58,6 +58,13 @@ fun sendButtonStyle(stopping: Boolean, enabled: Boolean): SendButtonStyle = when
     )
 }
 
+fun audioModeButtonStyle(active: Boolean): SendButtonStyle =
+    if (active) {
+        SendButtonStyle(AppPalette.accent, AppPalette.onAccent)
+    } else {
+        SendButtonStyle(AppPalette.panelHi, AppPalette.text)
+    }
+
 /** The "+" control at the leading edge of the composer. Reads ✕ while its
  * popup is open, so the same spot closes it. */
 @Composable
@@ -133,9 +140,9 @@ fun MicButton(
     }
 }
 
-/** The primary control: a 46dp rounded square. Enabled send fills with the
- * accent; disabled is the neutral fill; a live run with an empty field is the
- * soft danger stop square. Size and radius never change. */
+/** The send/stop square (46dp). Enabled send fills with the accent; a live
+ * run with an empty field becomes the soft danger stop square. When idle and
+ * empty, [ComposerCard] swaps this slot to [AudioModeButton]. */
 @Composable
 fun SendButton(
     stopping: Boolean,
@@ -172,6 +179,40 @@ fun SendButton(
             contentDescription = null,
             size = 23.dp,
             tint = style.foreground,
+        )
+    }
+}
+
+@Composable
+fun AudioModeButton(
+    active: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val style = audioModeButtonStyle(active)
+    val bg = if (enabled) style.background else style.background.copy(alpha = 0.45f)
+    val fg = if (enabled) style.foreground else style.foreground.copy(alpha = 0.45f)
+    val label = if (active) "Exit audio mode" else "Audio mode"
+    Box(
+        modifier = modifier
+            .size(SEND_BUTTON_SIZE_DP.dp)
+            .clip(RoundedCornerShape(SEND_BUTTON_RADIUS_DP.dp))
+            .background(bg)
+            .clickable(enabled = enabled, onClick = onToggle)
+            .semantics {
+                contentDescription = label
+                role = Role.Button
+                if (!enabled) disabled()
+            }
+            .testTag("audio_mode_button"),
+        contentAlignment = Alignment.Center,
+    ) {
+        AppIcon(
+            icon = AppIcons.VoiceChat,
+            contentDescription = null,
+            size = 22.dp,
+            tint = fg,
         )
     }
 }
@@ -221,8 +262,10 @@ fun PermissionChip(
 
 /**
  * A stable composer tree: the field always occupies the same slot above one
- * controls row — `+ · permission · model · spacer · mic · send`. The chips are
- * permanent residents of that row, never focus- or text-conditional.
+ * controls row (`+ · permission · model · spacer · mic · primary`), where the
+ * 46dp primary slot switches between [AudioModeButton] (idle + empty),
+ * [SendButton] (has text/attachments), and Stop (running + empty). The chips
+ * are permanent residents of that row, never focus- or text-conditional.
  */
 @Composable
 fun ComposerCard(
@@ -238,10 +281,13 @@ fun ComposerCard(
     onStop: () -> Unit,
     modifier: Modifier = Modifier,
     listening: Boolean = false,
+    audioMode: Boolean = false,
+    onToggleAudioMode: () -> Unit = {},
 ) {
     val hasText = value.text.trim().isNotEmpty()
     val hasContent = hasText || hasAttachments
     val stopping = running && !hasContent
+    val showAudioMode = !running && !hasContent
     val canSend = running || hasContent
     val shape = RoundedCornerShape(22.dp)
     Column(
@@ -303,16 +349,24 @@ fun ComposerCard(
             Spacer(Modifier.width(6.dp))
             MicButton(
                 listening = listening,
-                onTap = if (listening) null else onMic,
+                onTap = if (listening || audioMode) null else onMic,
             )
             Spacer(Modifier.width(2.dp))
-            SendButton(
-                stopping = stopping,
-                enabled = canSend || stopping,
-                running = running,
-                onSend = onSend,
-                onStop = onStop,
-            )
+            if (showAudioMode) {
+                AudioModeButton(
+                    active = audioMode,
+                    enabled = !listening,
+                    onToggle = onToggleAudioMode,
+                )
+            } else {
+                SendButton(
+                    stopping = stopping,
+                    enabled = canSend || stopping,
+                    running = running,
+                    onSend = onSend,
+                    onStop = onStop,
+                )
+            }
         }
     }
 }

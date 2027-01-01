@@ -1,4 +1,4 @@
-﻿// Kotlin - androidTest/support/AppHarness.kt - shared instrumentation E2E harness
+// Kotlin - androidTest/support/AppHarness.kt - shared instrumentation E2E harness
 package com.mobileagent.support
 
 import android.content.ClipboardManager
@@ -254,10 +254,10 @@ class AppHarness(val rule: MainComposeRule) {
         rule.waitUntil(timeoutMs) { appState.catalogLoading.value.not() }
     }
 
-    /** Idle composer: Send control visible, Stop control gone. */
+    /** Idle composer: Audio Mode primary control visible, Stop control gone. */
     fun waitForSendIdle(timeoutMs: Long = 30_000) {
         rule.waitUntil(timeoutMs) { !appState.state.value.running }
-        waitForTag("send_button", timeoutMs)
+        waitForTag("audio_mode_button", timeoutMs)
         waitForTagGone("stop_button", timeoutMs)
         rule.waitForIdle()
     }
