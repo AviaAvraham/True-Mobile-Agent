@@ -266,7 +266,7 @@ private fun RootScaffold(
                             deviceUsage = deviceUsage,
                             onBack = popRoute,
                         )
-                        AppRoute.CHAT -> Unit
+                        AppRoute.SETTINGS, AppRoute.CHAT -> Unit
                     }
                 }
             }
