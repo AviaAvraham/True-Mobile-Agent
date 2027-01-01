@@ -122,7 +122,41 @@ class InlineTranscriptTest {
         assertEquals(listOf("t1", "t2"), entries[3].tools.map { it.id })
         assertFalse(entries[2].isLastBodyOfTurn)
         assertTrue(entries[5].isLastBodyOfTurn)
+        assertEquals("first\n\nsecond", entries[5].turnText)
         assertTrue(entries[7].isLastBodyOfTurn)
+        assertEquals("done", entries[7].turnText)
+    }
+
+    @Test
+    fun splitTranscriptKeepsLastBodyAndTurnTextWhenBackgroundNoteOrImageTrails() {
+        val entries = splitTranscript(
+            listOf(
+                user("u1", "build"),
+                assistant(id = "a1", text = "Starting build."),
+                toolRow("t1"),
+                assistant(id = "a2", text = "Build succeeded."),
+                assistant(id = "bg1", text = "[background command] job 9 exited 0"),
+                user("u2", "screenshot"),
+                assistant(id = "a3", text = "Captured screen:"),
+                ChatMessage(
+                    id = "a4",
+                    role = MsgRole.ASSISTANT,
+                    text = "",
+                    images = listOf(com.mobileagent.model.Attachment(base64 = "", label = "shot.png")),
+                ),
+            ),
+        )
+        val bodies = entries.filter { it.kind == TranscriptEntryKind.BODY }
+        val byId = bodies.associateBy { it.id }
+
+        assertFalse(byId.getValue("a1").isLastBodyOfTurn)
+        assertTrue("a2 must keep last-body status despite trailing app note", byId.getValue("a2").isLastBodyOfTurn)
+        assertEquals("Starting build.\n\nBuild succeeded.", byId.getValue("a2").turnText)
+        assertFalse("background note must never steal last-body status", byId.getValue("bg1").isLastBodyOfTurn)
+
+        assertFalse(byId.getValue("a3").isLastBodyOfTurn)
+        assertTrue("trailing image bubble is the turn tail", byId.getValue("a4").isLastBodyOfTurn)
+        assertEquals("Captured screen:", byId.getValue("a4").turnText)
     }
 
     @Test

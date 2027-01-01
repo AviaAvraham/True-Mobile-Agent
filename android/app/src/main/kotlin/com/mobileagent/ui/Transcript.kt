@@ -86,6 +86,12 @@ internal fun commandFromArgs(args: String?): String? {
     }
 }
 
+internal const val BACKGROUND_COMMAND_PREFIX = "[background command]"
+
+/** True when an assistant message is an app-generated note rather than model prose. */
+fun isAppNoteMessage(m: ChatMessage): Boolean =
+    m.role == Role.ASSISTANT && m.text.startsWith(BACKGROUND_COMMAND_PREFIX)
+
 /** One entry in the flat transcript. */
 enum class TranscriptEntryKind { USER, BODY, THINKING, TOOLS }
 
@@ -93,8 +99,10 @@ data class TranscriptEntry(
     val kind: TranscriptEntryKind,
     val message: ChatMessage?,
     val tools: List<ChatMessage> = emptyList(),
-    /** Last body segment of its turn: usage line and copy action live there. */
+    /** Last body segment of its turn: usage line and turn-level actions live there. */
     val isLastBodyOfTurn: Boolean = false,
+    /** Combined user-facing assistant text across the turn (populated on [isLastBodyOfTurn]). */
+    val turnText: String = message?.text.orEmpty(),
 ) {
     /** Stable list key: first message of the entry. */
     val id: String get() = if (kind == TranscriptEntryKind.TOOLS) tools.first().id else message!!.id
@@ -109,18 +117,30 @@ private fun entryHasBody(m: ChatMessage): Boolean =
  * own thinking entry just before its body. System messages render nowhere.
  */
 fun splitTranscript(messages: List<ChatMessage>): List<TranscriptEntry> {
-    val lastBodyIds = HashSet<String>()
+    val turnTextByLastId = HashMap<String, String>()
     var candidate: String? = null
+    val segments = ArrayList<String>()
     fun closeTurn() {
-        candidate?.let { lastBodyIds.add(it) }
+        val lastId = candidate
+        if (lastId != null) {
+            turnTextByLastId[lastId] = when (segments.size) {
+                0 -> ""
+                1 -> segments[0]
+                else -> segments.joinToString("\n\n") { it.trim() }
+            }
+        }
         candidate = null
+        segments.clear()
     }
 
     for (m in messages) {
         if (m.role == Role.USER) {
             closeTurn()
-        } else if (m.role == Role.ASSISTANT && entryHasBody(m)) {
+        } else if (m.role == Role.ASSISTANT && entryHasBody(m) && !isAppNoteMessage(m)) {
             candidate = m.id
+            if (m.text.trim().isNotEmpty()) {
+                segments.add(m.text)
+            }
         }
     }
     closeTurn()
@@ -153,11 +173,13 @@ fun splitTranscript(messages: List<ChatMessage>): List<TranscriptEntry> {
                 }
                 if (entryHasBody(m)) {
                     flushTools()
+                    val lastTurnText = turnTextByLastId[m.id]
                     entries.add(
                         TranscriptEntry(
-                            TranscriptEntryKind.BODY,
-                            m,
-                            isLastBodyOfTurn = m.id in lastBodyIds,
+                            kind = TranscriptEntryKind.BODY,
+                            message = m,
+                            isLastBodyOfTurn = lastTurnText != null,
+                            turnText = lastTurnText ?: m.text,
                         ),
                     )
                 }
