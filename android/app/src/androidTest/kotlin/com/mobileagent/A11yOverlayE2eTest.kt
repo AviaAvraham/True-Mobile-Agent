@@ -130,7 +130,7 @@ class A11yOverlayE2eTest {
         )
         harness.waitForSendIdle(60_000)
         assertFalse("the run must be idle after Stop", harness.appState.running.value)
-        assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+        assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
         assertEquals(0, harness.countTag("status_text"))
         assertTrue("the screen-control bar was still up 8 s after Stop", clearedMs >= 0)
         assertTrue(
@@ -183,7 +183,7 @@ class A11yOverlayE2eTest {
             harness.waitForSendIdle(60_000)
             composeRule.waitUntil(20_000) { seen.any { it is AppEvent.ControlStopped } }
             assertFalse("ControlStopped must stop the live run", harness.appState.running.value)
-            assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+            assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
             assertTrue("the bar was still up 8 s after the overlay stop route", clearedMs >= 0)
             assertTrue(
                 "the overlay stop route took ${clearedMs}ms to clear the bar (> 2000 ms)",

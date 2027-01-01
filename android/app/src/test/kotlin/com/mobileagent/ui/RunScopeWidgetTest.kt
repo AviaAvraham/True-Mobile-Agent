@@ -84,7 +84,7 @@ class RunScopeWidgetTest {
             composeRule.onNodeWithText("idle history").assertIsDisplayed()
             composeRule.onAllNodesWithText("thinking").assertCountEquals(0)
             composeRule.onAllNodesWithTag("stop_button").assertCountEquals(0)
-            composeRule.onNodeWithTag("send_button").assertExists()
+            composeRule.onNodeWithTag("audio_mode_button").assertExists()
             assertTrue(harness.app.running.value)
             assertFalse(harness.app.state.value.viewingRun)
             assertEquals("idle-thread", harness.app.state.value.threadId)

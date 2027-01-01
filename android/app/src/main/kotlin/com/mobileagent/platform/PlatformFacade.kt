@@ -73,7 +73,10 @@ class PlatformFacade(
         get() = mainOverride ?: Dispatchers.Main.immediate
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val speechController = SpeechController(appContext, gateway, mainDispatcher)
-    val ttsController: TtsController = TtsController(tts)
+    val ttsController: TtsController = TtsController(
+        backend = tts,
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + main),
+    )
 
     /** Cancels any in-flight speech (called when the Activity detaches). */
     fun cancelSpeech() {
@@ -376,8 +379,8 @@ class PlatformFacade(
 
     // ---- dictation ---------------------------------------------------------
 
-    suspend fun speech(timeoutMs: Int = 15000): String {
-        return speechController.speech(timeoutMs)
+    suspend fun speech(timeoutMs: Int = 15000, showToast: Boolean = true): String {
+        return speechController.speech(timeoutMs, showToast = showToast)
     }
 
     // ---- calendar (device provider: read + create) -------------------------

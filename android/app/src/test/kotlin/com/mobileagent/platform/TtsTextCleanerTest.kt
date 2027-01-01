@@ -81,4 +81,26 @@ class TtsTextCleanerTest {
         assertTrue(chunks.all { it.length <= 90 })
         assertEquals(longLine, chunks.joinToString(" "))
     }
+
+    @Test
+    fun audioModeExitPhrasesMatchNaturalVoiceClosingsWithoutCatchingNormalAnswers() {
+        assertTrue(isAudioModeExitPhrase("stop"))
+        assertTrue(isAudioModeExitPhrase("That's all!"))
+        assertTrue(isAudioModeExitPhrase("I'm done."))
+        assertTrue(isAudioModeExitPhrase("No, nothing else."))
+        assertTrue(isAudioModeExitPhrase("Exit audio mode"))
+
+        assertFalse("Plain 'no' may answer an agent yes/no question", isAudioModeExitPhrase("no"))
+        assertFalse(isAudioModeExitPhrase("stop the timer"))
+        assertFalse(isAudioModeExitPhrase("open settings and turn off Wi-Fi"))
+    }
+
+    @Test
+    fun normalizeStreamingFencesSuppressesUnclosedCodeBlockIntoSinglePlaceholder() {
+        val midFence = "Here is a snippet:\n```kotlin\nval x = 1\nprintln(x)"
+        assertEquals(
+            listOf("Here is a snippet:", "Code block."),
+            splitForSpeech(normalizeStreamingFences(midFence)),
+        )
+    }
 }

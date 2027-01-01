@@ -108,7 +108,7 @@ class ScriptedChatE2eTest {
             .assertIsDisplayed()
         composeRule.onNodeWithTag("message_list").assertIsDisplayed()
         composeRule.waitUntil(60_000) {
-            composeRule.onAllNodesWithTag("send_button").fetchSemanticsNodes().isNotEmpty()
+            composeRule.onAllNodesWithTag("audio_mode_button").fetchSemanticsNodes().isNotEmpty()
         }
     }
 }

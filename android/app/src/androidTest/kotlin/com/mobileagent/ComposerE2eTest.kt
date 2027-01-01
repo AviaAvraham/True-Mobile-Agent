@@ -43,9 +43,9 @@ class ComposerE2eTest {
     @Test
     fun idleComposerRowOrderAndLabelsMatchSpec() {
         assertTrue(harness.hasTag("composer_card"))
-        assertTrue(harness.hasTag("send_button"))
+        assertTrue(harness.hasTag("audio_mode_button"))
         assertFalse(harness.hasTag("stop_button"))
-        assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+        assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
         assertEquals(
             "Permission mode: Manual",
             harness.contentDescriptionOfTag("permission_chip"),
@@ -68,7 +68,7 @@ class ComposerE2eTest {
         val permission = composeRule.onNodeWithTag("permission_chip").fetchSemanticsNode().boundsInRoot
         val model = composeRule.onNodeWithTag("model_chip").fetchSemanticsNode().boundsInRoot
         val mic = composeRule.onNodeWithTag("mic_button").fetchSemanticsNode().boundsInRoot
-        val primary = composeRule.onNodeWithTag("send_button").fetchSemanticsNode().boundsInRoot
+        val primary = composeRule.onNodeWithTag("audio_mode_button").fetchSemanticsNode().boundsInRoot
 
         // Layout is always LTR: + | permission | model | mic | primary.
         val ordered =
@@ -118,8 +118,8 @@ class ComposerE2eTest {
         assertEquals("Stop run", harness.contentDescriptionOfTag("stop_button"))
         harness.clickTag("stop_button")
         harness.waitForSendIdle(60_000)
-        assertTrue(harness.hasTag("send_button"))
-        assertEquals("Send message", harness.contentDescriptionOfTag("send_button"))
+        assertTrue(harness.hasTag("audio_mode_button"))
+        assertEquals("Audio mode", harness.contentDescriptionOfTag("audio_mode_button"))
         assertFalse(harness.hasTag("stop_button"))
         assertFalse(harness.appState.running.value)
     }

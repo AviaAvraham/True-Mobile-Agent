@@ -35,6 +35,98 @@ fun isSpeakableAssistantText(text: String): Boolean {
     return trimmed.isNotEmpty() && !trimmed.startsWith("[background command]")
 }
 
+private val AUDIO_EXIT_PHRASES = setOf(
+    "stop",
+    "stop listening",
+    "stop audio",
+    "stop audio mode",
+    "exit",
+    "exit audio",
+    "exit audio mode",
+    "quit",
+    "cancel",
+    "done",
+    "im done",
+    "i'm done",
+    "i am done",
+    "all done",
+    "were done",
+    "we're done",
+    "we are done",
+    "thats all",
+    "that's all",
+    "that is all",
+    "thats it",
+    "that's it",
+    "that is it",
+    "nothing else",
+    "no nothing else",
+    "no thats all",
+    "no that's all",
+    "no thanks thats all",
+    "no thanks that's all",
+    "goodbye",
+    "bye",
+)
+
+/**
+ * True when a spoken utterance in Audio Mode is an explicit command to end
+ * the voice conversation rather than send another turn to the model.
+ */
+fun isAudioModeExitPhrase(transcript: String): Boolean {
+    val normalized = transcript
+        .lowercase(Locale.US)
+        .replace(Regex("""[.,!?;:"'()]+"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (normalized in AUDIO_EXIT_PHRASES) return true
+    // Also match apostrophe-kept variants after punctuation collapse (e.g. "i m done" -> "im done").
+    val collapsed = normalized
+        .replace("i m ", "im ")
+        .replace("that s ", "thats ")
+        .replace("we re ", "were ")
+    return collapsed in AUDIO_EXIT_PHRASES
+}
+
+/**
+ * Normalizes an in-progress streamed Markdown string so an unclosed fenced
+ * code block is treated as an empty closed fence (`Code block.`) without
+ * leaking partial code lines into live TTS.
+ */
+fun normalizeStreamingFences(markdown: String): String {
+    val lines = markdown.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+    var activeFence: String? = null
+    var fenceStartLine = -1
+    for (i in lines.indices) {
+        val trimmed = lines[i].trimStart()
+        if (activeFence == null) {
+            if (trimmed.length >= 3 && (trimmed.startsWith("```") || trimmed.startsWith("~~~"))) {
+                val ch = trimmed[0]
+                val len = trimmed.takeWhile { it == ch }.length
+                val rest = trimmed.substring(len)
+                if (ch != '`' || !rest.contains('`')) {
+                    activeFence = ch.toString().repeat(len)
+                    fenceStartLine = i
+                }
+            }
+        } else {
+            val ch = activeFence[0]
+            if (trimmed.startsWith(activeFence) && trimmed.dropWhile { it == ch }.trim().isEmpty()) {
+                activeFence = null
+                fenceStartLine = -1
+            }
+        }
+    }
+    if (activeFence == null || fenceStartLine < 0) return markdown
+    val prefix = lines.subList(0, fenceStartLine).joinToString("\n")
+    // Only emit the closed fence placeholder once at least one newline followed the opening fence line.
+    return if (fenceStartLine < lines.lastIndex) {
+        "$prefix\n$activeFence\n$activeFence\n"
+    } else {
+        prefix
+    }
+}
+
 /**
  * Converts assistant Markdown into clean, natural text for on-device TTS:
  * - Multi-line fenced code blocks become `"Code block."`

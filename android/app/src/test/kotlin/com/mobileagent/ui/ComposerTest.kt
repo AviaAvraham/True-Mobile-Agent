@@ -425,14 +425,35 @@ class ComposerTest {
     }
 
     @Test
-    fun emptyUnfocusedCardShowsPlusChipsMicAndSend() {
+    fun emptyUnfocusedCardShowsPlusChipsMicAndAudioMode() {
         val value = mutableStateOf(TextFieldValue(""))
         val focusRequester = FocusRequester()
-        setCard(value, focusRequester)
+        var audioToggles = 0
+        composeRule.setContent {
+            TestHarness {
+                ComposerCard(
+                    value = value.value,
+                    onValueChange = { value.value = it },
+                    focusRequester = focusRequester,
+                    attach = { AttachButton(open = false, busy = false, onTap = {}) },
+                    chips = {
+                        PermissionChip(mode = PermissionMode.MANUAL, onTap = {})
+                        ModelChip(model = "Model", onTap = {})
+                    },
+                    running = false,
+                    hasAttachments = false,
+                    onMic = {},
+                    onSend = {},
+                    onStop = {},
+                    onToggleAudioMode = { audioToggles++ },
+                )
+            }
+        }
 
         composeRule.onNodeWithTag("attach_button").assertExists()
         composeRule.onNodeWithTag("mic_button").assertExists()
-        composeRule.onNodeWithTag("send_button").assertExists()
+        composeRule.onNodeWithTag("audio_mode_button").assertExists()
+        composeRule.onAllNodesWithTag("send_button").assertCountEquals(0)
         composeRule.onNodeWithTag("chat_input").assertExists()
         // Chips are permanent residents: present at rest, no focus, no text.
         composeRule.onNodeWithTag("permission_chip").assertExists()
@@ -442,16 +463,45 @@ class ComposerTest {
 
         // The compact one-line field sits above one centred controls row.
         val fieldY = bounds("chat_input").center.y
-        val send = bounds("send_button")
-        assertTrue(fieldY < send.center.y)
-        assertTrue(abs(bounds("mic_button").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("attach_button").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("permission_chip").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("model_chip").center.y - send.center.y) <= 2f)
+        val primary = bounds("audio_mode_button")
+        assertTrue(fieldY < primary.center.y)
+        assertTrue(abs(bounds("mic_button").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("attach_button").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("permission_chip").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("model_chip").center.y - primary.center.y) <= 2f)
 
-        // Nothing to send yet.
-        composeRule.onNodeWithTag("send_button").assertIsNotEnabled()
-        composeRule.onNodeWithContentDescription("Send message").assertExists()
+        // Empty composer offers enabled Audio Mode button next to Mic, disabled while dictating.
+        composeRule.onNodeWithTag("audio_mode_button").assertIsEnabled()
+        composeRule.onNodeWithContentDescription("Audio mode").assertExists()
+        composeRule.onNodeWithTag("audio_mode_button").performClick()
+        assertEquals(1, audioToggles)
+    }
+
+    @Test
+    fun dictatingDisablesAudioModeButtonToPreventRecogniserCollision() {
+        val value = mutableStateOf(TextFieldValue(""))
+        val focusRequester = FocusRequester()
+        composeRule.setContent {
+            TestHarness {
+                ComposerCard(
+                    value = value.value,
+                    onValueChange = { value.value = it },
+                    focusRequester = focusRequester,
+                    attach = { AttachButton(open = false, busy = false, onTap = {}) },
+                    chips = {
+                        PermissionChip(mode = PermissionMode.MANUAL, onTap = {})
+                        ModelChip(model = "Model", onTap = {})
+                    },
+                    running = false,
+                    hasAttachments = false,
+                    listening = true,
+                    onMic = {},
+                    onSend = {},
+                    onStop = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag("audio_mode_button").assertIsNotEnabled()
     }
 
     @Test
@@ -550,7 +600,8 @@ class ComposerTest {
 
         composeRule.onNodeWithTag("permission_chip").assertExists()
         composeRule.onNodeWithTag("model_chip").assertExists()
-        composeRule.onNodeWithTag("send_button").assertIsNotEnabled()
+        composeRule.onNodeWithTag("audio_mode_button").assertIsEnabled()
+        composeRule.onAllNodesWithTag("send_button").assertCountEquals(0)
     }
 
     @Test
@@ -586,12 +637,12 @@ class ComposerTest {
         composeRule.onNodeWithTag("model_chip").assertExists()
         assertEquals(fieldId, composeRule.onNodeWithTag("chat_input").fetchSemanticsNode().id)
         val fieldY = bounds("chat_input").center.y
-        val send = bounds("send_button")
-        assertTrue(fieldY < send.center.y)
-        assertTrue(abs(bounds("mic_button").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("attach_button").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("permission_chip").center.y - send.center.y) <= 2f)
-        assertTrue(abs(bounds("model_chip").center.y - send.center.y) <= 2f)
+        val primary = bounds("audio_mode_button")
+        assertTrue(fieldY < primary.center.y)
+        assertTrue(abs(bounds("mic_button").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("attach_button").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("permission_chip").center.y - primary.center.y) <= 2f)
+        assertTrue(abs(bounds("model_chip").center.y - primary.center.y) <= 2f)
 
         // Keyboard down with nothing typed: the row is exactly as it was.
         composeRule.runOnUiThread { focusManager?.clearFocus() }
@@ -619,8 +670,8 @@ class ComposerTest {
         val value = mutableStateOf(TextFieldValue(""))
         val focusRequester = FocusRequester()
         setCard(value, focusRequester)
-        composeRule.onNodeWithTag("send_button").assertIsNotEnabled()
-        val size = composeRule.onNodeWithTag("send_button").fetchSemanticsNode().size
+        composeRule.onNodeWithTag("audio_mode_button").assertIsEnabled()
+        val size = composeRule.onNodeWithTag("audio_mode_button").fetchSemanticsNode().size
         assertEquals(46f, size.width.toFloat(), 0.5f)
         assertEquals(46f, size.height.toFloat(), 0.5f)
         assertEquals(16, SEND_BUTTON_RADIUS_DP)

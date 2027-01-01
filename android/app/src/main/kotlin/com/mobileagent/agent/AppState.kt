@@ -29,6 +29,7 @@ import com.mobileagent.model.ModelInfo
 import com.mobileagent.model.Settings
 import com.mobileagent.model.ThreadMeta
 import com.mobileagent.platform.PlatformFacade
+import com.mobileagent.platform.isAudioModeExitPhrase
 import com.mobileagent.tools.ElicitOption
 import com.mobileagent.tools.McpException
 import com.mobileagent.tools.McpServerConfig
@@ -36,13 +37,25 @@ import com.mobileagent.tools.McpToolSchema
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonElement
+
+enum class AudioModePhase { OFF, LISTENING, WORKING, SPEAKING }
+
+data class AudioModeNotice(val message: String, val isError: Boolean)
 
 /** Platform probes AppState needs; production wraps [PlatformFacade], tests fake. */
 interface AppStatePlatform {
@@ -53,6 +66,9 @@ interface AppStatePlatform {
     suspend fun deviceInfo(): Map<String, Any?>
     suspend fun calendarAccess(): Boolean
     suspend fun takePrompt(): String?
+    suspend fun listenForSpeech(timeoutMs: Int = 15_000): String =
+        throw IllegalStateException("Speech recognition is unavailable.")
+    fun cancelSpeech() {}
 }
 
 class FacadeAppStatePlatform(private val facade: PlatformFacade) : AppStatePlatform {
@@ -63,6 +79,9 @@ class FacadeAppStatePlatform(private val facade: PlatformFacade) : AppStatePlatf
     override suspend fun deviceInfo(): Map<String, Any?> = facade.deviceInfo()
     override suspend fun calendarAccess(): Boolean = facade.calendarAccess()
     override suspend fun takePrompt(): String? = facade.takePrompt()
+    override suspend fun listenForSpeech(timeoutMs: Int): String =
+        facade.speech(timeoutMs = timeoutMs, showToast = false)
+    override fun cancelSpeech() = facade.cancelSpeech()
 }
 
 class AppState(
@@ -136,6 +155,23 @@ class AppState(
     private val _pendingExternalPrompt = MutableStateFlow<String?>(null)
     val pendingExternalPrompt: StateFlow<String?> = _pendingExternalPrompt.asStateFlow()
 
+    private val _audioMode = MutableStateFlow(false)
+    val audioMode: StateFlow<Boolean> = _audioMode.asStateFlow()
+
+    private val _audioPhase = MutableStateFlow(AudioModePhase.OFF)
+    val audioPhase: StateFlow<AudioModePhase> = _audioPhase.asStateFlow()
+
+    private val _audioNotices = MutableSharedFlow<AudioModeNotice>(
+        replay = 0,
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val audioNotices: SharedFlow<AudioModeNotice> = _audioNotices.asSharedFlow()
+
+    private var audioLoopJob: Job? = null
+    @Volatile private var listeningInAudioMode = false
+    @Volatile private var interruptedByManualSend = false
+
     /** Armed before opening a runtime-permission dialog; fires once on result. */
     var permDialogHook: ((Boolean) -> Unit)? = null
 
@@ -156,6 +192,7 @@ class AppState(
                     when (event) {
                         AppEvent.PermissionsChanged -> permStateChanged()
                         is AppEvent.PermissionResult -> permDialogAnswered(event.granted)
+                        AppEvent.ControlStopped -> stopAudioMode()
                         else -> {}
                     }
                 }
@@ -481,12 +518,122 @@ class AppState(
     // ---- run delegation (owner: RunController) -------------------------------
 
     suspend fun send(text: String, images: List<Attachment> = emptyList()): Boolean {
+        if (_audioMode.value && listeningInAudioMode) {
+            interruptedByManualSend = true
+            platform.cancelSpeech()
+        }
+        return sendInternal(text, images)
+    }
+
+    private suspend fun sendInternal(text: String, images: List<Attachment> = emptyList()): Boolean {
         if (!controller.running.value) {
             val trimmed = text.trim()
             if (trimmed.isEmpty() && images.isEmpty()) return false
             if (!allFiles.value || !screenControl.value) refresh()
         }
         return controller.send(text, images)
+    }
+
+    fun startAudioMode() {
+        if (_audioMode.value) return
+        stopSpeaking()
+        interruptedByManualSend = false
+        _audioMode.value = true
+        _audioPhase.value = AudioModePhase.LISTENING
+        controller.setAudioMode(true)
+        audioLoopJob?.cancel()
+        audioLoopJob = scope.launch {
+            var silentPasses = 0
+            while (isActive && _audioMode.value) {
+                combine(running, speakingMessageId) { isRunning, speakingId ->
+                    when {
+                        speakingId != null -> AudioModePhase.SPEAKING
+                        isRunning -> AudioModePhase.WORKING
+                        else -> AudioModePhase.LISTENING
+                    }
+                }.first { phase ->
+                    if (_audioMode.value) _audioPhase.value = phase
+                    phase == AudioModePhase.LISTENING
+                }
+                if (!_audioMode.value || !isActive) break
+
+                val transcript = try {
+                    listeningInAudioMode = true
+                    platform.listenForSpeech()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    if (!_audioMode.value) break
+                    if (interruptedByManualSend) {
+                        interruptedByManualSend = false
+                        continue
+                    }
+                    val msg = e.message.orEmpty()
+                    if (isSilenceSpeechError(msg)) {
+                        silentPasses++
+                        if (silentPasses < MAX_AUDIO_MODE_SILENT_PASSES) {
+                            continue
+                        }
+                        stopAudioMode()
+                        _audioNotices.tryEmit(
+                            AudioModeNotice("No speech heard. Audio mode ended.", isError = false),
+                        )
+                        break
+                    }
+                    stopAudioMode()
+                    if (msg != "Speech recognition was cancelled.") {
+                        _audioNotices.tryEmit(
+                            AudioModeNotice("Audio mode stopped: ${msg.ifEmpty { e.toString() }}", isError = true),
+                        )
+                    }
+                    break
+                } finally {
+                    listeningInAudioMode = false
+                }
+
+                if (!_audioMode.value || !isActive) break
+                val trimmed = transcript.trim()
+                if (trimmed.isEmpty()) {
+                    silentPasses++
+                    if (silentPasses >= MAX_AUDIO_MODE_SILENT_PASSES) {
+                        stopAudioMode()
+                        _audioNotices.tryEmit(
+                            AudioModeNotice("No speech heard. Audio mode ended.", isError = false),
+                        )
+                        break
+                    }
+                    continue
+                }
+
+                silentPasses = 0
+                if (isAudioModeExitPhrase(trimmed)) {
+                    stopAudioMode()
+                    _audioNotices.tryEmit(AudioModeNotice("Audio mode ended", isError = false))
+                    break
+                }
+
+                _audioPhase.value = AudioModePhase.WORKING
+                sendInternal(trimmed)
+            }
+        }
+    }
+
+    fun stopAudioMode() {
+        val wasActive = _audioMode.value
+        _audioMode.value = false
+        _audioPhase.value = AudioModePhase.OFF
+        interruptedByManualSend = false
+        controller.setAudioMode(false)
+        audioLoopJob?.cancel()
+        audioLoopJob = null
+        if (wasActive || listeningInAudioMode) {
+            platform.cancelSpeech()
+            controller.stopSpeaking()
+        }
+    }
+
+    fun toggleAudioMode() {
+        if (_audioMode.value) stopAudioMode() else startAudioMode()
     }
 
     fun queue(text: String, images: List<Attachment> = emptyList()) {
@@ -500,6 +647,7 @@ class AppState(
     fun takeQueuedForRun(): ChatMessage? = controller.takeQueuedForRun()
 
     fun stop() {
+        stopAudioMode()
         controller.stop()
     }
 
@@ -511,14 +659,17 @@ class AppState(
     }
 
     fun newChat() {
+        stopAudioMode()
         controller.newChat()
     }
 
     fun openThread(id: String) {
+        if (state.value.threadId != id) stopAudioMode()
         controller.openThread(id)
     }
 
     suspend fun deleteThread(id: String) {
+        if (state.value.threadId == id || state.value.runThreadId == id) stopAudioMode()
         controller.deleteThread(id)
     }
 
@@ -584,4 +735,12 @@ class AppState(
     fun clearLlmEndpointOverrideForTests() {
         controller.clearLlmEndpointOverrideForTests()
     }
+}
+
+private const val MAX_AUDIO_MODE_SILENT_PASSES = 2
+
+internal fun isSilenceSpeechError(message: String): Boolean {
+    return message == "Nothing was recognised." ||
+        message == "No speech was heard." ||
+        message == "Speech recognition timed out. Nothing was heard."
 }

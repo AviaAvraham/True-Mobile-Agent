@@ -133,4 +133,116 @@ class TtsControllerTest {
             harness.cleanup()
         }
     }
+
+    @Test
+    fun onStreamingTextSpeaksCompletedSentencesIncrementallyAndSuppressesOpenFences() = runBlocking {
+        val backend = FakeTtsBackend()
+        val tts = TtsController(backend = backend, scope = testScope())
+
+        // First partial sentence has no second sentence after it yet -> waits.
+        tts.onStreamingText("m1", "Opening **Settings**", streaming = true)
+        assertTrue(backend.spoken.isEmpty())
+
+        // Second sentence begins -> first sentence is guaranteed complete and speaks immediately.
+        tts.onStreamingText("m1", "Opening **Settings**. Checking Wi-Fi", streaming = true)
+        assertEquals(listOf("Opening Settings."), backend.spoken.map { it.text })
+        assertTrue(backend.spoken[0].flush)
+
+        // Open code fence mid-stream -> Checking Wi-Fi speaks, code lines stay hidden.
+        tts.onStreamingText(
+            "m1",
+            "Opening **Settings**. Checking Wi-Fi.\n```kotlin\nval secret = 42",
+            streaming = true,
+        )
+        assertEquals(
+            listOf("Opening Settings.", "Checking Wi-Fi."),
+            backend.spoken.map { it.text },
+        )
+        assertFalse(backend.spoken[1].flush)
+
+        // Turn completes with closed fence and final sentence.
+        tts.onStreamingText(
+            "m1",
+            "Opening **Settings**. Checking Wi-Fi.\n```kotlin\nval secret = 42\n```\nAll done!",
+            streaming = false,
+        )
+        assertEquals(
+            listOf("Opening Settings.", "Checking Wi-Fi.", "Code block.", "All done!"),
+            backend.spoken.map { it.text },
+        )
+        assertEquals("m1", tts.speakingMessageId.value)
+
+        backend.completeAll()
+        assertNull("Clears speakingMessageId immediately when burst finishes", tts.speakingMessageId.value)
+        assertEquals(1, backend.releaseFocusCalls)
+
+        // Subsequent message in the same run speaks cleanly after silent tool work.
+        tts.onStreamingText("m2", "Wi-Fi is off.", streaming = false)
+        assertEquals("m2", tts.speakingMessageId.value)
+        assertEquals("Wi-Fi is off.", backend.spoken.last().text)
+        backend.completeAll()
+        assertNull(tts.speakingMessageId.value)
+    }
+
+    @Test
+    fun audioModeLoopsListenSendSpeakAndExitsOnVoiceExitPhrase() = runBlocking {
+        val scope = testScope()
+        var sawAudioModeFlag = false
+        val harness = buildAppHarness(
+            scope = scope,
+            engine = RunEngine { hooks, history ->
+                sawAudioModeFlag = hooks.audioMode
+                val lastUser = history.last { it.role == Role.USER }.text
+                val msgId = "reply-${history.size}"
+                hooks.append(ChatMessage(id = msgId, role = Role.ASSISTANT, streaming = true))
+                hooks.update(msgId) {
+                    it.copyWith(text = "Done with $lastUser. Anything else?", streaming = false)
+                }
+            },
+        )
+        try {
+            harness.tts.autoComplete = true
+            harness.platform.speechQueue.addLast(Result.success("open Wi-Fi"))
+            harness.platform.speechQueue.addLast(Result.success("that's all"))
+
+            val app = harness.app
+            app.load()
+            app.startAudioMode()
+
+            assertTrue("AgentHooks should receive audioMode = true", sawAudioModeFlag)
+            val userMessages = app.state.value.messages.filter { it.role == Role.USER }
+            assertEquals(listOf("open Wi-Fi"), userMessages.map { it.text })
+            assertEquals(
+                listOf("Done with open Wi-Fi.", "Anything else?"),
+                harness.tts.spoken.map { it.text },
+            )
+            assertFalse("Voice exit phrase 'that's all' must end Audio Mode", app.audioMode.value)
+        } finally {
+            harness.cleanup()
+        }
+    }
+
+    @Test
+    fun audioModeRetriesOnceOnSilenceThenExitsAfterSecondSilentPass() = runBlocking {
+        val scope = testScope()
+        val harness = buildAppHarness(scope = scope)
+        try {
+            harness.platform.speechQueue.addLast(
+                Result.failure(IllegalStateException("Nothing was recognised.")),
+            )
+            harness.platform.speechQueue.addLast(
+                Result.failure(IllegalStateException("No speech was heard.")),
+            )
+
+            val app = harness.app
+            app.load()
+            app.startAudioMode()
+
+            val listenCalls = harness.platform.calls.count { it == "listenForSpeech" }
+            assertEquals("Should retry once on silence and stop after 2nd pass", 2, listenCalls)
+            assertFalse(app.audioMode.value)
+        } finally {
+            harness.cleanup()
+        }
+    }
 }
