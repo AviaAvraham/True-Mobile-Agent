@@ -254,3 +254,79 @@ class FakePickedFileStore : PickedFileStore {
         return result
     }
 }
+
+class FakeTtsBackend : TtsBackend {
+    data class SpokenUtterance(
+        val text: String,
+        val utteranceId: String,
+        val flush: Boolean,
+    )
+
+    var failEnsureReady: Throwable? = null
+    var acceptSpeak: Boolean = true
+    var autoComplete: Boolean = false
+    var ensureReadyCalls: Int = 0
+    var stopCalls: Int = 0
+    var releaseFocusCalls: Int = 0
+    var shutdownCalls: Int = 0
+    val spoken = mutableListOf<SpokenUtterance>()
+    private val inFlight = ArrayDeque<String>()
+    private var listener: TtsListener? = null
+
+    override fun setListener(listener: TtsListener?) {
+        this.listener = listener
+    }
+
+    override suspend fun ensureReady() {
+        ensureReadyCalls++
+        failEnsureReady?.let { throw it }
+    }
+
+    override fun speak(text: String, utteranceId: String, flush: Boolean): Boolean {
+        if (flush) inFlight.clear()
+        spoken.add(SpokenUtterance(text, utteranceId, flush))
+        if (!acceptSpeak) return false
+        if (autoComplete) {
+            listener?.onUtteranceDone(utteranceId)
+        } else {
+            inFlight.addLast(utteranceId)
+        }
+        return true
+    }
+
+    override fun stop() {
+        stopCalls++
+        inFlight.clear()
+    }
+
+    override fun releaseFocus() {
+        releaseFocusCalls++
+    }
+
+    override fun shutdown() {
+        shutdownCalls++
+        inFlight.clear()
+    }
+
+    fun completeNext(): Boolean {
+        val next = inFlight.removeFirstOrNull() ?: return false
+        listener?.onUtteranceDone(next)
+        return true
+    }
+
+    fun completeAll() {
+        while (completeNext()) {
+            // drain all
+        }
+    }
+
+    fun failNext(): Boolean {
+        val next = inFlight.removeFirstOrNull() ?: return false
+        listener?.onUtteranceError(next)
+        return true
+    }
+
+    fun simulateAudioFocusLost() {
+        listener?.onAudioFocusLost()
+    }
+}

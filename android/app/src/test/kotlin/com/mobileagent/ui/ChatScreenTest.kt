@@ -176,4 +176,42 @@ class ChatScreenTest {
         }
         composeRule.onAllNodesWithTag("jump_to_bottom").assertCountEquals(0)
     }
+
+    @Test
+    fun speakActionTogglesActiveReplyAndSurfacesNoticeOnTtsError() {
+        var activeId by mutableStateOf<String?>(null)
+        var failNext = false
+        composeRule.setContent {
+            ChatContent(
+                state = ChatState(
+                    threadId = "t1",
+                    messages = listOf(
+                        user("u1", "hi"),
+                        assistant("a1", "Hello back!", streaming = false),
+                    ),
+                ),
+                speakingMessageId = activeId,
+                onSend = { _, _ -> },
+                onStop = {},
+                onToggleSpeak = { msg ->
+                    if (failNext) throw IllegalStateException("No TTS engine.")
+                    activeId = if (activeId == msg.id) null else msg.id
+                },
+            )
+        }
+        composeRule.onNodeWithContentDescription("Speak").performClick()
+        composeRule.waitForIdle()
+        assertEquals("a1", activeId)
+        composeRule.onNodeWithContentDescription("Stop speaking").assertIsDisplayed()
+
+        composeRule.onNodeWithContentDescription("Stop speaking").performClick()
+        composeRule.waitForIdle()
+        assertNull(activeId)
+        composeRule.onNodeWithContentDescription("Speak").assertIsDisplayed()
+
+        failNext = true
+        composeRule.onNodeWithContentDescription("Speak").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Could not speak: No TTS engine.").assertIsDisplayed()
+    }
 }

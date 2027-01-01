@@ -15,6 +15,7 @@ import com.mobileagent.platform.FakeCommandBackend
 import com.mobileagent.platform.FakePickedFileStore
 import com.mobileagent.platform.FakePlatformCipher
 import com.mobileagent.platform.FakeRunServiceBackend
+import com.mobileagent.platform.FakeTtsBackend
 import com.mobileagent.platform.FakeUiBackend
 import com.mobileagent.platform.FakeWebBackend
 import com.mobileagent.platform.PlatformFacade
@@ -144,6 +145,7 @@ class AppHarness(
     val ui: FakeUiBackend,
     val facade: PlatformFacade,
     val runService: FakeRunServiceBackend,
+    val tts: FakeTtsBackend,
     val commands: FakeCommandBackend,
     val threads: ThreadStore,
     val memory: MemoryStore,
@@ -184,6 +186,7 @@ fun buildAppHarness(
     val web = FakeWebBackend()
     val commands = FakeCommandBackend()
     val runService = FakeRunServiceBackend()
+    val tts = FakeTtsBackend()
     val facade = PlatformFacade(
         appContext = context,
         events = events,
@@ -195,6 +198,7 @@ fun buildAppHarness(
         cipher = FakePlatformCipher(),
         clipboard = FakeClipboardBackend(),
         pickedFiles = FakePickedFileStore(),
+        tts = tts,
         ioDispatcher = Dispatchers.Unconfined,
         mainDispatcher = mainDispatcher,
     )
@@ -241,6 +245,7 @@ fun buildAppHarness(
         ui = ui,
         facade = facade,
         runService = runService,
+        tts = tts,
         commands = commands,
         threads = threads,
         memory = memory,

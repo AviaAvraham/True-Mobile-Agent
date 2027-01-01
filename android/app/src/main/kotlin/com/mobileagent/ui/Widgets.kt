@@ -184,8 +184,10 @@ fun MessageView(
     modifier: Modifier = Modifier,
     showUsage: Boolean = false,
     showCopy: Boolean = true,
+    isSpeaking: Boolean = false,
     onEdit: ((ChatMessage) -> Unit)? = null,
     onCopy: ((String) -> Unit)? = null,
+    onSpeak: ((ChatMessage) -> Unit)? = null,
 ) {
     val clipboard = LocalClipboardManager.current
     val copy: (String) -> Unit = onCopy ?: { text -> clipboard.setText(AnnotatedString(text)) }
@@ -202,7 +204,14 @@ fun MessageView(
                 Box(wrapper) { AppNote(message.text) }
             } else {
                 Box(wrapper) {
-                    AssistantBody(message, showUsage, showCopy, copy)
+                    AssistantBody(
+                        message = message,
+                        showUsage = showUsage,
+                        showCopy = showCopy,
+                        isSpeaking = isSpeaking,
+                        onCopy = copy,
+                        onSpeak = onSpeak,
+                    )
                 }
             }
         }
@@ -293,7 +302,9 @@ private fun AssistantBody(
     message: ChatMessage,
     showUsage: Boolean,
     showCopy: Boolean,
+    isSpeaking: Boolean,
     onCopy: (String) -> Unit,
+    onSpeak: ((ChatMessage) -> Unit)?,
 ) {
     val text = message.text
     val streaming = message.streaming
@@ -338,7 +349,14 @@ private fun AssistantBody(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                IconAction(
+                    icon = if (isSpeaking) AppIcons.Stop else AppIcons.VolumeUp,
+                    tooltip = if (isSpeaking) "Stop speaking" else "Speak",
+                    tint = if (isSpeaking) AppPalette.accent else AppPalette.dim,
+                    onClick = { onSpeak?.invoke(message) },
+                )
                 IconAction(
                     icon = AppIcons.Copy,
                     tooltip = "Copy",

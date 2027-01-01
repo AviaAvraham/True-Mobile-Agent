@@ -50,6 +50,7 @@ class ThreadingContractTest {
         cipher = FakePlatformCipher(),
         clipboard = clipboard,
         pickedFiles = pickedFiles,
+        tts = FakeTtsBackend(),
         ioDispatcher = io,
         mainDispatcher = main,
     )

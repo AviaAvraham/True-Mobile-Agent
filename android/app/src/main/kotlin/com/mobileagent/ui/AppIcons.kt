@@ -263,6 +263,28 @@ object AppIcons {
         }
     }
 
+    val VolumeUp: ImageVector by lazy {
+        build("VolumeUp") {
+            line(1.7f) {
+                moveTo(4f, 9.5f)
+                lineTo(7.5f, 9.5f)
+                lineTo(12f, 5.5f)
+                lineTo(12f, 18.5f)
+                lineTo(7.5f, 14.5f)
+                lineTo(4f, 14.5f)
+                close()
+            }
+            line(1.7f) {
+                moveTo(15.5f, 9f)
+                curveTo(17f, 10.5f, 17f, 13.5f, 15.5f, 15f)
+            }
+            line(1.7f) {
+                moveTo(18.2f, 6.5f)
+                curveTo(21f, 9.5f, 21f, 14.5f, 18.2f, 17.5f)
+            }
+        }
+    }
+
     val Tune: ImageVector by lazy {
         build("Tune") {
             line(1.7f) { moveTo(4f, 7f); lineTo(20f, 7f) }

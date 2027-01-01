@@ -1166,4 +1166,5 @@ User's uncommitted fix, synced and verified:
   required checks updated to `unit`, `build`, `ui-emulator (API 28/33/34)`; non-blocking
   follow-ups recorded in `TODO.md`.
 - **2026-12-28 (#9 / PR #40):** Removed the top-right three-dot menu from `ChatTopBar` and dropped the unreachable human `BrowserScreen` and `OrientationLock` UI (agent `web_*` tools kept intact). Kept the top-right `New chat` button as a 1-tap quick action and kept the left saved-chats drawer (`ThreadsDrawer`).
+- **2027-01-01 (#13):** Added an application-scoped on-device `TtsController` (`TextToSpeech` with English locale fallback and transient audio-focus ducking), a shared Markdown cleaner and streaming `SentenceChunker` (fenced code blocks speak `"Code block."` while inline code and link labels stay readable), and a speaker toggle button beside Copy on assistant replies.
 

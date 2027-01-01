@@ -65,6 +65,7 @@ class PlatformFacade(
     private val pickedFiles: PickedFileStore = AndroidPickedFileStore(appContext),
     ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     mainDispatcher: CoroutineDispatcher? = null,
+    tts: TtsBackend = AndroidTtsBackend(appContext, mainDispatcher),
 ) {
     private val io: CoroutineDispatcher = ioDispatcher
     private val mainOverride: CoroutineDispatcher? = mainDispatcher
@@ -72,10 +73,19 @@ class PlatformFacade(
         get() = mainOverride ?: Dispatchers.Main.immediate
     private val mainHandler: Handler by lazy { Handler(Looper.getMainLooper()) }
     private val speechController = SpeechController(appContext, gateway, mainDispatcher)
+    val ttsController: TtsController = TtsController(
+        backend = tts,
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + main),
+    )
 
     /** Cancels any in-flight speech (called when the Activity detaches). */
     fun cancelSpeech() {
         speechController.cancelActive()
+    }
+
+    /** Stops any active or queued on-device TTS playback. */
+    fun stopTts() {
+        ttsController.stop()
     }
 
     // ---- capabilities ------------------------------------------------------
