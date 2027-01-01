@@ -94,6 +94,7 @@ class AppState(
     val memory: StateFlow<String> get() = controller.memory
     val runtimeOverrides: StateFlow<Map<String, JsonElement>> get() = controller.runtimeOverrides
     val loaded: StateFlow<Boolean> get() = controller.loaded
+    val speakingMessageId: StateFlow<String?> get() = controller.speakingMessageId
 
     // ---- app-owned state ----------------------------------------------------
 
@@ -500,6 +501,13 @@ class AppState(
 
     fun stop() {
         controller.stop()
+    }
+
+    suspend fun toggleSpeakMessage(messageId: String, text: String): Boolean =
+        controller.toggleSpeakMessage(messageId, text)
+
+    fun stopSpeaking() {
+        controller.stopSpeaking()
     }
 
     fun newChat() {

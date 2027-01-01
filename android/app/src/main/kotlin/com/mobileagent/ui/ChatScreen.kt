@@ -103,6 +103,7 @@ fun ChatScreen(
     val calendarAccess by appState.calendarAccess.collectAsState()
     val notificationsAllowed by appState.notificationsAllowed.collectAsState()
     val externalPrompt by appState.pendingExternalPrompt.collectAsState()
+    val speakingMessageId by appState.speakingMessageId.collectAsState()
     val scope = rememberCoroutineScope()
     val drawerState = rememberAppDrawerState()
     val bridge = LocalUiBridge.current
@@ -121,8 +122,10 @@ fun ChatScreen(
         calendarAccess = calendarAccess,
         notificationsAllowed = notificationsAllowed,
         pendingExternalPrompt = externalPrompt,
+        speakingMessageId = speakingMessageId,
         onSend = { text, images -> scope.launch { appState.send(text, images) } },
         onStop = { appState.stop() },
+        onToggleSpeak = { msg -> appState.toggleSpeakMessage(msg.id, msg.text) },
         onQueue = { text, images -> appState.queue(text, images) },
         onEditMessage = { id, text, images ->
             scope.launch { appState.editMessage(id, text, images) }
@@ -162,7 +165,9 @@ fun ChatContent(
     calendarAccess: Boolean = false,
     notificationsAllowed: Boolean = false,
     pendingExternalPrompt: String? = null,
+    speakingMessageId: String? = null,
     onQueue: (String, List<Attachment>) -> Unit = { _, _ -> },
+    onToggleSpeak: suspend (ChatMessage) -> Unit = {},
     onEditMessage: (String, String, List<Attachment>) -> Unit = { _, _, _ -> },
     onNewChat: () -> Unit = {},
     onOpenThread: (String) -> Unit = {},
@@ -251,6 +256,18 @@ fun ChatContent(
     val copyText: (String) -> Unit = { text ->
         clipboard.setText(AnnotatedString(text))
         notices.show("Copied", durationMs = APP_NOTICE_COPY_DURATION_MS)
+    }
+
+    val speakOrStop: (ChatMessage) -> Unit = { message ->
+        scope.launch {
+            try {
+                onToggleSpeak(message)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                notice("Could not speak: ${e.message ?: e}")
+            }
+        }
     }
 
     val startEdit: (ChatMessage) -> Unit = { message ->
@@ -501,13 +518,18 @@ fun ChatContent(
                                             onEdit = { msg -> startEdit(msg) },
                                             onCopy = copyText,
                                         )
-                                        TranscriptEntryKind.BODY -> MessageView(
-                                            message = entry.message!!,
-                                            showUsage = settings.showToolDetails &&
-                                                entry.isLastBodyOfTurn,
-                                            showCopy = entry.isLastBodyOfTurn,
-                                            onCopy = copyText,
-                                        )
+                                        TranscriptEntryKind.BODY -> {
+                                            val bodyMessage = entry.message!!
+                                            MessageView(
+                                                message = bodyMessage,
+                                                showUsage = settings.showToolDetails &&
+                                                    entry.isLastBodyOfTurn,
+                                                showCopy = entry.isLastBodyOfTurn,
+                                                isSpeaking = speakingMessageId == bodyMessage.id,
+                                                onCopy = copyText,
+                                                onSpeak = speakOrStop,
+                                            )
+                                        }
                                         TranscriptEntryKind.THINKING -> ThinkingInline(
                                             message = entry.message!!,
                                         )

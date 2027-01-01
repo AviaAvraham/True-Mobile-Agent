@@ -63,12 +63,21 @@ class MessagesE2eTest {
             hasAnyAncestor(hasTestTag("message_user"))
         val userCopy = hasContentDescription("Copy") and
             hasAnyAncestor(hasTestTag("message_user"))
+        val userSpeak = hasContentDescription("Speak") and
+            hasAnyAncestor(hasTestTag("message_user"))
         val assistantEdit = hasContentDescription("Edit and resend") and
+            hasAnyAncestor(hasTestTag("message_assistant"))
+        val assistantSpeak = hasContentDescription("Speak") and
+            hasAnyAncestor(hasTestTag("message_assistant"))
+        val assistantCopy = hasContentDescription("Copy") and
             hasAnyAncestor(hasTestTag("message_assistant"))
 
         assertTrue("user message should carry an edit (pencil) action", harness.exists(userEdit))
         assertTrue("user message should carry a copy action", harness.exists(userCopy))
+        assertFalse("user message must not carry a speak action", harness.exists(userSpeak))
         assertFalse("assistant reply must not carry an edit action", harness.exists(assistantEdit))
+        assertTrue("assistant reply should carry a speak action", harness.exists(assistantSpeak))
+        assertTrue("assistant reply should carry a copy action", harness.exists(assistantCopy))
 
         // Copy puts the prompt on the clipboard and shows the Copied notice.
         composeRule.onNode(userCopy).performClick()

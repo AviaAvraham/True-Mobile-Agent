@@ -440,9 +440,56 @@ class MessageViewTest {
         }
         composeRule.onNodeWithText("partial").assertIsDisplayed()
         composeRule.onAllNodesWithContentDescription("Copy").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Speak").assertCountEquals(0)
         state.value = assistantMessage(text = "partial answer", streaming = false)
         composeRule.waitForIdle()
         composeRule.onNodeWithText("partial answer").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Copy").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Speak").assertIsDisplayed()
+    }
+
+    @Test
+    fun assistantSpeakButtonSitsLeftOfCopyAndTogglesToStopSpeaking() {
+        val message = assistantMessage(text = "Spoken reply.")
+        val speaking = mutableStateOf(false)
+        val clicks = mutableListOf<String>()
+        composeRule.setContent {
+            TestHarness {
+                MessageView(
+                    message = message,
+                    isSpeaking = speaking.value,
+                    onSpeak = {
+                        clicks.add(it.id)
+                        speaking.value = !speaking.value
+                    },
+                )
+            }
+        }
+        val speakBounds = composeRule.onNodeWithContentDescription("Speak")
+            .fetchSemanticsNode().boundsInRoot
+        val copyBounds = composeRule.onNodeWithContentDescription("Copy")
+            .fetchSemanticsNode().boundsInRoot
+        assertTrue("Speak should sit left of Copy", speakBounds.center.x < copyBounds.center.x)
+
+        composeRule.onNodeWithContentDescription("Speak").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(message.id), clicks)
+        composeRule.onNodeWithContentDescription("Stop speaking").assertIsDisplayed()
+        composeRule.onAllNodesWithContentDescription("Speak").assertCountEquals(0)
+
+        composeRule.onNodeWithContentDescription("Stop speaking").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(message.id, message.id), clicks)
+        composeRule.onNodeWithContentDescription("Speak").assertIsDisplayed()
+    }
+
+    @Test
+    fun backgroundCommandNoteDoesNotShowSpeakOrCopy() {
+        val note = assistantMessage(text = "[background command] job 1 finished")
+        composeRule.setContent {
+            TestHarness { MessageView(message = note) }
+        }
+        composeRule.onAllNodesWithContentDescription("Speak").assertCountEquals(0)
+        composeRule.onAllNodesWithContentDescription("Copy").assertCountEquals(0)
     }
 }

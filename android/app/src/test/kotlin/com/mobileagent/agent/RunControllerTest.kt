@@ -18,6 +18,7 @@ import com.mobileagent.platform.FakeCommandBackend
 import com.mobileagent.platform.FakePickedFileStore
 import com.mobileagent.platform.FakePlatformCipher
 import com.mobileagent.platform.FakeRunServiceBackend
+import com.mobileagent.platform.FakeTtsBackend
 import com.mobileagent.platform.FakeUiBackend
 import com.mobileagent.platform.FakeWebBackend
 import com.mobileagent.platform.PlatformFacade
@@ -94,6 +95,7 @@ class RunControllerTest {
         val gateway: ActivityGateway,
         val ui: FakeUiBackend,
         val runService: FakeRunServiceBackend,
+        val tts: FakeTtsBackend,
         val commands: FakeCommandBackend,
         val threads: ThreadStore,
         val memory: MemoryStore,
@@ -115,6 +117,7 @@ class RunControllerTest {
         val web = FakeWebBackend()
         val commands = FakeCommandBackend()
         val runService = FakeRunServiceBackend()
+        val tts = FakeTtsBackend()
         val facade = PlatformFacade(
             appContext = context,
             events = events,
@@ -126,6 +129,7 @@ class RunControllerTest {
             cipher = FakePlatformCipher(),
             clipboard = FakeClipboardBackend(),
             pickedFiles = FakePickedFileStore(),
+            tts = tts,
             ioDispatcher = Dispatchers.Unconfined,
             mainDispatcher = Dispatchers.Unconfined,
         )
@@ -154,6 +158,7 @@ class RunControllerTest {
             gateway = gateway,
             ui = ui,
             runService = runService,
+            tts = tts,
             commands = commands,
             threads = threads,
             memory = memory,

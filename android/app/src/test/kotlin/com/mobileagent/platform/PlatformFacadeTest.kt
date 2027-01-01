@@ -36,6 +36,7 @@ class PlatformFacadeTest {
         val cipher = FakePlatformCipher()
         val clipboard = FakeClipboardBackend()
         val pickedFiles = FakePickedFileStore()
+        val tts = FakeTtsBackend()
         val facade = PlatformFacade(
             appContext = ctx,
             events = events,
@@ -47,6 +48,7 @@ class PlatformFacadeTest {
             cipher = cipher,
             clipboard = clipboard,
             pickedFiles = pickedFiles,
+            tts = tts,
             ioDispatcher = Dispatchers.Unconfined,
             mainDispatcher = Dispatchers.Unconfined,
         )

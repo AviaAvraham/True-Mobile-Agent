@@ -169,6 +169,16 @@ class RunController(
     private val _commandJobsFlow = MutableStateFlow<List<CommandJobRow>>(emptyList())
     val commandJobs: StateFlow<List<CommandJobRow>> = _commandJobsFlow.asStateFlow()
 
+    /** ID of the assistant message currently being spoken via on-device TTS, or null. */
+    val speakingMessageId: StateFlow<String?> get() = facade.ttsController.speakingMessageId
+
+    suspend fun toggleSpeakMessage(messageId: String, text: String): Boolean =
+        facade.ttsController.toggleMessage(messageId, text)
+
+    fun stopSpeaking() {
+        facade.stopTts()
+    }
+
     // ---- guarded run/transcript state --------------------------------------
 
     private var runToken = 0
@@ -400,6 +410,7 @@ class RunController(
             }
         }
         if (claim == null) return true
+        if (!inheritedStayInApp) facade.stopTts()
         launchRun(claim.second, claim.first, inheritedStayInApp = inheritedStayInApp)
         return true
     }
@@ -472,6 +483,7 @@ class RunController(
         }
         plan.displaced?.let { if (!it.deferred.isCompleted) it.deferred.complete(null) }
         plan.job?.cancel()
+        facade.stopTts()
         scope.launch {
             try {
                 facade.stopRun()
@@ -823,6 +835,7 @@ class RunController(
     // ---- threads -------------------------------------------------------------
 
     fun newChat() {
+        facade.stopTts()
         val old = synchronized(lock) {
             val previous = thread
             thread = ChatThread(newId())
@@ -834,6 +847,7 @@ class RunController(
 
     fun openThread(id: String) {
         val old = synchronized(lock) { thread }
+        if (old.id != id) facade.stopTts()
         scope.launch {
             persistThread(old)
             val loadedThread = try {
@@ -890,6 +904,7 @@ class RunController(
             }
         }
         if (start == null) return
+        facade.stopTts()
         launchRun(start.second, start.first)
     }
 
@@ -913,6 +928,7 @@ class RunController(
             }
         }
         if (start == null) return
+        facade.stopTts()
         launchRun(start.second, start.first)
     }
 
@@ -922,7 +938,10 @@ class RunController(
         val active = synchronized(lock) {
             activeRunThread?.id == id || thread.id == id
         }
-        if (active) cancelRunForDelete()
+        if (active) {
+            facade.stopTts()
+            cancelRunForDelete()
+        }
         synchronized(lock) {
             queuedList.removeAll { it.threadId == id }
             publishLocked()
