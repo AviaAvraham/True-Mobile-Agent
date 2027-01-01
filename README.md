@@ -184,9 +184,9 @@ android/app/src/main/kotlin/com/mobileagent/
   platform/   PlatformFacade, accessibility/overlay/screen backends, WebView + cookies, speech,
               calendar, Termux, notifications, clipboard, image ops
   app/        MobileAgentApp, AppContainer, AppEvents, foreground/accessibility services
-  ui/         Compose screens (chat, composer, model sheet, permissions, settings, setup, browser,
-              usage), theme, markdown, widgets
-android/app/src/test/         JVM/Robolectric unit + widget tests (753)
+  ui/         Compose screens (chat, composer, model sheet, permissions, settings, setup, usage),
+              theme, markdown, widgets
+android/app/src/test/         JVM/Robolectric unit + widget tests (755)
 android/app/src/sharedTest/   FakeLlmServer shared by JVM and instrumented tests
 android/app/src/androidTest/  instrumentation E2E suite (41 tests)
 tools/ci/                     emulator prepare + lane runner scripts

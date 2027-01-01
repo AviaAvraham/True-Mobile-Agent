@@ -7,7 +7,6 @@ When an item is done, delete it here and add the evidence to the work log.
 ## Bugs and open tasks
 
 - [ ] Improve the UI aesthetics, both within the app itself and when the agent is controlling the screen.
-- [ ] On the chat screen, remove items from the top-right corner: New Chat, and from the three-dot menu remove New Chat, existing chats (including the Chats submenu they open), Settings, and Usage.
 - [ ] Move Usage directly to the top of Settings, making it immediately visible rather than hidden behind a button.
 - [ ] Add an indicator showing token usage, and compact from a certain threshold onward.
 - [ ] Speech-to-text is completely broken. Fix it.

@@ -44,7 +44,6 @@ class UsageScreenTest {
     @Before
     fun setUp() {
         AppPalette.resetAccent()
-        appOrientation.setter = {}
     }
 
     private fun opencode(): Settings = Settings(

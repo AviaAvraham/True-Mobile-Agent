@@ -1,7 +1,7 @@
-// Kotlin - PermissionsE2eTest.kt - instrumentation E2E: Permissions (port of
-// tools/ui-cases/permissions.case.ps1): overflow menu names the mode, the
-// sheet offers Manual/Auto/Unrestricted with explanations, mode changes
-// persist across menu reopens, and the composer chip opens the same sheet.
+// Kotlin - PermissionsE2eTest.kt - instrumentation E2E: Permissions:
+// composer chip reflects the active mode, opens the sheet offering
+// Manual/Auto/Unrestricted with explanations, and mode changes persist across
+// sheet reopens.
 package com.mobileagent
 
 import androidx.compose.ui.test.hasContentDescription
@@ -12,6 +12,7 @@ import com.mobileagent.support.AppHarness
 import com.mobileagent.support.ScreenshotOnFailureRule
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -66,19 +67,17 @@ class PermissionsE2eTest {
     }
 
     @Test
-    fun overflowMenuCarriesModeAndAutoAndManualPersistAcrossReopens() {
+    fun permissionChipCyclesAutoAndManualAndPersistsAcrossReopens() {
+        assertFalse(harness.exists(hasContentDescription("More")))
         assertEquals(
             "Permission mode: Manual",
             harness.contentDescriptionOfTag("permission_chip"),
         )
 
-        // A: the overflow menu carries the permission mode.
-        harness.openMoreMenu()
-        harness.waitForText("Permissions: Manual")
-        harness.clickText("Permissions: Manual")
+        harness.openPermissionSheetFromChip()
         assertSheetContent()
 
-        // C: choosing Auto closes the sheet, updates the chip and persists.
+        // Choosing Auto closes the sheet, updates the chip and persists.
         harness.clickTag("permission_mode_auto")
         harness.waitForTagGone("permission_sheet")
         composeRule.waitUntil(10_000) {
@@ -88,14 +87,13 @@ class PermissionsE2eTest {
             "Permission mode: Auto",
             harness.contentDescriptionOfTag("permission_chip"),
         )
-        harness.openMoreMenu()
-        harness.waitForText("Permissions: Auto")
-        harness.pressBack()
-        harness.waitForTextGone("Permissions: Auto")
 
-        // D: switch back to Manual; it persists and the app is left in Manual.
-        harness.openMoreMenu()
-        harness.clickText("Permissions: Auto")
+        // Reopen and dismiss with Back, then switch back to Manual.
+        harness.openPermissionSheetFromChip()
+        harness.pressBack()
+        harness.waitForTagGone("permission_sheet")
+
+        harness.openPermissionSheetFromChip()
         assertSheetContent()
         harness.clickTag("permission_mode_manual")
         harness.waitForTagGone("permission_sheet")
@@ -106,14 +104,10 @@ class PermissionsE2eTest {
             "Permission mode: Manual",
             harness.contentDescriptionOfTag("permission_chip"),
         )
-        harness.openMoreMenu()
-        harness.waitForText("Permissions: Manual")
-        harness.pressBack()
-        harness.waitForTextGone("Permissions: Manual")
     }
 
     @Test
-    fun composerChipOpensSameSheetAndUnrestrictedPersists() {
+    fun composerChipSwitchesUnrestrictedAndPersists() {
         harness.openPermissionSheetFromChip()
         assertSheetContent()
 

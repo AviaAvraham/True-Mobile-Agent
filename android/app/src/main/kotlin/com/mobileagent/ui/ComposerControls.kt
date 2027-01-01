@@ -176,8 +176,8 @@ fun SendButton(
     }
 }
 
-/** Current permission mode in the composer ("Manual ∨"). Opens the same sheet
- * as the overflow-menu entry — one sheet, one behaviour. */
+/** Current permission mode in the composer ("Manual ∨"). Tapping opens the
+ * permission-mode sheet. */
 @Composable
 fun PermissionChip(
     mode: PermissionMode,

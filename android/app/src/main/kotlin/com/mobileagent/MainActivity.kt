@@ -20,7 +20,6 @@ import com.mobileagent.ui.LocalUiBridge
 import com.mobileagent.ui.ProvideAppNotice
 import com.mobileagent.ui.RootView
 import com.mobileagent.ui.UiBridge
-import com.mobileagent.ui.appOrientation
 import com.mobileagent.ui.launchOpenExternalUrl
 import com.mobileagent.ui.theme.AppPalette
 import com.mobileagent.ui.theme.AppTheme
@@ -45,7 +44,6 @@ class MainActivity : ComponentActivity() {
         // Cold start from the OAuth redirect deep link.
         container.onOAuthIntent(intent)
         watchOwnPermissionOps()
-        appOrientation.bindActivity(this)
         val appState = container.appState
         lifecycleScope.launch { appState.load() }
         val noticeState = AppNoticeState()
@@ -107,7 +105,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         // Foreground flag + AppEvents.resumes for the MCP OAuth resume watcher.
-        // The refresh-on-return + orientation reapply live in RootView's
+        // The refresh-on-return lives in RootView's
         // lifecycle observer (Dart didChangeAppLifecycleState); the initial
         // refresh rides on load().
         container.onActivityResumed()
@@ -127,7 +125,6 @@ class MainActivity : ComponentActivity() {
         }
         permWatcher = null
         appOps = null
-        appOrientation.clearActivity()
         container.gateway.detach(this)
         super.onDestroy()
     }

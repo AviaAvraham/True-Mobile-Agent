@@ -11,7 +11,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.ui.graphics.Color
@@ -396,7 +395,6 @@ object AppIcons {
     val Note: ImageVector get() = Icons.Default.Notifications
     val Add: ImageVector get() = Icons.Default.Add
     val Close: ImageVector get() = Icons.Default.Close
-    val MoreVert: ImageVector get() = Icons.Default.MoreVert
     val Delete: ImageVector get() = Icons.Default.Delete
     val Settings: ImageVector get() = Icons.Default.Settings
     val Info: ImageVector get() = Icons.Default.Info
@@ -470,25 +468,6 @@ object AppIcons {
         }
     }
 
-    val ChevronLeft: ImageVector by lazy {
-        build("ChevronLeft") {
-            line(2f) { moveTo(15f, 5.5f); lineTo(8.5f, 12f); lineTo(15f, 18.5f) }
-        }
-    }
-
-    val Lock: ImageVector by lazy {
-        build("Lock") {
-            line(1.7f) { moveTo(5.5f, 11f); lineTo(18.5f, 11f); lineTo(18.5f, 20f); lineTo(5.5f, 20f); close() }
-            line(1.7f) {
-                moveTo(8f, 11f)
-                lineTo(8f, 8f)
-                curveTo(8f, 5.8f, 9.8f, 4f, 12f, 4f)
-                curveTo(14.2f, 4f, 16f, 5.8f, 16f, 8f)
-                lineTo(16f, 11f)
-            }
-        }
-    }
-
     val Refresh: ImageVector by lazy {
         build("Refresh") {
             line(1.8f) {
@@ -503,21 +482,6 @@ object AppIcons {
                 curveTo(15.2f, 20f, 18.1f, 18f, 19.4f, 15.2f)
             }
             line(1.8f) { moveTo(19.5f, 19.8f); lineTo(19.5f, 14.8f); lineTo(14.5f, 14.8f) }
-        }
-    }
-
-    val Link: ImageVector by lazy {
-        build("Link") {
-            line(1.8f) { moveTo(10f, 14f); lineTo(14f, 10f) }
-            line(1.8f) {
-                moveTo(9f, 15.5f)
-                lineTo(7.2f, 17.3f)
-                curveTo(5.2f, 15.3f, 5.2f, 12.1f, 7.2f, 10.1f)
-                lineTo(10.1f, 7.2f)
-                curveTo(12.1f, 5.2f, 15.3f, 5.2f, 17.3f, 7.2f)
-                curveTo(19.3f, 9.2f, 19.3f, 12.4f, 17.3f, 14.4f)
-                lineTo(15.5f, 16.2f)
-            }
         }
     }
 

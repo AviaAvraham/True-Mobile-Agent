@@ -29,8 +29,7 @@ documents. Screen control is not a porting problem; it does not exist on iOS.
    (`capabilities`, files, media, clipboard, device info, notifications, speech, calendar,
    browser/WebView, Termux-equivalent shell is absent). Report `screenControl=false`,
    `apps=false`, `screenshots=false` so `buildTools` hides the tools that cannot be honoured.
-2. A new UI (SwiftUI or Compose Multiplatform) for chat, composer, settings, setup, usage and
-   the in-app browser.
+2. A new UI (SwiftUI or Compose Multiplatform) for chat, composer, settings, setup and usage.
 3. Ports of the platform-touching helpers: Keystore-backed at-rest encryption (Keychain on iOS),
    DataStore replacement, WebView cookie bridge, image decoding/EXIF rotation.
 

@@ -75,20 +75,8 @@ class UsageSettingsSmokeE2eTest {
     }
 
     @Test
-    fun usageRouteShowsProviderNoteFromMenuAndFromSettings() {
+    fun usageRouteShowsProviderNoteFromSettings() {
         val note = "Custom has no usage endpoint — only OpenCode Go reports quota."
-
-        harness.openMoreMenu()
-        harness.clickText("Usage")
-        harness.waitForTag("usage_screen")
-        harness.waitForText(note)
-        assertFalse(
-            "unsupported provider must not render quota bars/windows",
-            harness.hasAnyText("Rolling"),
-        )
-        assertFalse(harness.hasTag("usage_pull_refresh"))
-        harness.clickContentDescription("Back")
-        harness.waitForTag("chat_root")
 
         harness.openSettingsFromChat()
         harness.clickTag("category_model")
@@ -96,6 +84,11 @@ class UsageSettingsSmokeE2eTest {
         harness.clickTag("settings_usage_button")
         harness.waitForTag("usage_screen")
         harness.waitForText(note)
+        assertFalse(
+            "unsupported provider must not render quota bars/windows",
+            harness.hasAnyText("Rolling"),
+        )
+        assertFalse(harness.hasTag("usage_pull_refresh"))
         harness.clickContentDescription("Back")
         harness.waitForTag("settings_screen")
         harness.waitForTagGone("usage_screen")

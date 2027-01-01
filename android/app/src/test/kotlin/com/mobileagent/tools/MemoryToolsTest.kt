@@ -46,8 +46,9 @@ class MemoryToolsTest {
         assertTrue(line.contains("— likes tea"))
         val stored = memory.read()
         assertTrue(stored.contains("likes tea"))
-        // Today's date is part of the stored line.
-        assertTrue(stored.contains("- 2026-"))
+        // Today's date is part of the stored line (year-agnostic: the test
+        // runs long after 2026).
+        assertTrue(Regex("""- \d{4}-\d{2}-\d{2} \d{2}:\d{2}""").containsMatchIn(stored))
     }
 
     @Test

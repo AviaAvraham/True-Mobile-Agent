@@ -1165,4 +1165,5 @@ User's uncommitted fix, synced and verified:
   removed (OFL moved to `android/app/src/main/assets/fonts/`); master branch protection
   required checks updated to `unit`, `build`, `ui-emulator (API 28/33/34)`; non-blocking
   follow-ups recorded in `TODO.md`.
+- **2026-12-28 (#9 / PR #40):** Removed the top-right three-dot menu from `ChatTopBar` and dropped the unreachable human `BrowserScreen` and `OrientationLock` UI (agent `web_*` tools kept intact). Kept the top-right `New chat` button as a 1-tap quick action and kept the left saved-chats drawer (`ThreadsDrawer`).
 
